@@ -37,7 +37,11 @@
         <div id="loadingSystem" class="luxury-loader">
             <div class="loader-content">
                 <img src="https://i.postimg.cc/W4v0Vv2C/logo.png" class="bcons-logo-img-pulse" />
-                <div class="shimmer-bar"></div>
+                <div class="viewer-progress-wrap">
+                    <div class="viewer-progress-track">
+                        <div id="system-progress-fill" class="viewer-progress-fill"></div>
+                    </div>
+                </div>
                 <p class="loader-text">SYSTEM INITIALIZING</p>
             </div>
         </div>
@@ -227,7 +231,11 @@
         <div id="contractLoading" class="luxury-loader" style="display: none">
             <div class="loader-content">
                 <img src="https://i.postimg.cc/W4v0Vv2C/logo.png" class="bcons-logo-img-pulse" />
-                <div class="shimmer-bar"></div>
+                <div class="viewer-progress-wrap">
+                    <div class="viewer-progress-track">
+                        <div id="contract-progress-fill" class="viewer-progress-fill"></div>
+                    </div>
+                </div>
                 <p class="loader-text">CRAFTING DOCUMENT</p>
             </div>
         </div>
@@ -546,16 +554,7 @@
                     <!-- ==========================================================================
              VÙNG KẾT HỢP 2 TRƯỜNG TRÊN 1 HÀNG (GIÁ TRỊ & TẠM ỨNG)
              ========================================================================== -->
-                    <div
-                        style="
-                            display: flex;
-                            gap: 15px;
-                            align-items: flex-start;
-                            width: 100%;
-                            position: relative;
-                            z-index: 900;
-                        "
-                    >
+                    <div style="display: flex; gap: 15px; align-items: flex-start; width: 100%; position: relative">
                         <!-- 1. Ô GIÁ TRỊ HỢP ĐỒNG -->
                         <label style="flex: 7; margin-bottom: 0">
                             <div style="margin-bottom: 4px">
@@ -656,7 +655,6 @@
                             align-items: flex-start;
                             width: 100%;
                             position: relative;
-                            z-index: 800;
                             margin-top: 5px;
                         "
                     >
@@ -1304,7 +1302,7 @@
                 </div>
 
                 <form id="dataForm-tb">
-                    <div class="dropdown-container" style="position: relative; z-index: 1000">
+                    <div class="dropdown-container">
                         <input
                             type="text"
                             name="field0-tb"
@@ -2226,11 +2224,9 @@
                                 user-select: none;
                             "
                         >
-                            <b style="color: #ffba08; display: block; font-size: 12.5px"
-                                >Chỉ xuất giá trị Hợp đồng gốc</b
-                            >
+                            <b style="color: #ffba08; display: block; font-size: 12.5px">Gộp Phụ lục vào Hợp đồng</b>
                             <span style="color: #95a1af; font-size: 11px"
-                                >Giá trị phụ lục được cộng vào Hợp đồng gốc</span
+                                >Cộng dồn giá trị Phụ lục vào Hợp đồng gốc</span
                             >
                         </label>
                     </div>
@@ -2267,10 +2263,8 @@
                                 user-select: none;
                             "
                         >
-                            <b style="color: #ffba08; display: block; font-size: 12.5px">Sắp xếp theo Dự án</b>
-                            <span style="color: #95a1af; font-size: 11px"
-                                >Xuất dữ liệu được sắp xếp theo từng Dự án</span
-                            >
+                            <b style="color: #ffba08; display: block; font-size: 12.5px">Phân nhóm theo Dự án</b>
+                            <span style="color: #95a1af; font-size: 11px">Sắp xếp danh sách xuất theo từng Dự án</span>
                         </label>
                     </div>
 
@@ -2424,7 +2418,6 @@
                             color: white;
                             font-weight: bold;
                             font-size: 13px;
-                            box-shadow: 0 3px 8px rgba(255, 77, 77, 0.8);
                         "
                         id="confirmDeleteDrawingBtn"
                     >
@@ -2657,7 +2650,6 @@
                             color: white;
                             font-weight: bold;
                             font-size: 13px;
-                            box-shadow: 0 3px 8px rgba(255, 77, 77, 0.8);
                         "
                         onclick="executeActualDeleteData_PL()"
                     >
@@ -2775,7 +2767,6 @@
                             color: white;
                             font-weight: bold;
                             font-size: 13px;
-                            box-shadow: 0 3px 8px rgba(255, 77, 77, 0.8);
                         "
                         onclick="executeActualDelete_PL()"
                     >

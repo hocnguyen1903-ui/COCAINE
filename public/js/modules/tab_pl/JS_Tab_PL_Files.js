@@ -1502,8 +1502,9 @@ function executeActualDeleteData_PL() {
             (item) => (item.display || "").split(" | ")[0].trim() !== maToDelete
         );
         PRECOMPUTED_PL_DATA = null;
+        if (typeof persistSystemDataCache_Core === "function") persistSystemDataCache_Core();
 
-        executeFilter_PL(false);
+        executeFilter_PL(false, false, true);
         if (typeof updateContractNo_PL === "function") updateContractNo_PL();
         closeEditPanel_PL();
 
@@ -1536,7 +1537,8 @@ function executeActualDeleteData_PL() {
                     SYSTEM_DATA.pl.field0.splice(backupIndex, 0, backupItem);
                 }
                 PRECOMPUTED_PL_DATA = null;
-                executeFilter_PL(false);
+                if (typeof persistSystemDataCache_Core === "function") persistSystemDataCache_Core();
+                executeFilter_PL(false, false, true);
                 if (typeof updateContractNo_PL === "function") updateContractNo_PL();
                 showToast_PL(`⚠️ Thao tác xóa ${maToDelete} thất bại! Đã khôi phục dữ liệu.`, "error");
                 loadSystemData(true);

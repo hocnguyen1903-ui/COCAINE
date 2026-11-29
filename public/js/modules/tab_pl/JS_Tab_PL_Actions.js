@@ -201,9 +201,10 @@ function submitEdit_PL() {
         .replace(/\B(?=(\d{3})+(?!\d))/g, ".");
     currentEditItemData.display = `${currentEditItemData.maHD} | ${currentEditItemData.packageI} | ${formattedMoney}`;
 
-    // 3. Cập nhật Dashboard giao diện lập tức và đóng biểupanel nhập liệu
+    // 3. Cập nhật Dashboard giao diện lập tức (giữ vị trí cuộn, không nháy lại hiệu ứng)
     PRECOMPUTED_PL_DATA = null;
-    executeFilter_PL(false);
+    if (typeof persistSystemDataCache_Core === "function") persistSystemDataCache_Core();
+    executeFilter_PL(false, false, true);
     closeEditPanel_PL();
 
     showToast_PL(`🟢 Đã lưu thay đổi!`, "success");
@@ -216,6 +217,9 @@ function submitEdit_PL() {
                 if (currentEditType === "CONTRACT_NO") {
                     editingMaHD_PL = val;
                 }
+                if (typeof publishAblyContractUpdate_Client === "function") {
+                    publishAblyContractUpdate_Client("EDIT_DATA", currentEditType === "CONTRACT_NO" ? val : oldMaHD);
+                }
                 loadSystemData(true); // đồng bộ ngầm dữ liệu sạch
             } else {
                 throw new Error("Không có phản hồi xác thực từ máy chủ.");
@@ -225,7 +229,8 @@ function submitEdit_PL() {
             // Khôi phục dữ liệu gốc nếu cập nhật ngầm xảy ra lỗi
             Object.assign(currentEditItemData, originalValues);
             PRECOMPUTED_PL_DATA = null;
-            executeFilter_PL(false);
+            if (typeof persistSystemDataCache_Core === "function") persistSystemDataCache_Core();
+            executeFilter_PL(false, false, true);
             showToast_PL(`⚠️ Đồng bộ chỉnh sửa dữ liệu ${oldMaHD} thất bại! Đã khôi phục dữ liệu gốc.`, "error");
             loadSystemData(true);
         });

@@ -487,11 +487,51 @@
         if (typeof releaseKeepAlive === "function") releaseKeepAlive(key);
     }
 
-    function updateLoaderProgress(percent) {
+    let loaderTargetPct = 0;
+    let loaderDisplayPct = 0;
+    let loaderRafId = null;
+    let loaderHideTimer = null;
+
+    function cancelLoaderAnim() {
+        if (loaderRafId !== null) {
+            cancelAnimationFrame(loaderRafId);
+            loaderRafId = null;
+        }
+    }
+
+    function renderLoaderFillWidth(pct) {
         const fill = document.getElementById("viewer-progress-fill");
+        if (fill) fill.style.width = pct.toFixed(2) + "%";
+    }
+
+    function tickLoaderRaf() {
+        const diff = loaderTargetPct - loaderDisplayPct;
+        if (Math.abs(diff) <= 0.12) {
+            loaderDisplayPct = loaderTargetPct;
+            renderLoaderFillWidth(loaderDisplayPct);
+            loaderRafId = null;
+            return;
+        }
+        loaderDisplayPct += diff * 0.18;
+        renderLoaderFillWidth(loaderDisplayPct);
+        loaderRafId = requestAnimationFrame(tickLoaderRaf);
+    }
+
+    function updateLoaderProgress(percent, forceImmediate = false) {
         const p = Math.max(0, Math.min(100, Number(percent) || 0));
-        S.currentLoaderPct = p;
-        if (fill) fill.style.width = p.toFixed(2) + "%";
+        if (forceImmediate) {
+            cancelLoaderAnim();
+            loaderTargetPct = p;
+            loaderDisplayPct = p;
+            S.currentLoaderPct = p;
+            renderLoaderFillWidth(p);
+            return;
+        }
+        loaderTargetPct = Math.max(loaderTargetPct, p);
+        S.currentLoaderPct = loaderTargetPct;
+        if (loaderRafId === null && Math.abs(loaderTargetPct - loaderDisplayPct) > 0.05) {
+            loaderRafId = requestAnimationFrame(tickLoaderRaf);
+        }
     }
 
     function stopSoftProgress() {
@@ -503,33 +543,60 @@
 
     function startSoftProgress(fromPct, capPct = 35, factor = 0.035) {
         stopSoftProgress();
-        let cur = Math.max(S.currentLoaderPct, fromPct);
+        let cur = Math.max(loaderTargetPct, fromPct);
         updateLoaderProgress(cur);
         S.softProgressTimer = setInterval(() => {
             cur += (capPct - cur) * factor;
             updateLoaderProgress(cur);
-            if (capPct - cur < 0.05) stopSoftProgress();
-        }, 60);
+            if (capPct - cur < 0.08) stopSoftProgress();
+        }, 70);
     }
 
     function showLoading(msg, initialPercent = 0) {
         stopSoftProgress();
+        if (loaderHideTimer) {
+            clearTimeout(loaderHideTimer);
+            loaderHideTimer = null;
+        }
         const txt = document.getElementById("loading-text");
         const sub = document.getElementById("loading-subtext");
         const ov = document.getElementById("loading-overlay");
         if (txt) txt.textContent = msg;
         if (sub) sub.textContent = "";
-        if (initialPercent !== null) updateLoaderProgress(initialPercent);
-        if (ov) ov.style.display = "flex";
+        if (initialPercent !== null) updateLoaderProgress(initialPercent, true);
+        if (ov) {
+            ov.style.pointerEvents = "";
+            ov.style.opacity = "1";
+            ov.style.display = "flex";
+        }
     }
 
     function hideLoading() {
         stopSoftProgress();
+        if (loaderHideTimer) {
+            clearTimeout(loaderHideTimer);
+            loaderHideTimer = null;
+        }
         const sub = document.getElementById("loading-subtext");
         const ov = document.getElementById("loading-overlay");
         if (sub) sub.textContent = "";
-        if (ov) ov.style.display = "none";
         stopBackgroundKeepAlive();
+        if (!ov || ov.style.display === "none") {
+            cancelLoaderAnim();
+            return;
+        }
+        if (loaderTargetPct > 0) {
+            updateLoaderProgress(100, true);
+        }
+        ov.style.pointerEvents = "none";
+        ov.style.opacity = "0";
+        loaderHideTimer = setTimeout(() => {
+            loaderHideTimer = null;
+            cancelLoaderAnim();
+            ov.style.display = "none";
+            ov.style.opacity = "1";
+            ov.style.pointerEvents = "";
+        }, 180);
     }
 
     function setAntiExitGuard(enable) {
@@ -2096,6 +2163,14 @@
     }
 
     function matchSinglePl01Record(record, rawQuery) {
+        const rawTrimmed = String(rawQuery || "").trim();
+        if (!rawTrimmed) return null;
+        const hasRawQuotes = /"[^"]+"/.test(rawTrimmed);
+        const rawNoQuotes = rawTrimmed.replace(/"/g, "").trim();
+        if (!hasRawQuotes && rawNoQuotes.length < 3) {
+            return null;
+        }
+
         if (!PL01_DICT_STATE.ready) {
             hydratePl01DictionaryFromCache();
         }

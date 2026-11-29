@@ -156,14 +156,18 @@ function setFilterState_PL(state, event) {
         event.stopPropagation();
     }
     currentFilterState_PL = state;
-    executeFilter_PL();
+    executeFilter_PL(false, false, true);
     const input = document.getElementById("field0-pl");
     if (input) input.focus();
 }
 
 function filterField0_PL(isSearching = false) {
     clearTimeout(searchTimeout_PL);
-    searchTimeout_PL = setTimeout(() => executeFilter_PL(isSearching), 150);
+    searchTimeout_PL = setTimeout(() => {
+        const curVal = (document.getElementById("field0-pl")?.value || "").trim();
+        const isClearedToEmpty = curVal === "";
+        executeFilter_PL(Boolean(isSearching) || isClearedToEmpty, false, !isClearedToEmpty && isSearching);
+    }, 150);
 }
 
 function loadMoreData_PL(event) {
@@ -172,7 +176,7 @@ function loadMoreData_PL(event) {
         event.stopPropagation();
     }
     currentRenderLimit_PL += 50;
-    executeFilter_PL(false, true);
+    executeFilter_PL(false, true, true);
 }
 
 /**
@@ -182,9 +186,9 @@ function loadMoreData_PL(event) {
  * Hàm thực thi lọc và render HTML Dashboard
  * @param {boolean} allowAnim - Cho phép chạy hoạt ảnh xuất hiện
  * @param {boolean} isLoadMore - Đang nhấn nút tải thêm
- * @param {boolean} preserveScroll - Giữ nguyên vị trí cuộn (khi tạo PL, sửa data). Mặc định là false (cuộn về đỉnh)
+ * @param {boolean} preserveScroll - Giữ nguyên vị trí cuộn (mặc định true; chỉ false khi Cancel hoặc xoá trống ô search)
  */
-function executeFilter_PL(allowAnim = true, isLoadMore = false, preserveScroll = false, fromSyncCallback = false) {
+function executeFilter_PL(allowAnim = false, isLoadMore = false, preserveScroll = true, fromSyncCallback = false) {
     currentFocusIndex = -1;
     activeDropIndex_PL = -1;
     precomputePLData();

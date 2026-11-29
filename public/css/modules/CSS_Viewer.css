@@ -556,6 +556,8 @@
     justify-content: center;
     z-index: 100;
     border-radius: 0 0 10px 10px;
+    opacity: 1;
+    transition: opacity 0.18s ease;
 }
 
 #pl-dock-preview-panel .viewer-progress-wrap {
@@ -579,7 +581,8 @@
     background: linear-gradient(90deg, rgba(255, 186, 8, 0.5), #ffba08);
     border-radius: 10px;
     box-shadow: 0 0 8px rgba(255, 186, 8, 0.45);
-    transition: width 0.25s linear;
+    transition: none;
+    will-change: width;
 }
 
 /* 7. TOOLTIP NỘI BỘ DOCK PREVIEW */

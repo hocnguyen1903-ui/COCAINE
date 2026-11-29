@@ -5,6 +5,16 @@ let countdownInterval_PL = null;
 let countdownSeconds_PL = 3;
 let ablyRealtime = null;
 let ablyChannel = null;
+const ABLY_TAB_CLIENT_ID = "tab_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+let deferredSilentReloadTimer = null;
+
+function persistSystemDataCache_Core() {
+    try {
+        if (typeof SYSTEM_DATA !== "undefined" && SYSTEM_DATA) {
+            localStorage.setItem("bcons_cached_system_data", JSON.stringify(SYSTEM_DATA));
+        }
+    } catch (_) {}
+}
 // ==========================================================================
 // 1. NHÓM CORE / GLOBAL UI LOGIC
 // ==========================================================================
@@ -184,6 +194,168 @@ async function openTab(tabId, triggerIntro = true) {
     }
 }
 
+let systemLoaderProgressTimer = null;
+let systemLoaderHideTimer = null;
+
+function runSystemStartupLoader(loading, durationMs = 2500, onHidden = null) {
+    if (!loading) {
+        if (typeof onHidden === "function") onHidden();
+        return;
+    }
+    if (systemLoaderProgressTimer) {
+        clearInterval(systemLoaderProgressTimer);
+        systemLoaderProgressTimer = null;
+    }
+    if (systemLoaderHideTimer) {
+        clearTimeout(systemLoaderHideTimer);
+        systemLoaderHideTimer = null;
+    }
+
+    loading.style.display = "flex";
+    loading.style.opacity = "1";
+
+    const fill = document.getElementById("system-progress-fill");
+    const fillDurationMs = Math.max(400, durationMs - 200);
+    const startTime = Date.now();
+    if (fill) {
+        fill.style.transition = "none";
+        fill.style.width = "0%";
+        void fill.offsetWidth;
+        fill.style.transition = "width 0.25s linear";
+        fill.style.width = "8%";
+    }
+
+    systemLoaderProgressTimer = setInterval(() => {
+        if (!fill) {
+            clearInterval(systemLoaderProgressTimer);
+            systemLoaderProgressTimer = null;
+            return;
+        }
+        const elapsed = Date.now() - startTime;
+        const ratio = Math.min(1, elapsed / fillDurationMs);
+        const easedPct = 8 + 92 * (1 - Math.pow(1 - ratio, 2.2));
+        fill.style.width = Math.min(100, easedPct).toFixed(2) + "%";
+        if (ratio >= 1) {
+            clearInterval(systemLoaderProgressTimer);
+            systemLoaderProgressTimer = null;
+        }
+    }, 50);
+
+    systemLoaderHideTimer = setTimeout(() => {
+        if (systemLoaderProgressTimer) {
+            clearInterval(systemLoaderProgressTimer);
+            systemLoaderProgressTimer = null;
+        }
+        if (fill) fill.style.width = "100%";
+        loading.style.opacity = "0";
+        setTimeout(() => {
+            loading.style.display = "none";
+            if (typeof onHidden === "function") onHidden();
+        }, 350);
+    }, durationMs);
+}
+
+let contractLoaderRafId = null;
+let contractLoaderHideTimer = null;
+let contractLoaderCurrentPct = 0;
+
+function startContractLoading(label = "CRAFTING DOCUMENT", expectedMs = 6500) {
+    const loading = document.getElementById("contractLoading");
+    if (!loading) return;
+
+    if (contractLoaderRafId !== null) {
+        cancelAnimationFrame(contractLoaderRafId);
+        contractLoaderRafId = null;
+    }
+    if (contractLoaderHideTimer) {
+        clearTimeout(contractLoaderHideTimer);
+        contractLoaderHideTimer = null;
+    }
+
+    const txt = loading.querySelector(".loader-text");
+    if (txt) txt.textContent = label;
+
+    loading.style.transition = "none";
+    loading.style.opacity = "1";
+    loading.style.display = "flex";
+
+    const fill = document.getElementById("contract-progress-fill");
+    contractLoaderCurrentPct = 0;
+    if (fill) {
+        fill.style.transition = "none";
+        fill.style.width = "0%";
+        void fill.offsetWidth;
+    }
+
+    const startTime = performance.now();
+    const tau = Math.max(3500, expectedMs * 0.95);
+    const tick = (now) => {
+        const elapsed = Math.max(0, now - startTime);
+        const pct = Math.min(95, 95 * (1 - Math.exp(-elapsed / tau)));
+        contractLoaderCurrentPct = Math.max(contractLoaderCurrentPct, pct);
+        if (fill) fill.style.width = contractLoaderCurrentPct.toFixed(2) + "%";
+        if (contractLoaderCurrentPct < 94.8) {
+            contractLoaderRafId = requestAnimationFrame(tick);
+        } else {
+            contractLoaderRafId = null;
+        }
+    };
+    contractLoaderRafId = requestAnimationFrame(tick);
+}
+
+function finishContractLoading(isSuccess = true) {
+    if (contractLoaderRafId !== null) {
+        cancelAnimationFrame(contractLoaderRafId);
+        contractLoaderRafId = null;
+    }
+    if (contractLoaderHideTimer) {
+        clearTimeout(contractLoaderHideTimer);
+        contractLoaderHideTimer = null;
+    }
+
+    const loading = document.getElementById("contractLoading");
+    const fill = document.getElementById("contract-progress-fill");
+    if (!loading) return;
+
+    if (!isSuccess) {
+        loading.style.transition = "none";
+        loading.style.opacity = "0";
+        loading.style.display = "none";
+        if (fill) fill.style.width = "0%";
+        contractLoaderCurrentPct = 0;
+        return;
+    }
+
+    const startPct = contractLoaderCurrentPct;
+    const finishDuration = 220;
+    const finishStart = performance.now();
+
+    const finishTick = (now) => {
+        const ratio = Math.min(1, (now - finishStart) / finishDuration);
+        const eased = 1 - Math.pow(1 - ratio, 2);
+        const pct = startPct + (100 - startPct) * eased;
+        contractLoaderCurrentPct = pct;
+        if (fill) fill.style.width = pct.toFixed(2) + "%";
+        if (ratio < 1) {
+            contractLoaderRafId = requestAnimationFrame(finishTick);
+        } else {
+            contractLoaderRafId = null;
+            contractLoaderHideTimer = setTimeout(() => {
+                loading.style.transition = "opacity 0.2s ease";
+                loading.style.opacity = "0";
+                contractLoaderHideTimer = setTimeout(() => {
+                    loading.style.display = "none";
+                    loading.style.transition = "none";
+                    if (fill) fill.style.width = "0%";
+                    contractLoaderCurrentPct = 0;
+                    contractLoaderHideTimer = null;
+                }, 200);
+            }, 90);
+        }
+    };
+    contractLoaderRafId = requestAnimationFrame(finishTick);
+}
+
 async function loadSystemData(isSilent = false) {
     let token = localStorage.getItem("bcons_session_token");
     if (token && !token.startsWith("BCONS2.")) {
@@ -196,76 +368,74 @@ async function loadSystemData(isSilent = false) {
     // Nếu chưa đăng nhập: không đọc cache nội bộ, không gọi getSystemData lên Server
     if (!token) {
         if (loading && !isSilent) {
-            loading.style.display = "flex";
-            loading.style.opacity = "1";
-            setTimeout(() => {
-                loading.style.opacity = "0";
-                setTimeout(() => {
-                    loading.style.display = "none";
-                    showLoginUI();
-                }, 350);
-            }, 2500);
+            runSystemStartupLoader(loading, 2500, showLoginUI);
         } else {
             showLoginUI();
         }
         return;
     }
 
-    // Nếu đang mở các panel chỉnh sửa/bàn giao/scan thì không can thiệp ngầm
+    // Nếu đang mở các panel chỉnh sửa/bàn giao/scan thì hoãn đồng bộ ngầm chờ đóng panel
     const isPanelActive =
         document.getElementById("edit-panel-pl")?.classList.contains("active") ||
         document.getElementById("transfer-panel-pl")?.classList.contains("active") ||
         document.getElementById("scan-panel-pl")?.classList.contains("active");
-    if (isPanelActive && isSilent) return;
+    if (isPanelActive && isSilent) {
+        if (!deferredSilentReloadTimer) {
+            deferredSilentReloadTimer = setTimeout(() => {
+                deferredSilentReloadTimer = null;
+                loadSystemData(true);
+            }, 2000);
+        }
+        return;
+    }
+    if (deferredSilentReloadTimer) {
+        clearTimeout(deferredSilentReloadTimer);
+        deferredSilentReloadTimer = null;
+    }
 
     const name = localStorage.getItem("bcons_staff_identity");
     const displayEl = document.getElementById("staffNameDisplay");
     if (displayEl && name) displayEl.textContent = name;
 
-    // 1. NẠP DỮ LIỆU TỪ CACHE MỚI NHẤT TRONG LOCALSTORAGE LẬP TỨC (0ms)
-    try {
-        const cachedRaw = localStorage.getItem("bcons_cached_system_data");
-        if (cachedRaw) {
-            const cachedData = JSON.parse(cachedRaw);
-            SYSTEM_DATA = cachedData;
-            PRECOMPUTED_PL_DATA = null;
-            pendingUsersList_PL = cachedData.pendingUsers || [];
+    // 1. NẠP DỮ LIỆU TỪ CACHE LOCALSTORAGE KHI MỞ TRANG (không ghi đè RAM khi đồng bộ ngầm)
+    if (!isSilent) {
+        try {
+            const cachedRaw = localStorage.getItem("bcons_cached_system_data");
+            if (cachedRaw) {
+                const cachedData = JSON.parse(cachedRaw);
+                SYSTEM_DATA = cachedData;
+                PRECOMPUTED_PL_DATA = null;
+                pendingUsersList_PL = cachedData.pendingUsers || [];
 
-            if (INITIALIZED_TABS["tab-plhd"] && typeof executeFilter_PL === "function") {
-                executeFilter_PL(false, false, true);
-            }
-            if (INITIALIZED_TABS["tab-plhd"] && typeof updateContractNo_PL === "function") {
-                updateContractNo_PL();
-            }
-
-            if (name) {
-                const bellContainer = document.getElementById("bellNotificationContainer");
-                if (bellContainer) {
-                    const currentRole = localStorage.getItem("bcons_staff_role") || "USER";
-                    if (currentRole.toUpperCase() === "ADMIN") {
-                        bellContainer.style.setProperty("display", "flex", "important");
-                    } else {
-                        bellContainer.style.setProperty("display", "none", "important");
-                    }
+                if (INITIALIZED_TABS["tab-plhd"] && typeof executeFilter_PL === "function") {
+                    executeFilter_PL(false, false, true);
                 }
-                updateBellBadge();
+                if (INITIALIZED_TABS["tab-plhd"] && typeof updateContractNo_PL === "function") {
+                    updateContractNo_PL();
+                }
+
+                if (name) {
+                    const bellContainer = document.getElementById("bellNotificationContainer");
+                    if (bellContainer) {
+                        const currentRole = localStorage.getItem("bcons_staff_role") || "USER";
+                        if (currentRole.toUpperCase() === "ADMIN") {
+                            bellContainer.style.setProperty("display", "flex", "important");
+                        } else {
+                            bellContainer.style.setProperty("display", "none", "important");
+                        }
+                    }
+                    updateBellBadge();
+                }
             }
+        } catch (cacheErr) {
+            console.warn("Lỗi đọc cache khởi động:", cacheErr);
         }
-    } catch (cacheErr) {
-        console.warn("Lỗi đọc cache khởi động:", cacheErr);
     }
 
     // 2. KHÓA MÀN HÌNH CHỜ ĐÚNG NHỊP RỒI TỰ ĐỘNG HẠ MÀN CHE
     if (loading && !isSilent) {
-        loading.style.display = "flex";
-        loading.style.opacity = "1";
-
-        setTimeout(() => {
-            loading.style.opacity = "0";
-            setTimeout(() => {
-                loading.style.display = "none";
-            }, 350);
-        }, 2500);
+        runSystemStartupLoader(loading, 2500);
     }
 
     // Nếu đang ở Tab Drawing (ví dụ vừa đăng nhập xong tại tab này), kích hoạt tải dự án Drawing
@@ -811,7 +981,6 @@ function clearNameWarning() {
 
 function submitData_HD() {
     const btn = document.getElementById("submitButton-hd");
-    const loading = document.getElementById("contractLoading");
     const f0 = document.getElementById("field0-hd").value;
 
     if (!f0) {
@@ -833,13 +1002,14 @@ function submitData_HD() {
         const currentValClean = f4Raw.replace(/\D/g, "");
 
         const duplicateContract = SYSTEM_DATA.pl.field0.find((item) => {
-            const isMatchProj = item.maHD.toUpperCase().includes("HĐTCXD-" + currentProj);
+            const itemCodeUpper = (item.maHD || (item.display || "").split(" | ")[0] || "").toUpperCase();
+            const isMatchProj = itemCodeUpper.includes("HĐTCXD-" + currentProj);
             const isMatchCategory = (item.packageI || "").trim().toUpperCase() === currentCategory;
             const itemValClean = (item.valueK || item.c || "").toString().replace(/\D/g, "");
             const isMatchValue = itemValClean === currentValClean;
             const isMatchContractor =
-                item.maHD.toUpperCase().endsWith("-" + currentContractor) ||
-                item.maHD.toUpperCase().includes("-" + currentContractor + "/") ||
+                itemCodeUpper.endsWith("-" + currentContractor) ||
+                itemCodeUpper.includes("-" + currentContractor + "/") ||
                 (item.searchK || "").toUpperCase().includes(currentContractor);
             return isMatchProj && isMatchCategory && isMatchValue && isMatchContractor;
         });
@@ -851,7 +1021,7 @@ function submitData_HD() {
     }
 
     btn.disabled = true;
-    loading.style.display = "flex";
+    startContractLoading("CRAFTING DOCUMENT", 7000);
     const formData = {
         location: document.getElementById("locationDropdown-hd").value,
         date: document.getElementById("draftContractCheckbox-hd").checked
@@ -873,13 +1043,24 @@ function submitData_HD() {
     };
     callBackend("handleFullExportProcess_HD", formData)
         .then((res) => {
-            loading.style.display = "none";
+            finishContractLoading(true);
             btn.disabled = false;
             if (res && res.link) window.open(res.link, "_blank");
             if (!formData.draftContract) {
+                const pkgDisplay = formData.field0.includes("|")
+                    ? formData.field0.split("|")[1].trim()
+                    : formData.field0;
+                const staffCreator = localStorage.getItem("bcons_staff_identity") || "";
                 SYSTEM_DATA.pl.field0.unshift({
-                    display: `${formData.field8} | ${formData.field0.includes("|") ? formData.field0.split("|")[1].trim() : formData.field0} | ${formData.field4}`,
-                    note: formData.field0,
+                    maHD: formData.field8,
+                    display: `${formData.field8} | ${pkgDisplay} | ${formData.field4}`,
+                    note: pkgDisplay,
+                    packageI: formData.field1 || "",
+                    searchK: formData.field3 || "",
+                    searchM: staffCreator,
+                    dateH: formData.date || "",
+                    valueK: formData.field4 || "",
+                    c: formData.field4 || "",
                     transferred: false,
                     scanId: "",
                     hasQ: formData.field5 && formData.field5 !== "0",
@@ -887,7 +1068,13 @@ function submitData_HD() {
                     hasS: formData.radioOption === "BLHD"
                 });
                 PRECOMPUTED_PL_DATA = null;
-                if (activeTabId === "tab-plhd") executeFilter_PL();
+                persistSystemDataCache_Core();
+                if (INITIALIZED_TABS["tab-plhd"] && typeof executeFilter_PL === "function") {
+                    executeFilter_PL(false, false, true);
+                }
+                if (INITIALIZED_TABS["tab-plhd"] && typeof updateContractNo_PL === "function") {
+                    updateContractNo_PL();
+                }
 
                 // Kích hoạt phát tin cập nhật ngay tại Client
                 publishAblyContractUpdate_Client("CREATE_HD", formData.field8);
@@ -896,17 +1083,16 @@ function submitData_HD() {
             }
         })
         .catch((err) => {
-            loading.style.display = "none";
+            finishContractLoading(false);
             btn.disabled = false;
             alert(err.message || err);
         });
 }
 
 function submitData_PL() {
-    const loading = document.getElementById("contractLoading");
     const f8 = document.getElementById("field8-pl")?.value;
     if (!f8) return alert("Sếp chưa chọn hợp đồng gốc!");
-    loading.style.display = "flex";
+    startContractLoading("CRAFTING DOCUMENT", 6500);
     const formData = {
         field0: document.getElementById("field0-pl")?.value || "",
         field2: document.getElementById("field2-pl")?.value || "",
@@ -919,12 +1105,15 @@ function submitData_PL() {
 
     callBackend("writeToSheetAndExportDoc_PL", formData)
         .then((res) => {
-            loading.style.display = "none";
+            finishContractLoading(true);
             if (res && res.link) window.open(res.link, "_blank");
 
             // Kế thừa thông tin từ hợp đồng mẹ để PL mới luôn hiển thị đúng trong bộ lọc
+            const parentMaTarget = (selectedContractMaHD_PL || formData.field8.match(/^PL\d+\s*-\s*(.*)$/i)?.[1] || "")
+                .trim()
+                .toUpperCase();
             const parentContract = SYSTEM_DATA.pl.field0.find(
-                (i) => (i.display || "").split(" | ")[0].trim().toUpperCase() === selectedContractMaHD_PL.toUpperCase()
+                (i) => (i.display || "").split(" | ")[0].trim().toUpperCase() === parentMaTarget
             );
 
             SYSTEM_DATA.pl.field0.unshift({
@@ -945,6 +1134,7 @@ function submitData_PL() {
             });
 
             PRECOMPUTED_PL_DATA = null;
+            persistSystemDataCache_Core();
             executeFilter_PL(false, false, true);
 
             selectedAdjustmentIds = [];
@@ -964,7 +1154,7 @@ function submitData_PL() {
             loadSystemData(true);
         })
         .catch((err) => {
-            loading.style.display = "none";
+            finishContractLoading(false);
             alert("Lỗi xuất file: " + (err.message || err));
         });
 }
@@ -987,7 +1177,8 @@ function executeTransferScript_PL(docTypesString) {
     if (targetItem) {
         targetItem.transferred = newStatus;
         PRECOMPUTED_PL_DATA = null;
-        executeFilter_PL();
+        persistSystemDataCache_Core();
+        executeFilter_PL(false, false, true);
     }
 
     if (!newStatus) showToast_PL(`🔴 Đã hủy bàn giao: <b style="color:white">${maHD}</b>`, "error");
@@ -1000,7 +1191,8 @@ function executeTransferScript_PL(docTypesString) {
                 alert(`⚠️ LỖI DATA: Backend không tìm thấy mã [${maHD}]!`);
                 if (targetItem) targetItem.transferred = isTransferred;
                 PRECOMPUTED_PL_DATA = null;
-                executeFilter_PL();
+                persistSystemDataCache_Core();
+                executeFilter_PL(false, false, true);
             } else {
                 // Kích hoạt phát tin cập nhật ngay tại Client khi hoàn thành
                 publishAblyContractUpdate_Client("TRANSFER_STATUS", maHD);
@@ -1011,7 +1203,8 @@ function executeTransferScript_PL(docTypesString) {
             alert("🚨 LỖI KẾT NỐI SERVER: " + (err.message || err));
             if (targetItem) targetItem.transferred = isTransferred;
             PRECOMPUTED_PL_DATA = null;
-            executeFilter_PL();
+            persistSystemDataCache_Core();
+            executeFilter_PL(false, false, true);
         });
 }
 
@@ -1029,9 +1222,8 @@ function submitData_TB() {
     const f0 = document.getElementById("field0-tb").value;
     if (!f0) return alert("Sếp chưa nhập tên gói thầu!");
     const btn = document.getElementById("submitButton-tb");
-    const loading = document.getElementById("contractLoading");
     btn.disabled = true;
-    loading.style.display = "flex";
+    startContractLoading("CRAFTING DOCUMENT", 6000);
     const formData = {
         location: document.getElementById("locationDropdown-tb").value,
         date: document.getElementById("dateDisplay-tb").textContent,
@@ -1046,12 +1238,12 @@ function submitData_TB() {
     };
     callBackend("handleFullExportProcess_TB", formData)
         .then((res) => {
-            loading.style.display = "none";
+            finishContractLoading(true);
             btn.disabled = false;
             if (res && res.link) window.open(res.link, "_blank");
         })
         .catch((err) => {
-            loading.style.display = "none";
+            finishContractLoading(false);
             btn.disabled = false;
             alert(err.message || err);
         });
@@ -1070,17 +1262,17 @@ let exportDataCache_PL = {
 
 function toggleExportOption_UI(event) {
     const cb = document.getElementById("exportContractsOnlyCheckbox-pl");
-    if (cb && event.target !== cb) {
-        cb.checked = !cb.checked;
-        updateExportSummary_PL();
-    }
+    if (!cb || event.target === cb) return;
+    if (event.target.closest && event.target.closest("label[for='exportContractsOnlyCheckbox-pl']")) return;
+    cb.checked = !cb.checked;
+    updateExportSummary_PL();
 }
 
 function toggleExportGroupByProject_UI(event) {
     const cb = document.getElementById("exportGroupByProjectCheckbox-pl");
-    if (cb && event.target !== cb) {
-        cb.checked = !cb.checked;
-    }
+    if (!cb || event.target === cb) return;
+    if (event.target.closest && event.target.closest("label[for='exportGroupByProjectCheckbox-pl']")) return;
+    cb.checked = !cb.checked;
 }
 
 function updateExportSummary_PL() {
@@ -1166,11 +1358,16 @@ function exportFilteredToNewSheet_PL() {
         const isGroupByProject = cbGroupByProject ? cbGroupByProject.checked : false;
         window.cancelExport();
 
-        const loading = document.getElementById("contractLoading");
-        if (loading) {
-            loading.style.display = "flex";
-            loading.querySelector("p").textContent = "SYSTEM EXPORTING DATA SPREADSHEET...";
-        }
+        const targetCount = isContractsOnly
+            ? exportDataCache_PL.parentCodes.length
+            : exportDataCache_PL.allCodes.length;
+        let expectedMs = 5000;
+        if (targetCount > 50 && targetCount <= 100) expectedMs = 6000;
+        else if (targetCount > 100 && targetCount <= 150) expectedMs = 7000;
+        else if (targetCount > 150 && targetCount <= 250) expectedMs = 8000;
+        else if (targetCount > 250) expectedMs = 9000;
+
+        startContractLoading("SYSTEM EXPORTING DATA SPREADSHEET...", expectedMs);
 
         callBackend("exportToNewSpreadsheet_PL", {
             codes: filteredA,
@@ -1178,11 +1375,11 @@ function exportFilteredToNewSheet_PL() {
             groupByProject: isGroupByProject
         })
             .then((url) => {
-                if (loading) loading.style.display = "none";
+                finishContractLoading(true);
                 if (url) window.open(url, "_blank");
             })
             .catch((err) => {
-                if (loading) loading.style.display = "none";
+                finishContractLoading(false);
                 showToast_PL("⚠️ Lỗi xuất dữ liệu: " + (err.message || err), "error");
             });
     };
@@ -1587,21 +1784,26 @@ function initAblyRealtimeConnection() {
         ablyChannel.subscribe("contract_update", (message) => {
             const updateInfo = typeof message.data === "string" ? JSON.parse(message.data) : message.data;
             const localStaffName = localStorage.getItem("bcons_staff_identity");
+            if (!updateInfo) return;
 
-            // Chỉ xử lý nếu hành động này được thực thi bởi một user khác
-            if (updateInfo && updateInfo.staffName !== localStaffName) {
-                loadSystemData(true); // tải ngầm dữ liệu
-                if (
-                    window.BconsViewer &&
-                    window.BconsViewer.pl01Index &&
-                    typeof window.BconsViewer.pl01Index.sync === "function"
-                ) {
-                    window.BconsViewer.pl01Index.sync(false);
-                }
+            // Bỏ qua chính tab vừa phát sự kiện; các tab khác (kể cả cùng user hoặc user khác) đều tự đồng bộ
+            if (updateInfo.clientId && updateInfo.clientId === ABLY_TAB_CLIENT_ID) return;
+            if (!updateInfo.clientId && updateInfo.staffName === localStaffName) return;
 
+            loadSystemData(true); // tải ngầm dữ liệu
+            if (
+                window.BconsViewer &&
+                window.BconsViewer.pl01Index &&
+                typeof window.BconsViewer.pl01Index.sync === "function"
+            ) {
+                window.BconsViewer.pl01Index.sync(false);
+            }
+
+            if (updateInfo.staffName && updateInfo.staffName !== localStaffName) {
                 let actionText = "cập nhật";
                 if (updateInfo.actionType === "CREATE_HD") actionText = "tạo";
                 else if (updateInfo.actionType === "CREATE_PL") actionText = "tạo";
+                else if (updateInfo.actionType === "EDIT_DATA") actionText = "cập nhật";
                 else if (updateInfo.actionType === "DELETE_DATA") actionText = "xóa";
                 else if (updateInfo.actionType === "TRANSFER_STATUS") actionText = "thay đổi trạng thái bàn giao";
                 else if (updateInfo.actionType === "UPLOAD_FILE") actionText = "tải lên file cho";
@@ -1624,12 +1826,14 @@ function initAblyRealtimeConnection() {
  * Phát tin cập nhật Ably trực tiếp từ Client (Triệt tiêu độ trễ mạng ngầm trên Apps Script)
  */
 function publishAblyContractUpdate_Client(actionType, contractNo) {
+    if (!ablyChannel) initAblyRealtimeConnection();
     if (ablyChannel) {
         const staffName = localStorage.getItem("bcons_staff_identity") || "UNKNOWN";
         ablyChannel.publish("contract_update", {
             actionType: actionType,
             contractNo: contractNo,
-            staffName: staffName
+            staffName: staffName,
+            clientId: ABLY_TAB_CLIENT_ID
         });
         console.log(`[Ably-Client] Broadcasted ${actionType} for ${contractNo}`);
     }

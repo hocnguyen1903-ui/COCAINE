@@ -241,7 +241,7 @@ input.readonly-dark {
 .location-date-container:has(.different-date):hover,
 .location-date-container:has(.different-date).calendar-open {
     border-color: #2ecc71 !important;
-    box-shadow: 0 5px 12px rgba(46, 204, 113, 0.8) !important;
+    box-shadow: 0 0 25px rgba(46, 204, 113, 0.45) !important;
 }
 
 .location-dropdown {
@@ -311,7 +311,7 @@ html body .flatpickr-calendar .flatpickr-current-month .numInputWrapper input.cu
     width: 252px !important;
     box-sizing: border-box !important;
     margin-top: 0 !important;
-    box-shadow: 0 5px 12px rgba(0, 0, 0, 0.8) !important;
+    box-shadow: 0 0 25px rgba(0, 0, 0, 0.45) !important;
     z-index: 1000002 !important;
 }
 
@@ -511,9 +511,30 @@ span.flatpickr-weekday {
     z-index: 10;
 }
 
-.dropdown-container:focus-within,
+.dropdown-container:has(.smooth-dropdown.show),
+.dropdown-container:has(.smooth-dropdown.open-smooth) {
+    z-index: 9990 !important;
+    overflow: visible !important;
+}
+
 .dropdown-container:hover {
-    z-index: 9999 !important;
+    z-index: 9995 !important;
+}
+
+.dropdown-container:focus-within {
+    z-index: 10000 !important;
+}
+
+#tab-hdtcxd form > label:has(.dropdown-container:focus-within),
+#tab-hdtcxd form > label:has(.smooth-dropdown.show),
+#tab-hdtcxd form > div:has(.dropdown-container:focus-within),
+#tab-hdtcxd form > div:has(.smooth-dropdown.show),
+#tab-plhd form > label:has(.dropdown-container:focus-within),
+#tab-plhd form > label:has(.smooth-dropdown.open-smooth),
+#tab-tbkq form > label:has(.dropdown-container:focus-within),
+#tab-tbkq form > label:has(.smooth-dropdown.show) {
+    position: relative;
+    z-index: 10000 !important;
 }
 
 .dropdown-icon,

@@ -144,7 +144,7 @@ body::-webkit-scrollbar,
     padding: 6px;
     border-radius: 30px;
     border: 1px solid #4d545e;
-    box-shadow: 0 5px 12px rgba(0, 0, 0, 0.8);
+    box-shadow: 0 0 25px rgba(0, 0, 0, 0.45);
     width: 95px;
     overflow: hidden;
     white-space: nowrap;
@@ -161,7 +161,7 @@ body::-webkit-scrollbar,
 .location-date-container:hover,
 .location-date-container.calendar-open {
     border-color: #ffc000;
-    box-shadow: 0 5px 12px rgba(255, 192, 0, 0.8);
+    box-shadow: 0 0 25px rgba(255, 192, 0, 0.45);
 }
 
 .button-container {

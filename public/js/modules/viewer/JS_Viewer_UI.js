@@ -565,6 +565,7 @@
             if (firstCanvas && !firstCanvas.dataset.renderedScale) {
                 await renderPageToCanvas(firstCanvas, firstPdfPage);
             }
+            U.updateLoaderProgress(97);
         }
 
         const nextWrapper = firstWrapper ? firstWrapper.nextElementSibling : null;
@@ -574,6 +575,7 @@
             if (nextCanvas && !nextCanvas.dataset.renderedScale) {
                 await renderPageToCanvas(nextCanvas, nextPdfPage);
             }
+            U.updateLoaderProgress(99);
         }
 
         U.updateLoaderProgress(100);

@@ -351,6 +351,30 @@ button:disabled {
     animation: shimmerSlide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+.viewer-progress-wrap {
+    position: relative;
+    width: 220px;
+    height: 2px;
+}
+
+.viewer-progress-track {
+    width: 220px;
+    height: 2px;
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    overflow: hidden;
+    position: relative;
+}
+
+.viewer-progress-fill {
+    width: 0%;
+    height: 100%;
+    background: linear-gradient(90deg, rgba(255, 186, 8, 0.5), #ffba08);
+    border-radius: 10px;
+    box-shadow: 0 0 8px rgba(255, 186, 8, 0.45);
+    transition: width 0.25s linear;
+}
+
 .loader-text {
     font-family: "Poppins", sans-serif !important;
     font-size: 9.5px;
@@ -1285,7 +1309,11 @@ button:disabled {
     background: #ff4d4d !important;
     color: #fff;
     border: none;
-    box-shadow: 0 3px 8px rgba(255, 77, 77, 0.8);
+}
+.scan-delete-btn.danger-override:hover:not(:disabled) {
+    transform: translateY(-2px) scale(1.02) !important;
+    filter: brightness(1.1);
+    box-shadow: 0 3px 8px rgba(255, 77, 77, 0.8) !important;
 }
 
 .global-tooltip-bcons {
