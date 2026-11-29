@@ -586,7 +586,7 @@
     const PL01_DICT_STORAGE_KEY = "bcons_pl01_dictionary_v1";
     const PL01_DEFAULT_SCORING = {
         weights: { structures: 40, materials: 40, actions: 20, specs: 20 },
-        multi_structure_primary_ratio: 0.7,
+        multi_structure_primary_ratio: 0.6,
         tiers: { exact: 100, high: 65, medium: 50 }
     };
 
@@ -602,6 +602,8 @@
         },
         synByLenAcc: new Map(),
         synByLenUnacc: new Map(),
+        synMultiByLenAcc: new Map(),
+        synMultiByLenUnacc: new Map(),
         maxSynLen: 1,
         protectedMultiWordsAcc: new Set(),
         dictByLenAcc: new Map(),
@@ -683,6 +685,7 @@
         if (!tokenObjs || tokenObjs.length === 0) return [];
         const maxLen = PL01_DICT_STATE.maxSynLen || 1;
         const out = [];
+        let synAbbrSeq = 0;
         let i = 0;
 
         while (i < tokenObjs.length) {
@@ -703,7 +706,7 @@
                 }
             }
 
-            let matchedSyn = null;
+            let matchedSynList = null;
             let matchedLen = 0;
             const tryMax = Math.min(maxLen, tokenObjs.length - i);
 
@@ -711,38 +714,58 @@
                 if (len === 1 && skipOneWordSyn) continue;
                 const slice = tokenObjs.slice(i, i + len);
                 const keyAcc = slice.map((t) => t.normAcc).join(" ");
+                const mapMultiAcc = PL01_DICT_STATE.synMultiByLenAcc.get(len);
+                if (mapMultiAcc && mapMultiAcc.has(keyAcc)) {
+                    matchedSynList = mapMultiAcc.get(keyAcc);
+                    matchedLen = len;
+                    break;
+                }
                 const mapAcc = PL01_DICT_STATE.synByLenAcc.get(len);
                 if (mapAcc && mapAcc.has(keyAcc)) {
-                    matchedSyn = mapAcc.get(keyAcc);
+                    matchedSynList = [mapAcc.get(keyAcc)];
                     matchedLen = len;
                     break;
                 }
                 const sliceHasAcc = slice.some((t) => hasVietnameseDiacritics(t.normAcc));
                 if (!sliceHasAcc) {
                     const keyUnacc = slice.map((t) => t.normUnacc).join(" ");
+                    const mapMultiUnacc = PL01_DICT_STATE.synMultiByLenUnacc.get(len);
+                    if (mapMultiUnacc && mapMultiUnacc.has(keyUnacc)) {
+                        matchedSynList = mapMultiUnacc.get(keyUnacc);
+                        matchedLen = len;
+                        break;
+                    }
                     const mapUnacc = PL01_DICT_STATE.synByLenUnacc.get(len);
                     if (mapUnacc && mapUnacc.has(keyUnacc)) {
-                        matchedSyn = mapUnacc.get(keyUnacc);
+                        matchedSynList = [mapUnacc.get(keyUnacc)];
                         matchedLen = len;
                         break;
                     }
                 }
             }
 
-            if (matchedSyn) {
+            if (matchedSynList && matchedSynList.length > 0) {
                 const origStart = tokenObjs[i].start;
                 const origEnd = tokenObjs[i + matchedLen - 1].end;
                 const origIndices = [];
                 for (let k = i; k < i + matchedLen; k++) origIndices.push(k);
-                for (let r = 0; r < matchedSyn.length; r++) {
-                    out.push({
-                        normAcc: matchedSyn[r].normAcc,
-                        normUnacc: matchedSyn[r].normUnacc,
-                        hasAcc: hasVietnameseDiacritics(matchedSyn[r].normAcc),
-                        origIndices: origIndices,
-                        start: origStart,
-                        end: origEnd
-                    });
+                for (let vIdx = 0; vIdx < matchedSynList.length; vIdx++) {
+                    const matchedSyn = matchedSynList[vIdx];
+                    const isExpandedAbbr = matchedLen === 1 && matchedSyn.length >= 2;
+                    const abbrGroupId = isExpandedAbbr ? ++synAbbrSeq : 0;
+                    const abbrGroupLen = isExpandedAbbr ? matchedSyn.length : 0;
+                    for (let r = 0; r < matchedSyn.length; r++) {
+                        out.push({
+                            normAcc: matchedSyn[r].normAcc,
+                            normUnacc: matchedSyn[r].normUnacc,
+                            hasAcc: hasVietnameseDiacritics(matchedSyn[r].normAcc),
+                            origIndices: origIndices,
+                            start: origStart,
+                            end: origEnd,
+                            abbrGroupId: abbrGroupId,
+                            abbrGroupLen: abbrGroupLen
+                        });
+                    }
                 }
                 i += matchedLen;
             } else {
@@ -759,6 +782,76 @@
             }
         }
         return out;
+    }
+
+    const PL01_OCR_DISPLAY_FIXES = new Map([
+        ["phỏng", "phòng"],
+        ["tưởng", "tường"],
+        ["sản", "sàn"],
+        ["cảnh", "cánh"],
+        ["gach", "gạch"],
+        ["tuong", "tường"]
+    ]);
+
+    const PL01_OCR_DISPLAY_GUARD_PHRASES = new Set([
+        "sản xuất",
+        "sản xuất lắp dựng",
+        "sản phẩm",
+        "tài sản",
+        "cảnh quan",
+        "cảnh báo",
+        "cảnh sát",
+        "ý tưởng",
+        "lý tưởng"
+    ]);
+
+    function applyCaseFromOriginalWord(origWord, replacementLower) {
+        if (!origWord || !replacementLower) return origWord || "";
+        if (origWord === origWord.toUpperCase() && origWord !== origWord.toLowerCase()) {
+            return replacementLower.toUpperCase();
+        }
+        if (origWord[0] === origWord[0].toUpperCase() && origWord[0] !== origWord[0].toLowerCase()) {
+            return replacementLower[0].toUpperCase() + replacementLower.slice(1);
+        }
+        return replacementLower;
+    }
+
+    function fixPl01OcrDisplayText(rawStr) {
+        if (!rawStr) return "";
+        const str = String(rawStr);
+        const parts = str.split(/([A-Za-z0-9\u00C0-\u024F\u1E00-\u1EFF]+)/);
+        const wordPartIdx = [];
+        const wordAcc = [];
+        for (let i = 0; i < parts.length; i++) {
+            if (parts[i] && /^[A-Za-z0-9\u00C0-\u024F\u1E00-\u1EFF]+$/.test(parts[i])) {
+                wordPartIdx.push(i);
+                wordAcc.push(normalizePl01AccentedStr(parts[i]));
+            }
+        }
+        if (wordPartIdx.length === 0) return str;
+
+        const protectedWordPositions = new Set();
+        const protectedSet = PL01_DICT_STATE.protectedMultiWordsAcc;
+        for (let wi = 0; wi < wordAcc.length; wi++) {
+            const maxLen = Math.min(4, wordAcc.length - wi);
+            for (let len = maxLen; len >= 2; len--) {
+                const phrase = wordAcc.slice(wi, wi + len).join(" ");
+                if (PL01_OCR_DISPLAY_GUARD_PHRASES.has(phrase) || (protectedSet && protectedSet.has(phrase))) {
+                    for (let k = wi; k < wi + len; k++) protectedWordPositions.add(k);
+                    break;
+                }
+            }
+        }
+
+        for (let wi = 0; wi < wordPartIdx.length; wi++) {
+            if (protectedWordPositions.has(wi)) continue;
+            const fixed = PL01_OCR_DISPLAY_FIXES.get(wordAcc[wi]);
+            if (fixed) {
+                const pIdx = wordPartIdx[wi];
+                parts[pIdx] = applyCaseFromOriginalWord(parts[pIdx], fixed);
+            }
+        }
+        return parts.join("");
     }
 
     function normalizeTextThroughSynonyms(rawText) {
@@ -792,16 +885,15 @@
 
         const synByLenAcc = new Map();
         const synByLenUnacc = new Map();
+        const synMultiByLenAcc = new Map();
+        const synMultiByLenUnacc = new Map();
+        const ocrAccentOnlySingle = new Set(["tô", "sản", "phỏng", "cảnh", "tưởng"]);
         let maxSynLen = 1;
         const rawSyns = dictJson.manual_synonyms || {};
-        Object.keys(rawSyns).forEach((rawKey) => {
-            const normKeyAcc = normalizePl01AccentedStr(rawKey);
-            const normKeyUnacc = normalizePl01SearchStr(rawKey);
-            const valAcc = normalizePl01AccentedStr(rawSyns[rawKey]);
-            if (!normKeyAcc || !valAcc) return;
-            const keyWordsAcc = normKeyAcc.split(" ").filter(Boolean);
-            const keyWordsUnacc = normKeyUnacc.split(" ").filter(Boolean);
-            const valWords = valAcc
+        const parseSynTargetWords = (rawTarget) => {
+            const valAcc = normalizePl01AccentedStr(rawTarget);
+            if (!valAcc) return [];
+            return valAcc
                 .split(" ")
                 .filter(Boolean)
                 .map((wAcc) => ({
@@ -809,21 +901,62 @@
                     normUnacc: normalizePl01SearchStr(wAcc)
                 }))
                 .filter((x) => x.normUnacc);
-            if (keyWordsAcc.length === 0 || valWords.length === 0) return;
+        };
+
+        Object.keys(rawSyns).forEach((rawKey) => {
+            const normKeyAcc = normalizePl01AccentedStr(rawKey);
+            const normKeyUnacc = normalizePl01SearchStr(rawKey);
+            if (!normKeyAcc) return;
+            const keyWordsAcc = normKeyAcc.split(" ").filter(Boolean);
+            const keyWordsUnacc = normKeyUnacc.split(" ").filter(Boolean);
+            if (keyWordsAcc.length === 0) return;
+
+            const rawVal = rawSyns[rawKey];
+            const rawList = Array.isArray(rawVal) ? rawVal : [rawVal];
+            const seenTargetAcc = new Set();
+            const altWordLists = [];
+            rawList.forEach((item) => {
+                const words = parseSynTargetWords(item);
+                if (words.length === 0) return;
+                const sig = words.map((x) => x.normAcc).join(" ");
+                if (!seenTargetAcc.has(sig)) {
+                    seenTargetAcc.add(sig);
+                    altWordLists.push(words);
+                }
+            });
+            if (altWordLists.length === 0) return;
 
             const kLen = keyWordsAcc.length;
             if (kLen > maxSynLen) maxSynLen = kLen;
-            if (!synByLenAcc.has(kLen)) synByLenAcc.set(kLen, new Map());
-            synByLenAcc.get(kLen).set(keyWordsAcc.join(" "), valWords);
+            const keyJoinAcc = keyWordsAcc.join(" ");
+            const canIndexUnacc = keyWordsUnacc.length === kLen && !ocrAccentOnlySingle.has(normKeyAcc);
+            const keyJoinUnacc = keyWordsUnacc.join(" ");
 
-            if (keyWordsUnacc.length === kLen && !hasVietnameseDiacritics(normKeyAcc)) {
-                if (!synByLenUnacc.has(kLen)) synByLenUnacc.set(kLen, new Map());
-                synByLenUnacc.get(kLen).set(keyWordsUnacc.join(" "), valWords);
+            if (altWordLists.length === 1) {
+                if (!synByLenAcc.has(kLen)) synByLenAcc.set(kLen, new Map());
+                synByLenAcc.get(kLen).set(keyJoinAcc, altWordLists[0]);
+                if (canIndexUnacc) {
+                    if (!synByLenUnacc.has(kLen)) synByLenUnacc.set(kLen, new Map());
+                    if (!synByLenUnacc.get(kLen).has(keyJoinUnacc)) {
+                        synByLenUnacc.get(kLen).set(keyJoinUnacc, altWordLists[0]);
+                    }
+                }
+            } else {
+                if (!synMultiByLenAcc.has(kLen)) synMultiByLenAcc.set(kLen, new Map());
+                synMultiByLenAcc.get(kLen).set(keyJoinAcc, altWordLists);
+                if (canIndexUnacc) {
+                    if (!synMultiByLenUnacc.has(kLen)) synMultiByLenUnacc.set(kLen, new Map());
+                    if (!synMultiByLenUnacc.get(kLen).has(keyJoinUnacc)) {
+                        synMultiByLenUnacc.get(kLen).set(keyJoinUnacc, altWordLists);
+                    }
+                }
             }
         });
 
         PL01_DICT_STATE.synByLenAcc = synByLenAcc;
         PL01_DICT_STATE.synByLenUnacc = synByLenUnacc;
+        PL01_DICT_STATE.synMultiByLenAcc = synMultiByLenAcc;
+        PL01_DICT_STATE.synMultiByLenUnacc = synMultiByLenUnacc;
         PL01_DICT_STATE.maxSynLen = maxSynLen;
 
         // Thu thập các cụm đa từ dễ bị từ đơn vá lỗi OCR làm hỏng (vd: "sản": "sàn" làm hỏng "sản xuất")
@@ -878,6 +1011,53 @@
             });
         });
 
+        // Đăng ký các cụm đa từ do từ viết tắt bung ra (vd: ctb -> cầu thang bộ, vk -> ván khuôn / vách kính) để luôn giữ nguyên cụm trong DP
+        Object.keys(rawSyns).forEach((rawKey) => {
+            const rawVal = rawSyns[rawKey];
+            const rawList = Array.isArray(rawVal) ? rawVal : [rawVal];
+            rawList.forEach((rawItem) => {
+                const valAcc = normalizePl01AccentedStr(rawItem);
+                if (!valAcc) return;
+                const valToks = tokenizeRawLineWithOffsets(valAcc);
+                if (valToks.length < 2) return;
+                const len = valToks.length;
+                const accPhrase = valToks.map((t) => t.normAcc).join(" ");
+                if (dictByLenAcc.has(len) && dictByLenAcc.get(len).has(accPhrase)) return;
+
+                let inheritedCat = "specs";
+                outerSub: for (let subLen = len - 1; subLen >= 1; subLen--) {
+                    const subMap = dictByLenAcc.get(subLen);
+                    if (!subMap) continue;
+                    for (let si = 0; si <= len - subLen; si++) {
+                        const subAcc = valToks
+                            .slice(si, si + subLen)
+                            .map((t) => t.normAcc)
+                            .join(" ");
+                        if (subMap.has(subAcc)) {
+                            inheritedCat = subMap.get(subAcc).category;
+                            break outerSub;
+                        }
+                    }
+                }
+
+                if (len > maxDictLen) maxDictLen = len;
+                const unaccPhrase = valToks.map((t) => t.normUnacc).join(" ");
+                const entry = {
+                    category: inheritedCat,
+                    raw: valAcc,
+                    accPhrase: accPhrase,
+                    unaccPhrase: unaccPhrase,
+                    words: valToks.map((t) => ({ acc: t.normAcc, unacc: t.normUnacc }))
+                };
+                if (!dictByLenAcc.has(len)) dictByLenAcc.set(len, new Map());
+                dictByLenAcc.get(len).set(accPhrase, entry);
+                if (!dictByLenUnacc.has(len)) dictByLenUnacc.set(len, new Map());
+                if (!dictByLenUnacc.get(len).has(unaccPhrase)) {
+                    dictByLenUnacc.get(len).set(unaccPhrase, entry);
+                }
+            });
+        });
+
         PL01_DICT_STATE.dictByLenAcc = dictByLenAcc;
         PL01_DICT_STATE.dictByLenUnacc = dictByLenUnacc;
         PL01_DICT_STATE.maxDictLen = maxDictLen;
@@ -910,11 +1090,15 @@
                 const res = await fetch("./Dictionary.json", { cache: "no-cache" });
                 if (!res.ok) return PL01_DICT_STATE.ready;
                 const dictJson = await res.json();
-                const remoteVer = String(dictJson.last_updated || "");
-                if (forceRefresh || !PL01_DICT_STATE.ready || remoteVer !== PL01_DICT_STATE.lastUpdated) {
+                const serialized = JSON.stringify(dictJson);
+                let cachedSerialized = "";
+                try {
+                    cachedSerialized = localStorage.getItem(PL01_DICT_STORAGE_KEY) || "";
+                } catch (_) {}
+                if (forceRefresh || !PL01_DICT_STATE.ready || serialized !== cachedSerialized) {
                     compilePl01Dictionary(dictJson);
                     try {
-                        localStorage.setItem(PL01_DICT_STORAGE_KEY, JSON.stringify(dictJson));
+                        localStorage.setItem(PL01_DICT_STORAGE_KEY, serialized);
                     } catch (_) {}
                     if (
                         typeof activeTabId !== "undefined" &&
@@ -1166,6 +1350,29 @@
         }
         const origTokens = tokenizeRawLineWithOffsets(block.raw);
         const synTokens = applyPl01SynonymsToTokenObjs(origTokens);
+
+        // Khóa phân biệt dấu đối với cụm đa từ được bảo vệ và từ viết tắt bung rộng để tránh "sản" khớp "sàn", "bê" khớp "bể"
+        for (let k = 0; k < synTokens.length; k++) {
+            if (synTokens[k].abbrGroupId > 0) synTokens[k].lockedAcc = true;
+        }
+        if (PL01_DICT_STATE.protectedMultiWordsAcc.size > 0 && synTokens.length >= 2) {
+            for (let i = 0; i < synTokens.length; i++) {
+                const maxP = Math.min(4, synTokens.length - i);
+                for (let pLen = maxP; pLen >= 2; pLen--) {
+                    const accP = synTokens
+                        .slice(i, i + pLen)
+                        .map((t) => t.normAcc)
+                        .join(" ");
+                    if (PL01_DICT_STATE.protectedMultiWordsAcc.has(accP)) {
+                        for (let k = i; k < i + pLen; k++) {
+                            synTokens[k].lockedAcc = true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
         const accSet = new Set();
         const unaccSet = new Set();
         let accPad = " ";
@@ -1303,7 +1510,8 @@
         const chosenSteps = dp[0] ? dp[0].steps : [];
         for (let si2 = 0; si2 < chosenSteps.length; si2++) {
             const st = chosenSteps[si2];
-            const isTrailing = st.start + st.len - 1 === lastCleanIdx;
+            const lastSpanTok = cleanTokens[st.start + st.len - 1];
+            const isTrailing = st.start + st.len - 1 === lastCleanIdx && !(lastSpanTok && lastSpanTok.abbrGroupId > 0);
 
             if (st.type === "dict") {
                 const matchedEntry = st.entry;
@@ -1328,6 +1536,9 @@
                         seenAct.add(item.key);
                         actions.push(item);
                     }
+                } else if (!seenSpec.has(item.key)) {
+                    seenSpec.add(item.key);
+                    specs.push(item);
                 }
             } else {
                 const tok = cleanTokens[st.start];
@@ -1368,12 +1579,16 @@
 
             for (let ti = 0; ti < cLine.synTokens.length; ti++) {
                 const bt = cLine.synTokens[ti];
+                if (bt.abbrGroupId > 0 && (words.length < 2 || words.length * 2 < bt.abbrGroupLen)) continue;
+                const blockUnaccOnProtected = bt.lockedAcc && hasVietnameseDiacritics(w.acc);
+                const abbrGroupId = bt.abbrGroupId || 0;
+                const abbrGroupLen = bt.abbrGroupLen || 0;
                 if (bt.normAcc === w.acc) {
-                    positions.push({ ti, exactAcc: true, isPrefix: false });
-                } else if (bt.normUnacc === w.unacc) {
-                    positions.push({ ti, exactAcc: false, isPrefix: false });
-                } else if (allowPrefix && bt.normUnacc.startsWith(w.unacc)) {
-                    positions.push({ ti, exactAcc: false, isPrefix: true });
+                    positions.push({ ti, exactAcc: true, isPrefix: false, abbrGroupId, abbrGroupLen });
+                } else if (!blockUnaccOnProtected && bt.normUnacc === w.unacc) {
+                    positions.push({ ti, exactAcc: false, isPrefix: false, abbrGroupId, abbrGroupLen });
+                } else if (allowPrefix && !blockUnaccOnProtected && bt.normUnacc.startsWith(w.unacc)) {
+                    positions.push({ ti, exactAcc: false, isPrefix: true, abbrGroupId, abbrGroupLen });
                 }
             }
 
@@ -1381,10 +1596,45 @@
             posLists.push(positions);
         }
 
-        // Kiểm tra khớp liền mạch đúng thứ tự (thưởng điểm tie-break, không bắt buộc)
+        // Từ viết tắt bung thành nhiều từ (vd: btct -> bê tông cốt thép) chỉ khớp khi khớp ít nhất 2 từ và >= 50% cụm
+        const abbrHitsByGroup = new Map();
+        for (let wi = 0; wi < posLists.length; wi++) {
+            const list = posLists[wi];
+            for (let pi = 0; pi < list.length; pi++) {
+                const p = list[pi];
+                if (p.abbrGroupId > 0) {
+                    let hitSet = abbrHitsByGroup.get(p.abbrGroupId);
+                    if (!hitSet) {
+                        hitSet = new Set();
+                        abbrHitsByGroup.set(p.abbrGroupId, hitSet);
+                    }
+                    hitSet.add(p.ti);
+                }
+            }
+        }
+        if (abbrHitsByGroup.size > 0) {
+            for (let wi = 0; wi < posLists.length; wi++) {
+                const filtered = posLists[wi].filter((p) => {
+                    if (!p.abbrGroupId) return true;
+                    const hitSet = abbrHitsByGroup.get(p.abbrGroupId);
+                    return Boolean(hitSet && hitSet.size >= 2 && hitSet.size * 2 >= p.abbrGroupLen);
+                });
+                if (filtered.length === 0) return null;
+                posLists[wi] = filtered;
+            }
+        }
+
+        const isFullAbbrPos = (p) => {
+            if (!p.abbrGroupId) return true;
+            const hitSet = abbrHitsByGroup.get(p.abbrGroupId);
+            return Boolean(hitSet && hitSet.size >= p.abbrGroupLen);
+        };
+
+        // Kiểm tra khớp liền mạch đúng thứ tự (ưu tiên khớp đầy đủ trước rồi mới tới viết tắt khớp một phần)
         let isContiguous = false;
         let chosen = null;
         if (words.length >= 2) {
+            let fallbackSeq = null;
             for (let p0Idx = 0; p0Idx < posLists[0].length; p0Idx++) {
                 const startPos = posLists[0][p0Idx];
                 const seq = [startPos];
@@ -1399,16 +1649,30 @@
                     seq.push(found);
                 }
                 if (seqOk) {
-                    isContiguous = true;
-                    chosen = seq;
-                    break;
+                    if (seq.every(isFullAbbrPos)) {
+                        isContiguous = true;
+                        chosen = seq;
+                        break;
+                    }
+                    if (!fallbackSeq) fallbackSeq = seq;
                 }
+            }
+            if (!chosen && fallbackSeq) {
+                isContiguous = true;
+                chosen = fallbackSeq;
             }
         }
 
         if (!chosen) {
             chosen = posLists.map((list) => {
-                return list.find((p) => p.exactAcc) || list.find((p) => !p.isPrefix) || list[0];
+                return (
+                    list.find((p) => isFullAbbrPos(p) && p.exactAcc) ||
+                    list.find((p) => isFullAbbrPos(p) && !p.isPrefix) ||
+                    list.find(isFullAbbrPos) ||
+                    list.find((p) => p.exactAcc) ||
+                    list.find((p) => !p.isPrefix) ||
+                    list[0]
+                );
             });
         }
 
@@ -1436,7 +1700,7 @@
         };
     }
 
-    function findTightestMatchedCluster(allPosLists) {
+    function findTightestMatchedCluster(allPosLists, synTokens) {
         const kCount = allPosLists ? allPosLists.length : 0;
         if (kCount < 2) return { minMaxGap: 0, chosenTi: null };
 
@@ -1456,10 +1720,16 @@
         let bestChosen = null;
 
         const evaluatePick = (picked) => {
-            const sorted = picked.slice().sort((a, b) => a - b);
+            const posArr = synTokens
+                ? picked.map((ti) => {
+                      const st = synTokens[ti];
+                      return st && Array.isArray(st.origIndices) && st.origIndices.length > 0 ? st.origIndices[0] : ti;
+                  })
+                : picked.slice();
+            const sorted = posArr.sort((a, b) => a - b);
             let maxGap = 0;
             for (let i = 0; i < sorted.length - 1; i++) {
-                const gap = sorted[i + 1] - sorted[i] - 1;
+                const gap = Math.max(0, sorted[i + 1] - sorted[i] - 1);
                 if (gap > maxGap) maxGap = gap;
             }
             const span = sorted[sorted.length - 1] - sorted[0];
@@ -1511,12 +1781,79 @@
         return { minMaxGap: bestMaxGap, chosenTi: bestChosen };
     }
 
-    function matchSinglePl01Record(record, rawQuery) {
-        if (!PL01_DICT_STATE.ready) {
-            hydratePl01DictionaryFromCache();
+    function expandPl01QueryVariants(rawQuery) {
+        const raw = String(rawQuery || "").trim();
+        if (!raw || (PL01_DICT_STATE.synMultiByLenAcc.size === 0 && PL01_DICT_STATE.synMultiByLenUnacc.size === 0)) {
+            return [raw];
+        }
+        const toks = tokenizeRawLineWithOffsets(raw);
+        if (toks.length === 0) return [raw];
+
+        const maxLen = PL01_DICT_STATE.maxSynLen || 1;
+        let curVariants = [""];
+        let cursor = 0;
+        let i = 0;
+
+        while (i < toks.length) {
+            let matchedList = null;
+            let matchedLen = 0;
+            const tryMax = Math.min(maxLen, toks.length - i);
+            for (let len = tryMax; len >= 1; len--) {
+                const slice = toks.slice(i, i + len);
+                const keyAcc = slice.map((t) => t.normAcc).join(" ");
+                const mAcc = PL01_DICT_STATE.synMultiByLenAcc.get(len);
+                if (mAcc && mAcc.has(keyAcc)) {
+                    matchedList = mAcc.get(keyAcc);
+                    matchedLen = len;
+                    break;
+                }
+                if (!slice.some((t) => hasVietnameseDiacritics(t.normAcc))) {
+                    const keyUnacc = slice.map((t) => t.normUnacc).join(" ");
+                    const mUnacc = PL01_DICT_STATE.synMultiByLenUnacc.get(len);
+                    if (mUnacc && mUnacc.has(keyUnacc)) {
+                        matchedList = mUnacc.get(keyUnacc);
+                        matchedLen = len;
+                        break;
+                    }
+                }
+            }
+
+            if (matchedList && matchedList.length > 0) {
+                const spanStart = toks[i].start;
+                const spanEnd = toks[i + matchedLen - 1].end;
+                const gapPrefix = raw.slice(cursor, spanStart);
+                const nextVariants = [];
+                for (let cIdx = 0; cIdx < curVariants.length; cIdx++) {
+                    for (let altIdx = 0; altIdx < matchedList.length; altIdx++) {
+                        const rep = matchedList[altIdx].map((w) => w.normAcc).join(" ");
+                        nextVariants.push(curVariants[cIdx] + gapPrefix + rep);
+                        if (nextVariants.length >= 6) break;
+                    }
+                    if (nextVariants.length >= 6) break;
+                }
+                curVariants = nextVariants;
+                cursor = spanEnd;
+                i += matchedLen;
+            } else {
+                i += 1;
+            }
         }
 
-        const parsed = parsePl01Query(rawQuery);
+        const tail = raw.slice(cursor);
+        const out = [];
+        const seen = new Set();
+        curVariants.forEach((v) => {
+            const full = (v + tail).trim();
+            if (full && !seen.has(full)) {
+                seen.add(full);
+                out.push(full);
+            }
+        });
+        return out.length > 0 ? out : [raw];
+    }
+
+    function buildCompiledPl01QuerySpec(qStr, cfg) {
+        const parsed = parsePl01Query(qStr);
         const { quotedPhrases, cleanTokens, buckets } = parsed;
         if (cleanTokens.length === 0) return null;
 
@@ -1538,11 +1875,7 @@
             return null;
         }
 
-        const cfg = PL01_DICT_STATE.scoring;
         const W = cfg.weights;
-        const primaryRatio = cfg.multi_structure_primary_ratio;
-        const tiers = cfg.tiers;
-
         let activeWeight = 0;
         if (nS > 0) activeWeight += W.structures;
         if (nM > 0) activeWeight += W.materials;
@@ -1550,7 +1883,6 @@
         if (nP > 0) activeWeight += W.specs;
         if (activeWeight <= 0) return null;
 
-        // Điều kiện lọc nhanh cấp trang (dùng cấu kiện bắt buộc nếu có, hoặc các từ khóa)
         const pagePreFilterTerms = [];
         if (nS > 0) {
             structures.forEach((s) => s.words.forEach((w) => pagePreFilterTerms.push(w.unacc)));
@@ -1558,222 +1890,274 @@
             cleanTokens.forEach((t) => pagePreFilterTerms.push(t.normUnacc));
         }
 
+        return {
+            hasQuotes,
+            quotedPhrases,
+            cleanTokens,
+            structures,
+            materials,
+            actions,
+            specs,
+            nS,
+            nM,
+            nA,
+            nP,
+            activeWeight,
+            pagePreFilterTerms,
+            minTrailingPrefixLen: cleanTokens.length >= 2 ? 1 : 3
+        };
+    }
+
+    function evaluateBoqLineWithQuerySpec(block, cLine, pageNum, qSpec, cfg) {
+        const {
+            hasQuotes,
+            quotedPhrases,
+            structures,
+            materials,
+            actions,
+            specs,
+            nS,
+            nM,
+            nA,
+            nP,
+            activeWeight,
+            minTrailingPrefixLen
+        } = qSpec;
+        const W = cfg.weights;
+        const primaryRatio = cfg.multi_structure_primary_ratio;
+        const tiers = cfg.tiers;
+
+        if (hasQuotes) {
+            for (let qi = 0; qi < quotedPhrases.length; qi++) {
+                if (!cLine.unaccPad.includes(quotedPhrases[qi].unaccPadNeedle)) return null;
+            }
+        }
+
+        const MAX_MATCH_GAP_WORDS = 2;
+        let earnedPoints = 0;
+        let accExactBonus = 0;
+        let contiguousBonus = 0;
+        let prefixPenalty = 0;
+        const allWordPosLists = [];
+        const allOrigIdxSet = new Set();
+        const allMatchedUnaccSet = new Set();
+
+        const collectMatch = (mRes) => {
+            accExactBonus += mRes.accExactCount;
+            if (mRes.isContiguous) contiguousBonus += 1;
+            if (mRes.usedPrefix) prefixPenalty += 1;
+            if (Array.isArray(mRes.posLists)) {
+                for (let pi2 = 0; pi2 < mRes.posLists.length; pi2++) {
+                    allWordPosLists.push(mRes.posLists[pi2]);
+                }
+            }
+            mRes.origIndices.forEach((idx) => allOrigIdxSet.add(idx));
+            mRes.unaccWords.forEach((uw) => allMatchedUnaccSet.add(uw));
+        };
+
+        if (nS > 0) {
+            const structResults = [];
+            let matchedStructCount = 0;
+            for (let si = 0; si < nS; si++) {
+                const sRes = matchWordsInCompiledLine(
+                    structures[si].words,
+                    cLine,
+                    structures[si].isTrailing,
+                    minTrailingPrefixLen
+                );
+                structResults.push(sRes);
+                if (sRes) {
+                    matchedStructCount++;
+                    collectMatch(sRes);
+                }
+            }
+            if (matchedStructCount === 0) return null;
+
+            if (nS === 1) {
+                earnedPoints += W.structures;
+            } else {
+                const primaryW = W.structures * primaryRatio;
+                const secondaryW = (W.structures * (1 - primaryRatio)) / (nS - 1);
+                if (structResults[0]) earnedPoints += primaryW;
+                for (let si = 1; si < nS; si++) {
+                    if (structResults[si]) earnedPoints += secondaryW;
+                }
+            }
+        }
+
+        if (nM > 0) {
+            let matchedM = 0;
+            for (let mi = 0; mi < nM; mi++) {
+                const mRes = matchWordsInCompiledLine(
+                    materials[mi].words,
+                    cLine,
+                    materials[mi].isTrailing,
+                    minTrailingPrefixLen
+                );
+                if (mRes) {
+                    matchedM++;
+                    collectMatch(mRes);
+                }
+            }
+            earnedPoints += W.materials * (matchedM / nM);
+        }
+
+        if (nA > 0) {
+            let matchedA = 0;
+            for (let ai = 0; ai < nA; ai++) {
+                const aRes = matchWordsInCompiledLine(
+                    actions[ai].words,
+                    cLine,
+                    actions[ai].isTrailing,
+                    minTrailingPrefixLen
+                );
+                if (aRes) {
+                    matchedA++;
+                    collectMatch(aRes);
+                }
+            }
+            earnedPoints += W.actions * (matchedA / nA);
+        }
+
+        if (nP > 0) {
+            let matchedP = 0;
+            for (let pi = 0; pi < nP; pi++) {
+                const pRes = matchWordsInCompiledLine(
+                    specs[pi].words,
+                    cLine,
+                    specs[pi].isTrailing,
+                    minTrailingPrefixLen
+                );
+                if (pRes) {
+                    matchedP++;
+                    collectMatch(pRes);
+                }
+            }
+            earnedPoints += W.specs * (matchedP / nP);
+        }
+
+        const rawPct = (earnedPoints / activeWeight) * 100;
+        let scorePct = Math.round(rawPct);
+        if (scorePct < tiers.medium) return null;
+
+        const clusterInfo = findTightestMatchedCluster(allWordPosLists, cLine.synTokens);
+        if (allWordPosLists.length >= 2 && clusterInfo.minMaxGap > MAX_MATCH_GAP_WORDS) {
+            scorePct = Math.min(scorePct, tiers.medium);
+        }
+
+        const tierPct = scorePct >= tiers.exact ? 100 : scorePct >= tiers.high ? 75 : 50;
+
+        const origToks = cLine.origTokens;
+        let sortedOrigIdx = [];
+        const tightMatchedUnaccSet = new Set();
+        if (clusterInfo.chosenTi && clusterInfo.chosenTi.length > 0) {
+            const tightOrigSet = new Set();
+            for (let ci = 0; ci < clusterInfo.chosenTi.length; ci++) {
+                const st = cLine.synTokens[clusterInfo.chosenTi[ci]];
+                if (st && st.origIndices) {
+                    st.origIndices.forEach((oi) => {
+                        tightOrigSet.add(oi);
+                        if (origToks[oi] && origToks[oi].normUnacc) {
+                            tightMatchedUnaccSet.add(origToks[oi].normUnacc);
+                        }
+                    });
+                }
+            }
+            sortedOrigIdx = Array.from(tightOrigSet).sort((a, b) => a - b);
+        }
+        if (sortedOrigIdx.length === 0) {
+            sortedOrigIdx = Array.from(allOrigIdxSet).sort((a, b) => a - b);
+        }
+        if (sortedOrigIdx.length === 0) return null;
+
+        let sliceStart = sortedOrigIdx[0];
+        let sliceEnd = sortedOrigIdx[sortedOrigIdx.length - 1];
+        if (sliceEnd - sliceStart > 12) {
+            const [runStart, runEnd] = findLongestContiguousRun(sortedOrigIdx);
+            sliceStart = runStart;
+            sliceEnd = runEnd;
+        }
+
+        const keyText = block.raw.slice(origToks[sliceStart].start, origToks[sliceEnd].end);
+        const spanPenalty = Math.max(0, sliceEnd - sliceStart + 1 - sortedOrigIdx.length);
+        const lineScore = scorePct * 1000 + accExactBonus * 2 + contiguousBonus * 5 - spanPenalty - prefixPenalty * 2;
+
+        return {
+            pct: tierPct,
+            scorePct: scorePct,
+            keyText: keyText,
+            normKey: normalizePl01SearchStr(keyText),
+            pageNum: pageNum,
+            contextLine: block.raw,
+            matchedWords:
+                tightMatchedUnaccSet.size > 0 ? Array.from(tightMatchedUnaccSet) : Array.from(allMatchedUnaccSet),
+            score: lineScore
+        };
+    }
+
+    function matchSinglePl01Record(record, rawQuery) {
+        if (!PL01_DICT_STATE.ready) {
+            hydratePl01DictionaryFromCache();
+        }
+
+        const cfg = PL01_DICT_STATE.scoring;
+        const variantStrings = expandPl01QueryVariants(rawQuery);
+        const querySpecs = variantStrings.map((vs) => buildCompiledPl01QuerySpec(vs, cfg)).filter(Boolean);
+        if (querySpecs.length === 0) return null;
+
         const rawMatches = [];
 
         for (let pIdx = 0; pIdx < record.pages.length; pIdx++) {
             const page = record.pages[pIdx];
             const pageUnaccPad = getCompiledBoqPage(page);
 
-            if (hasQuotes) {
-                let quotesOkOnPage = true;
-                for (let qi = 0; qi < quotedPhrases.length; qi++) {
-                    if (!pageUnaccPad.includes(quotedPhrases[qi].unaccPadNeedle)) {
-                        quotesOkOnPage = false;
-                        break;
+            const activeSpecsOnPage = [];
+            for (let sIdx = 0; sIdx < querySpecs.length; sIdx++) {
+                const qs = querySpecs[sIdx];
+                if (qs.hasQuotes) {
+                    let quotesOk = true;
+                    for (let qi = 0; qi < qs.quotedPhrases.length; qi++) {
+                        if (!pageUnaccPad.includes(qs.quotedPhrases[qi].unaccPadNeedle)) {
+                            quotesOk = false;
+                            break;
+                        }
                     }
+                    if (!quotesOk) continue;
                 }
-                if (!quotesOkOnPage) continue;
-            }
-
-            if (pagePreFilterTerms.length > 0) {
-                let pageHasCandidate = false;
-                for (let ti = 0; ti < pagePreFilterTerms.length; ti++) {
-                    const needle = pagePreFilterTerms[ti];
-                    const needlePad = needle.length >= 3 ? " " + needle : " " + needle + " ";
-                    if (pageUnaccPad.includes(needlePad)) {
-                        pageHasCandidate = true;
-                        break;
+                if (qs.pagePreFilterTerms.length > 0) {
+                    let pageHasCand = false;
+                    for (let ti = 0; ti < qs.pagePreFilterTerms.length; ti++) {
+                        const needle = qs.pagePreFilterTerms[ti];
+                        const needlePad = needle.length >= 3 ? " " + needle : " " + needle + " ";
+                        if (pageUnaccPad.includes(needlePad)) {
+                            pageHasCand = true;
+                            break;
+                        }
                     }
+                    if (!pageHasCand) continue;
                 }
-                if (!pageHasCandidate) continue;
+                activeSpecsOnPage.push(qs);
             }
+            if (activeSpecsOnPage.length === 0) continue;
 
             for (let lIdx = 0; lIdx < page.lines.length; lIdx++) {
                 const block = page.lines[lIdx];
                 const cLine = getCompiledBoqLine(block);
                 if (cLine.synTokens.length === 0) continue;
 
-                if (hasQuotes) {
-                    let lineQuotesOk = true;
-                    for (let qi = 0; qi < quotedPhrases.length; qi++) {
-                        if (!cLine.unaccPad.includes(quotedPhrases[qi].unaccPadNeedle)) {
-                            lineQuotesOk = false;
-                            break;
-                        }
-                    }
-                    if (!lineQuotesOk) continue;
-                }
-
-                // 1. Khóa cứng từ lõi (structures): có nhập cấu kiện nhưng không khớp cấu kiện nào -> loại 0%
-                const MAX_MATCH_GAP_WORDS = 2;
-                let earnedPoints = 0;
-                let accExactBonus = 0;
-                let contiguousBonus = 0;
-                let prefixPenalty = 0;
-                const allWordPosLists = [];
-                const allOrigIdxSet = new Set();
-                const allMatchedUnaccSet = new Set();
-
-                const collectMatch = (mRes) => {
-                    accExactBonus += mRes.accExactCount;
-                    if (mRes.isContiguous) contiguousBonus += 1;
-                    if (mRes.usedPrefix) prefixPenalty += 1;
-                    if (Array.isArray(mRes.posLists)) {
-                        for (let pi2 = 0; pi2 < mRes.posLists.length; pi2++) {
-                            allWordPosLists.push(mRes.posLists[pi2]);
-                        }
-                    }
-                    mRes.origIndices.forEach((idx) => allOrigIdxSet.add(idx));
-                    mRes.unaccWords.forEach((uw) => allMatchedUnaccSet.add(uw));
-                };
-
-                const minTrailingPrefixLen = cleanTokens.length >= 2 ? 1 : 3;
-
-                if (nS > 0) {
-                    const structResults = [];
-                    let matchedStructCount = 0;
-                    for (let si = 0; si < nS; si++) {
-                        const sRes = matchWordsInCompiledLine(
-                            structures[si].words,
-                            cLine,
-                            structures[si].isTrailing,
-                            minTrailingPrefixLen
-                        );
-                        structResults.push(sRes);
-                        if (sRes) {
-                            matchedStructCount++;
-                            collectMatch(sRes);
-                        }
-                    }
-                    if (matchedStructCount === 0) continue;
-
-                    if (nS === 1) {
-                        earnedPoints += W.structures;
-                    } else {
-                        const primaryW = W.structures * primaryRatio;
-                        const secondaryW = (W.structures * (1 - primaryRatio)) / (nS - 1);
-                        if (structResults[0]) earnedPoints += primaryW;
-                        for (let si = 1; si < nS; si++) {
-                            if (structResults[si]) earnedPoints += secondaryW;
-                        }
+                let bestLineMatch = null;
+                for (let sIdx = 0; sIdx < activeSpecsOnPage.length; sIdx++) {
+                    const cand = evaluateBoqLineWithQuerySpec(block, cLine, page.pageNum, activeSpecsOnPage[sIdx], cfg);
+                    if (
+                        cand &&
+                        (!bestLineMatch ||
+                            cand.pct > bestLineMatch.pct ||
+                            (cand.pct === bestLineMatch.pct && cand.score > bestLineMatch.score))
+                    ) {
+                        bestLineMatch = cand;
                     }
                 }
-
-                // 2. Vật liệu (materials)
-                if (nM > 0) {
-                    let matchedM = 0;
-                    for (let mi = 0; mi < nM; mi++) {
-                        const mRes = matchWordsInCompiledLine(
-                            materials[mi].words,
-                            cLine,
-                            materials[mi].isTrailing,
-                            minTrailingPrefixLen
-                        );
-                        if (mRes) {
-                            matchedM++;
-                            collectMatch(mRes);
-                        }
-                    }
-                    earnedPoints += W.materials * (matchedM / nM);
-                }
-
-                // 3. Hành động (actions)
-                if (nA > 0) {
-                    let matchedA = 0;
-                    for (let ai = 0; ai < nA; ai++) {
-                        const aRes = matchWordsInCompiledLine(
-                            actions[ai].words,
-                            cLine,
-                            actions[ai].isTrailing,
-                            minTrailingPrefixLen
-                        );
-                        if (aRes) {
-                            matchedA++;
-                            collectMatch(aRes);
-                        }
-                    }
-                    earnedPoints += W.actions * (matchedA / nA);
-                }
-
-                // 4. Thông số (specs)
-                if (nP > 0) {
-                    let matchedP = 0;
-                    for (let pi = 0; pi < nP; pi++) {
-                        const pRes = matchWordsInCompiledLine(
-                            specs[pi].words,
-                            cLine,
-                            specs[pi].isTrailing,
-                            minTrailingPrefixLen
-                        );
-                        if (pRes) {
-                            matchedP++;
-                            collectMatch(pRes);
-                        }
-                    }
-                    earnedPoints += W.specs * (matchedP / nP);
-                }
-
-                // Quy đổi % bất đối xứng, kiểm tra khoảng cách tối đa giữa 2 từ khớp trên BOQ (<= 2 từ), & phân tầng
-                const rawPct = (earnedPoints / activeWeight) * 100;
-                let scorePct = Math.round(rawPct);
-                if (scorePct < tiers.medium) continue;
-
-                const clusterInfo = findTightestMatchedCluster(allWordPosLists);
-                if (allWordPosLists.length >= 2 && clusterInfo.minMaxGap > MAX_MATCH_GAP_WORDS) {
-                    scorePct = Math.min(scorePct, tiers.medium);
-                }
-
-                const tierPct = scorePct >= tiers.exact ? 100 : scorePct >= tiers.high ? 75 : 50;
-
-                const origToks = cLine.origTokens;
-                let sortedOrigIdx = [];
-                const tightMatchedUnaccSet = new Set();
-                if (clusterInfo.chosenTi && clusterInfo.chosenTi.length > 0) {
-                    const tightOrigSet = new Set();
-                    for (let ci = 0; ci < clusterInfo.chosenTi.length; ci++) {
-                        const st = cLine.synTokens[clusterInfo.chosenTi[ci]];
-                        if (st && st.origIndices) {
-                            st.origIndices.forEach((oi) => {
-                                tightOrigSet.add(oi);
-                                if (origToks[oi] && origToks[oi].normUnacc) {
-                                    tightMatchedUnaccSet.add(origToks[oi].normUnacc);
-                                }
-                            });
-                        }
-                    }
-                    sortedOrigIdx = Array.from(tightOrigSet).sort((a, b) => a - b);
-                }
-                if (sortedOrigIdx.length === 0) {
-                    sortedOrigIdx = Array.from(allOrigIdxSet).sort((a, b) => a - b);
-                }
-                if (sortedOrigIdx.length === 0) continue;
-
-                let sliceStart = sortedOrigIdx[0];
-                let sliceEnd = sortedOrigIdx[sortedOrigIdx.length - 1];
-                if (sliceEnd - sliceStart > 12) {
-                    const [runStart, runEnd] = findLongestContiguousRun(sortedOrigIdx);
-                    sliceStart = runStart;
-                    sliceEnd = runEnd;
-                }
-
-                const keyText = block.raw.slice(origToks[sliceStart].start, origToks[sliceEnd].end);
-                const spanPenalty = Math.max(0, sliceEnd - sliceStart + 1 - sortedOrigIdx.length);
-                const lineScore =
-                    scorePct * 1000 + accExactBonus * 2 + contiguousBonus * 5 - spanPenalty - prefixPenalty * 2;
-
-                rawMatches.push({
-                    pct: tierPct,
-                    scorePct: scorePct,
-                    keyText: keyText,
-                    normKey: normalizePl01SearchStr(keyText),
-                    pageNum: page.pageNum,
-                    contextLine: block.raw,
-                    matchedWords:
-                        tightMatchedUnaccSet.size > 0
-                            ? Array.from(tightMatchedUnaccSet)
-                            : Array.from(allMatchedUnaccSet),
-                    score: lineScore
-                });
+                if (bestLineMatch) rawMatches.push(bestLineMatch);
             }
         }
 
@@ -1790,6 +2174,7 @@
             totalScore += m.score;
 
             const gKey = `${m.pct}|${m.normKey}`;
+            const mAccKey = normalizePl01AccentedStr(m.keyText) || m.normKey;
             if (!groupMap.has(gKey)) {
                 groupMap.set(gKey, {
                     pct: m.pct,
@@ -1798,10 +2183,12 @@
                     normKey: m.normKey,
                     count: 1,
                     firstPage: m.pageNum,
+                    bestPage: m.pageNum,
                     bestContextLine: m.contextLine,
                     bestContextScore: m.score,
                     matchedWords: m.matchedWords,
-                    distinctContexts: new Set([m.contextLine])
+                    distinctContexts: new Set([m.contextLine]),
+                    distinctAccKeys: new Map([[mAccKey, m.keyText]])
                 });
             } else {
                 const g = groupMap.get(gKey);
@@ -1809,32 +2196,57 @@
                 if (m.scorePct > g.scorePct) g.scorePct = m.scorePct;
                 if (m.pageNum < g.firstPage) g.firstPage = m.pageNum;
                 g.distinctContexts.add(m.contextLine);
+                if (!g.distinctAccKeys.has(mAccKey)) {
+                    g.distinctAccKeys.set(mAccKey, m.keyText);
+                }
                 if (m.score > g.bestContextScore) {
                     g.bestContextScore = m.score;
+                    g.keyText = m.keyText;
+                    g.distinctAccKeys.set(mAccKey, m.keyText);
+                    g.bestPage = m.pageNum;
                     g.bestContextLine = m.contextLine;
                     g.matchedWords = m.matchedWords;
                 }
             }
         });
 
-        const groups = Array.from(groupMap.values()).map((g) => ({
-            pct: g.pct,
-            scorePct: g.scorePct,
-            keyText: g.keyText,
-            normKey: g.normKey,
-            count: g.count,
-            firstPage: g.firstPage,
-            bestContextLine: g.bestContextLine,
-            matchedWords: g.matchedWords,
-            extraLocations: Math.max(0, g.distinctContexts.size - 1)
-        }));
+        const groups = Array.from(groupMap.values()).map((g) => {
+            const primaryDisplayKey = fixPl01OcrDisplayText(g.keyText);
+            const primaryDisplayAccKey = normalizePl01AccentedStr(primaryDisplayKey) || g.normKey;
+            const seenDisplayAcc = new Set([primaryDisplayAccKey]);
+            const variantLabels = [primaryDisplayKey];
+            g.distinctAccKeys.forEach((label) => {
+                const fixedLabel = fixPl01OcrDisplayText(label);
+                const fixedAccKey = normalizePl01AccentedStr(fixedLabel) || g.normKey;
+                if (!seenDisplayAcc.has(fixedAccKey) && variantLabels.length < 4) {
+                    seenDisplayAcc.add(fixedAccKey);
+                    variantLabels.push(fixedLabel);
+                }
+            });
+            return {
+                pct: g.pct,
+                scorePct: g.scorePct,
+                keyText: g.keyText,
+                displayKeyText: variantLabels.join(" / "),
+                normKey: g.normKey,
+                count: g.count,
+                firstPage: g.firstPage,
+                bestPage: g.bestPage,
+                bestContextLine: g.bestContextLine,
+                displayContextLine: fixPl01OcrDisplayText(g.bestContextLine),
+                matchedWords: g.matchedWords,
+                extraLocations: Math.max(0, g.distinctContexts.size - 1)
+            };
+        });
 
         groups.sort(
             (a, b) => b.pct - a.pct || b.scorePct - a.scorePct || b.count - a.count || a.firstPage - b.firstPage
         );
 
         const bestTierMatches = rawMatches.filter((m) => m.pct === bestPct);
-        const hasLowerTier = rawMatches.some((m) => m.pct < bestPct);
+        const hasLower75 = bestPct > 75 && rawMatches.some((m) => m.pct === 75);
+        const hasLower50 = bestPct > 50 && rawMatches.some((m) => m.pct === 50);
+        const hasLowerTier = hasLower75 || hasLower50;
 
         return {
             fileId: record.fileId,
@@ -1845,6 +2257,8 @@
             bestScorePct: bestScorePct,
             bestCount: bestTierMatches.length,
             hasLowerTier: hasLowerTier,
+            hasLower75: hasLower75,
+            hasLower50: hasLower50,
             totalMatches: rawMatches.length,
             totalScore: bestScorePct * 100000 + totalScore,
             groups: groups
@@ -1881,7 +2295,8 @@
         sync: syncPl01Indexes,
         clearLocal: clearLocalPl01Indexes,
         matchContract: matchSinglePl01Record,
-        normalize: normalizePl01SearchStr
+        normalize: normalizePl01SearchStr,
+        normalizeAccented: normalizePl01AccentedStr
     };
 
     BV.utils = {

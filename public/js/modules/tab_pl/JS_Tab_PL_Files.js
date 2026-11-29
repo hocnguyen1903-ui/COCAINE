@@ -1818,12 +1818,43 @@ document.addEventListener("DOMContentLoaded", function () {
     if (dashboardContainer) {
         let dashboardDragCounter = 0;
 
+        const ensureDashboardDropOverlay = () => {
+            const parent = dashboardContainer.parentElement;
+            if (!parent) return null;
+            let overlay = document.getElementById("pl-dashboard-drop-overlay");
+            if (!overlay) {
+                overlay = document.createElement("div");
+                overlay.id = "pl-dashboard-drop-overlay";
+                overlay.innerHTML = `<svg class="pl-drop-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="pl-drop-chev-top" d="M6 11l6-6 6 6"/><path class="pl-drop-chev-bot" d="M6 18l6-6 6 6"/></svg>`;
+                parent.appendChild(overlay);
+            }
+            return overlay;
+        };
+
+        const setDashboardDragActive = (active) => {
+            if (active) {
+                dashboardContainer.classList.add("dashboard-file-dragover");
+                const overlay = ensureDashboardDropOverlay();
+                if (overlay) {
+                    overlay.style.top = `${dashboardContainer.offsetTop}px`;
+                    overlay.style.left = `${dashboardContainer.offsetLeft}px`;
+                    overlay.style.width = `${dashboardContainer.offsetWidth}px`;
+                    overlay.style.height = `${dashboardContainer.offsetHeight}px`;
+                    overlay.classList.add("is-active");
+                }
+            } else {
+                dashboardContainer.classList.remove("dashboard-file-dragover");
+                const overlay = document.getElementById("pl-dashboard-drop-overlay");
+                if (overlay) overlay.classList.remove("is-active");
+            }
+        };
+
         dashboardContainer.addEventListener("dragenter", (e) => {
             if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes("Files")) return;
             if (dashboardContainer.classList.contains("list-dashboard-locked")) return;
             e.preventDefault();
             dashboardDragCounter++;
-            dashboardContainer.classList.add("dashboard-file-dragover");
+            setDashboardDragActive(true);
         });
 
         dashboardContainer.addEventListener("dragover", (e) => {
@@ -1831,7 +1862,7 @@ document.addEventListener("DOMContentLoaded", function () {
             if (dashboardContainer.classList.contains("list-dashboard-locked")) return;
             e.preventDefault();
             e.dataTransfer.dropEffect = "copy";
-            dashboardContainer.classList.add("dashboard-file-dragover");
+            setDashboardDragActive(true);
         });
 
         dashboardContainer.addEventListener("dragleave", (e) => {
@@ -1839,7 +1870,7 @@ document.addEventListener("DOMContentLoaded", function () {
             dashboardDragCounter = Math.max(0, dashboardDragCounter - 1);
             if (dashboardDragCounter === 0 || !dashboardContainer.contains(e.relatedTarget)) {
                 dashboardDragCounter = 0;
-                dashboardContainer.classList.remove("dashboard-file-dragover");
+                setDashboardDragActive(false);
             }
         });
 
@@ -1849,7 +1880,7 @@ document.addEventListener("DOMContentLoaded", function () {
             e.stopPropagation();
 
             dashboardDragCounter = 0;
-            dashboardContainer.classList.remove("dashboard-file-dragover");
+            setDashboardDragActive(false);
 
             if (dashboardContainer.classList.contains("list-dashboard-locked")) return;
 
@@ -1861,7 +1892,12 @@ document.addEventListener("DOMContentLoaded", function () {
 
         window.addEventListener("dragend", () => {
             dashboardDragCounter = 0;
-            dashboardContainer.classList.remove("dashboard-file-dragover");
+            setDashboardDragActive(false);
+        });
+
+        window.addEventListener("drop", () => {
+            dashboardDragCounter = 0;
+            setDashboardDragActive(false);
         });
     }
 
@@ -1876,6 +1912,8 @@ document.addEventListener("DOMContentLoaded", function () {
             e.preventDefault();
         }
         if (dashboardContainer) dashboardContainer.classList.remove("dashboard-file-dragover");
+        const overlay = document.getElementById("pl-dashboard-drop-overlay");
+        if (overlay) overlay.classList.remove("is-active");
     });
 });
 

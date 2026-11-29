@@ -580,6 +580,7 @@
         container.style.visibility = "visible";
         U.hideLoading();
         SR.setSearchBoxEnabled(true);
+        if (SR.focusSearchBox) SR.focusSearchBox();
         jumpToPageNumber(initialPage, false);
 
         const pendingBgPages = [];
@@ -1443,14 +1444,18 @@
                     g.extraLocations > 0
                         ? `<span class="pl01-extra-loc">(+${g.extraLocations} vị trí khác)</span>`
                         : "";
-                const ctxHtml = highlightPl01ContextHtml(g.bestContextLine, g.matchedWords, sec.query || ctx.rawQuery);
+                const ctxHtml = highlightPl01ContextHtml(
+                    g.displayContextLine || g.bestContextLine,
+                    g.matchedWords,
+                    sec.query || ctx.rawQuery
+                );
 
                 htmlParts.push(`
           <div class="pl01-variant-card" onclick="selectPl01VariantCard(${cardIdx})">
             <div class="pl01-card-row1">
               <span class="pl01-tier-badge ${tierClass}" ${scoreTitle}>${g.pct}%</span>
-              <span class="pl01-key-text">${escapePl01Html(g.keyText)}</span>
-              <span class="pl01-meta-text">Tr. ${g.firstPage} (x${g.count})</span>
+              <span class="pl01-key-text">${escapePl01Html(g.displayKeyText || g.keyText)}</span>
+              <span class="pl01-meta-text">Tr. ${g.bestPage || g.firstPage} (x${g.count})</span>
             </div>
             <div class="pl01-card-row2">${ctxHtml}${extraHTML}</div>
           </div>
@@ -1492,7 +1497,7 @@
         const card = activePl01VariantCards[idx];
         if (!card) return;
         const inp = document.getElementById("ai-search-input");
-        if (inp) inp.value = card.keyText;
+        if (inp) inp.value = SR.stripSearchBoxAccents ? SR.stripSearchBoxAccents(card.keyText) : card.keyText;
         closePl01VariantsDropdown();
 
         const excludeKeys = [];
@@ -1513,9 +1518,13 @@
 
         await SR.executeSearch({
             preferPl01: true,
-            preferPage: card.firstPage,
+            preservePl01Dropdown: true,
+            preferPage: card.bestPage || card.firstPage,
+            preferKeyText: card.keyText,
+            preferContext: card.bestContextLine,
             excludeKeys: excludeKeys
         });
+        if (SR.focusSearchBox) SR.focusSearchBox();
     }
 
     function resetPl01VariantsUI() {
@@ -1532,6 +1541,141 @@
         }
     }
 
+    async function applyPl01ContextToViewer(ctx, precomputedPrimaryMatches = null, opts = {}) {
+        const fromDashboard = Boolean(opts.fromDashboard);
+        const isLiveTyping = Boolean(opts.isLiveTyping);
+        const autoOpenOnZeroMatches = opts.autoOpenOnZeroMatches !== false;
+
+        const hasGroups = Boolean(ctx && Array.isArray(ctx.groups) && ctx.groups.length > 0);
+        const isMultiSection = Boolean(ctx && Array.isArray(ctx.sections) && ctx.sections.length > 1);
+        const btn = document.getElementById("btn-pl01-variants");
+        const dropEl = document.getElementById("pl01-variants-dropdown");
+        const wasOpen = Boolean(dropEl && dropEl.classList.contains("show"));
+
+        const normStr = (q) =>
+            BV.pl01Index
+                ? BV.pl01Index.normalize(q)
+                : String(q || "")
+                      .toLowerCase()
+                      .trim();
+        const rawNorm = normStr(ctx.rawQuery);
+
+        const primaryRaw = Array.isArray(precomputedPrimaryMatches)
+            ? precomputedPrimaryMatches
+            : await SR.executeSearch({
+                  overrideQuery: ctx.rawQuery,
+                  returnRawOnly: true,
+                  preferPl01: true
+              });
+        const primaryMatches = (Array.isArray(primaryRaw) ? primaryRaw : []).map((m) => ({
+            ...m,
+            matchQuery: m.matchQuery || ctx.rawQuery,
+            isVariant: false
+        }));
+
+        const isOverlappingBox = (m1, m2) => {
+            if (m1.page !== m2.page) return false;
+            const b1 = m1.boxes && m1.boxes.length > 0 ? m1.boxes[0] : m1;
+            const b2 = m2.boxes && m2.boxes.length > 0 ? m2.boxes[0] : m2;
+            if (Math.abs(b1.y - b2.y) > Math.max(b1.h, b2.h) * 0.7) return false;
+            const xOverlap = Math.min(b1.x + b1.w, b2.x + b2.w) - Math.max(b1.x, b2.x);
+            return xOverlap > Math.min(b1.w, b2.w) * 0.35;
+        };
+
+        const variantMatches = [];
+        const seenVariantNorms = new Set([rawNorm]);
+        const primarySecGroups =
+            isMultiSection && Array.isArray(ctx.sections)
+                ? (ctx.sections.find((s) => s && s.matched && normStr(s.query) === rawNorm) || ctx.sections[0])
+                      ?.groups || []
+                : ctx.groups || [];
+        const exactGroups = hasGroups ? primarySecGroups.filter((g) => g && g.pct === 100 && g.keyText) : [];
+        let variantGroupCount = 0;
+
+        for (let gi = 0; gi < exactGroups.length && variantGroupCount < 6; gi++) {
+            const g = exactGroups[gi];
+            const gNorm = g.normKey || normStr(g.keyText);
+            if (!gNorm || seenVariantNorms.has(gNorm)) continue;
+            seenVariantNorms.add(gNorm);
+            variantGroupCount++;
+
+            const vRaw = await SR.executeSearch({
+                overrideQuery: g.keyText,
+                returnRawOnly: true,
+                preferPl01: true
+            });
+            if (!Array.isArray(vRaw) || vRaw.length === 0) continue;
+
+            for (let vi = 0; vi < vRaw.length; vi++) {
+                const vm = vRaw[vi];
+                const dupPrimary = primaryMatches.some((pm) => isOverlappingBox(pm, vm));
+                const dupVariant = variantMatches.some((evm) => isOverlappingBox(evm, vm));
+                if (!dupPrimary && !dupVariant) {
+                    variantMatches.push({
+                        ...vm,
+                        matchQuery: g.keyText,
+                        isVariant: true
+                    });
+                }
+            }
+        }
+
+        const expectedQuery = SR.stripSearchBoxAccents ? SR.stripSearchBoxAccents(ctx.rawQuery).trim() : ctx.rawQuery;
+        if (!fromDashboard && S.lastSearchedQuery !== expectedQuery) {
+            return { handled: false, matches: [] };
+        }
+
+        const combinedMatches = [...primaryMatches, ...variantMatches];
+        let foundMatches = [];
+
+        if (combinedMatches.length > 0) {
+            S.lastSearchedQuery = expectedQuery;
+            SR.clearSearchState();
+            S.searchResults = combinedMatches;
+            S._suppressInputQuerySync = isLiveTyping;
+            try {
+                SR.onSearchReady(true, 0);
+            } finally {
+                S._suppressInputQuerySync = false;
+            }
+            foundMatches = combinedMatches;
+        } else {
+            const counter = document.getElementById("search-counter");
+            if (counter) counter.textContent = "0/0";
+        }
+
+        if (foundMatches.length > 0) {
+            const hasMultipleVariants = hasGroups && new Set(ctx.groups.map((g) => g.normKey)).size > 1;
+            const showCaret = Boolean(
+                isMultiSection ||
+                hasMultipleVariants ||
+                ctx.hasLowerTier ||
+                ctx.groups.some((g) => g.pct < 100) ||
+                (fromDashboard ? false : hasGroups)
+            );
+            if (!wasOpen) closePl01VariantsDropdown();
+            if (btn) btn.style.display = showCaret && hasGroups ? "inline-flex" : "none";
+            if (showCaret && hasGroups) {
+                renderPl01VariantsDropdown(ctx);
+                if (wasOpen) openPl01VariantsDropdown();
+            } else {
+                closePl01VariantsDropdown();
+            }
+        } else {
+            if (btn) btn.style.display = hasGroups ? "inline-flex" : "none";
+            if (hasGroups) {
+                renderPl01VariantsDropdown(ctx);
+                if (autoOpenOnZeroMatches || wasOpen) {
+                    openPl01VariantsDropdown();
+                }
+            } else {
+                closePl01VariantsDropdown();
+            }
+        }
+
+        return { handled: true, matches: foundMatches };
+    }
+
     async function applyPl01SearchContextIfAny() {
         const ctx = S.pendingPl01Context;
         S.pendingPl01Context = null;
@@ -1539,29 +1683,75 @@
 
         if (!ctx || !ctx.rawQuery) {
             resetPl01VariantsUI();
+            if (SR.focusSearchBox) SR.focusSearchBox();
             return;
         }
 
         const inp = document.getElementById("ai-search-input");
-        if (inp) inp.value = ctx.rawQuery;
+        if (inp) inp.value = SR.stripSearchBoxAccents ? SR.stripSearchBoxAccents(ctx.rawQuery) : ctx.rawQuery;
 
-        const foundMatches = await SR.executeSearch({ preferPl01: true, silentNotFound: true });
-        const hasGroups = Array.isArray(ctx.groups) && ctx.groups.length > 0;
-        const isMultiSection = Array.isArray(ctx.sections) && ctx.sections.length > 1;
-        const btn = document.getElementById("btn-pl01-variants");
+        await applyPl01ContextToViewer(ctx, null, {
+            fromDashboard: true,
+            isLiveTyping: false,
+            autoOpenOnZeroMatches: true
+        });
+        if (SR.focusSearchBox) SR.focusSearchBox();
+    }
 
-        if (foundMatches && foundMatches.length > 0) {
-            closePl01VariantsDropdown();
-            const showCaret = Boolean(isMultiSection || ctx.hasLowerTier || ctx.groups.some((g) => g.pct < 100));
-            if (btn) btn.style.display = showCaret && hasGroups ? "inline-flex" : "none";
-            if (showCaret && hasGroups) renderPl01VariantsDropdown(ctx);
-        } else {
-            if (btn) btn.style.display = hasGroups ? "inline-flex" : "none";
-            if (hasGroups) {
-                renderPl01VariantsDropdown(ctx);
-                openPl01VariantsDropdown();
-            }
+    async function syncPl01ContextForQuery(rawQuery, primaryMatches, opts = {}) {
+        const cleanRaw = String(rawQuery || "").trim();
+        const pl01Api = BV.pl01Index;
+        const record =
+            pl01Api && pl01Api.state && pl01Api.state.ready && S.currentFileId
+                ? pl01Api.state.byFileId.get(S.currentFileId)
+                : null;
+        if (!record || !cleanRaw) {
+            S.activePl01Context = null;
+            resetPl01VariantsUI();
+            return { handled: false, matches: primaryMatches || [] };
         }
+
+        const mRes = pl01Api.matchContract(record, cleanRaw);
+        if (!mRes || !Array.isArray(mRes.groups) || mRes.groups.length === 0) {
+            S.activePl01Context = null;
+            resetPl01VariantsUI();
+            return { handled: false, matches: primaryMatches || [] };
+        }
+
+        const groupsWithSec = mRes.groups.map((g) => ({ ...g, sectionIdx: 0 }));
+        const ctx = {
+            fileId: mRes.fileId,
+            maHD: mRes.maHD,
+            apStart: mRes.apStart,
+            rawQuery: cleanRaw,
+            bestPct: mRes.bestPct,
+            bestScorePct: mRes.bestScorePct,
+            bestCount: mRes.bestCount,
+            hasLowerTier: mRes.hasLowerTier,
+            hasLower75: mRes.hasLower75,
+            hasLower50: mRes.hasLower50,
+            totalMatches: mRes.totalMatches,
+            totalScore: mRes.totalScore,
+            groups: groupsWithSec,
+            sections: [
+                {
+                    query: cleanRaw,
+                    matched: true,
+                    bestPct: mRes.bestPct,
+                    bestScorePct: mRes.bestScorePct,
+                    totalScore: mRes.totalScore,
+                    groups: groupsWithSec
+                }
+            ]
+        };
+        S.activePl01Context = ctx;
+
+        const isLiveTyping = Boolean(opts && opts.isLiveTyping);
+        return await applyPl01ContextToViewer(ctx, primaryMatches, {
+            fromDashboard: false,
+            isLiveTyping: isLiveTyping,
+            autoOpenOnZeroMatches: !isLiveTyping
+        });
     }
 
     window.togglePl01VariantsDropdown = togglePl01VariantsDropdown;
@@ -1581,6 +1771,7 @@
         setupTouchPinchZoom,
         setupSmartClipboardCopy,
         applyPl01SearchContextIfAny,
+        syncPl01ContextForQuery,
         resetPl01VariantsUI
     };
 
@@ -1703,7 +1894,7 @@
         search: function (keyword) {
             const input = document.getElementById("ai-search-input");
             if (input) {
-                input.value = keyword;
+                input.value = SR.stripSearchBoxAccents ? SR.stripSearchBoxAccents(keyword) : keyword;
                 SR.executeSearch();
             }
         },

@@ -345,11 +345,79 @@
     box-shadow:
         inset 0 0 22px rgba(0, 188, 212, 0.18),
         0 0 14px rgba(0, 188, 212, 0.28) !important;
-    background: rgba(3, 35, 66, 0.96) !important;
+    background: rgba(3, 35, 66, 0.68) !important;
     transition:
         border-color 0.15s ease,
         box-shadow 0.15s ease,
         background-color 0.15s ease;
+}
+
+#dropdown-field0-pl.dashboard-file-dragover > * {
+    opacity: 0.35 !important;
+    transition: opacity 0.15s ease;
+}
+
+#pl-dashboard-drop-overlay {
+    position: absolute;
+    z-index: 99;
+    pointer-events: none !important;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    visibility: hidden;
+    opacity: 0;
+    transition:
+        opacity 0.16s ease,
+        visibility 0.16s ease;
+}
+
+#pl-dashboard-drop-overlay.is-active {
+    visibility: visible;
+    opacity: 1;
+}
+
+#pl-dashboard-drop-overlay .pl-drop-arrow {
+    width: 78px;
+    height: 78px;
+    color: rgba(0, 188, 212, 0.72);
+    filter: drop-shadow(0 0 14px rgba(0, 188, 212, 0.4));
+}
+
+#pl-dashboard-drop-overlay.is-active .pl-drop-chev-top {
+    animation: plChevPulseTop 1.25s ease-in-out infinite;
+}
+
+#pl-dashboard-drop-overlay.is-active .pl-drop-chev-bot {
+    animation: plChevPulseBot 1.25s ease-in-out infinite;
+}
+
+@keyframes plChevPulseTop {
+    0%,
+    100% {
+        opacity: 0.22;
+        transform: translateY(3px);
+    }
+    50% {
+        opacity: 0.9;
+        transform: translateY(-4px);
+    }
+}
+
+@keyframes plChevPulseBot {
+    0%,
+    100% {
+        opacity: 0.65;
+        transform: translateY(6px);
+    }
+    40% {
+        opacity: 0.22;
+        transform: translateY(-2px);
+    }
+    80% {
+        opacity: 0.95;
+        transform: translateY(-6px);
+    }
 }
 
 /* ==========================================================================

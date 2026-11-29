@@ -317,13 +317,25 @@ function mergePl01Matches_PL(branchMatches, allHashTermsOrder, idxApi) {
     if (!primaryMatch) return null;
 
     let bestCount = 0;
-    let hasLowerTier = false;
+    let hasLower75 = false;
+    let hasLower50 = false;
     branchMatches.forEach((m) => {
         if (!m) return;
         if (m.bestPct === bestPct) bestCount += m.bestCount;
-        else if (m.bestPct < bestPct) hasLowerTier = true;
-        if (m.hasLowerTier) hasLowerTier = true;
+        if (
+            bestPct > 75 &&
+            (m.hasLower75 || m.bestPct === 75 || (Array.isArray(m.groups) && m.groups.some((g) => g.pct === 75)))
+        ) {
+            hasLower75 = true;
+        }
+        if (
+            bestPct > 50 &&
+            (m.hasLower50 || m.bestPct === 50 || (Array.isArray(m.groups) && m.groups.some((g) => g.pct === 50)))
+        ) {
+            hasLower50 = true;
+        }
     });
+    const hasLowerTier = hasLower75 || hasLower50;
 
     const rawSections = [];
     const seenOrderNorms = new Set();
@@ -400,6 +412,8 @@ function mergePl01Matches_PL(branchMatches, allHashTermsOrder, idxApi) {
         bestScorePct: bestScorePct,
         bestCount: bestCount,
         hasLowerTier: hasLowerTier,
+        hasLower75: hasLower75,
+        hasLower50: hasLower50,
         totalMatches: allGroups.reduce((acc, g) => acc + (g.count || 0), 0),
         totalScore: totalScore,
         matchedSectionCount: matchedSectionCount,
@@ -860,7 +874,12 @@ function buildSingleItemHTML_PL(i, index, currentInputVal, allowAnim) {
             ? `onmousedown="openDirectFile_PL('${escapeStr(targetMatchFileId)}', event);"`
             : "";
         const scoreTitle = m.bestScorePct ? `title="Độ khớp: ${m.bestScorePct}%"` : "";
-        matchBadgeHTML = `<span class="pl01-match-badge" ${scoreTitle} ${badgeClick} style="color: ${badgeColor}; background: ${badgeBg};">${m.bestPct}% ×${m.bestCount}${m.hasLowerTier ? " +" : ""}</span>`;
+        let plusHTML = "";
+        if (m.hasLowerTier) {
+            const plusColor = m.hasLower75 ? "#FFBA08" : "#FF4D4D";
+            plusHTML = `<span style="color: ${plusColor}; font-weight: 800; margin-left: 2px;">+</span>`;
+        }
+        matchBadgeHTML = `<span class="pl01-match-badge" ${scoreTitle} ${badgeClick} style="color: ${badgeColor}; background: ${badgeBg};">${m.bestPct}% ×${m.bestCount}${plusHTML}</span>`;
     }
 
     return `<div class="${isTransferredClass} ${animationClass} ${selectedClass} ${previewClass} ${plRowClass} hoc-tooltip" 

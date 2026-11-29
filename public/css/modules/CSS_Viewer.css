@@ -137,6 +137,11 @@
     z-index: 20;
 }
 
+#pl-dock-preview-panel .ai-highlight-box.variant-match {
+    background: rgba(56, 189, 248, 0.24);
+    border: 1px solid rgba(56, 189, 248, 0.9);
+}
+
 /* 4. CỤM TÌM KIẾM TRÊN HEADER DOCK (MỞ RỘNG RỘNG RÃI & KHÔNG KHUẤT CHỮ) */
 #pl-dock-preview-panel .dock-preview-header {
     position: relative;

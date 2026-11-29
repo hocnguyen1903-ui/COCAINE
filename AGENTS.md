@@ -9,7 +9,7 @@
 ## 2. File Map (read the relevant file directly; do NOT scan the repo)
 
 - `index.html`: 5 tabs (`tab-about`, `tab-hdtcxd`, `tab-plhd`, `tab-tbkq`, `tab-drawing`), modals, right dock preview (`#pl-dock-preview-panel`).
-- `Dictionary.json`: PL01 `#` search config (`scoring_config`, `manual_synonyms`, `stop_words`, `auto_extracted`).
+- `Dictionary.json`: PL01 `#` search config (`scoring_config`, `manual_synonyms`, `auto_extracted`).
 - `backend/`
   - `Code.js`: `doPost(e)` router, HMAC session auth (`BCONS2.*`), users (`User_Registry`), `getSystemData()`, Ably.
   - `API_Drawing.js`: mindmap (`Drawing_Log`), tasks (`Task_Log`), chunked Drive upload, OCR + Gemini extraction (`extractDataFromImages`).
