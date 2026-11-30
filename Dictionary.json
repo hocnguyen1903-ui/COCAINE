@@ -1,9 +1,9 @@
 {
-  "last_updated": "2026-11-29T09:05:00.000Z",
+  "last_updated": "2026-11-30T15:33:00.000Z",
   "scoring_config": {
     "weights": {
       "structures": 40,
-      "materials": 40,
+      "materials": 30,
       "actions": 20,
       "specs": 20
     },
@@ -94,7 +94,7 @@
       "vách cứng",
       "vách kính",
       "vách ngăn",
-      "dầm giằng",
+      "giằng",
       "cầu thang",
       "thang máy",
       "lõi thang",

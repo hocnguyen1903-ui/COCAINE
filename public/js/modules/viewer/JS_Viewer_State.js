@@ -652,7 +652,7 @@
     // =========================================================================
     const PL01_DICT_STORAGE_KEY = "bcons_pl01_dictionary_v1";
     const PL01_DEFAULT_SCORING = {
-        weights: { structures: 40, materials: 40, actions: 20, specs: 20 },
+        weights: { structures: 40, materials: 30, actions: 20, specs: 20 },
         multi_structure_primary_ratio: 0.6,
         tiers: { exact: 100, high: 65, medium: 50 }
     };
