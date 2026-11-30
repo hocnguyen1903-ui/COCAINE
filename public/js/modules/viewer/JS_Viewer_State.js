@@ -1763,9 +1763,61 @@
         };
     }
 
-    function findTightestMatchedCluster(allPosLists, synTokens) {
+    const PL01_ACC_NUMBER_WORDS = new Set([
+        "một",
+        "hai",
+        "ba",
+        "bốn",
+        "năm",
+        "lăm",
+        "sáu",
+        "bảy",
+        "bẩy",
+        "tám",
+        "chín",
+        "mười",
+        "mươi",
+        "rưỡi",
+        "chục",
+        "trăm",
+        "nghìn",
+        "ngàn",
+        "triệu",
+        "tỷ"
+    ]);
+    const PL01_UNACC_NUMBER_WORDS = new Set([
+        "mot",
+        "hai",
+        "ba",
+        "bon",
+        "nam",
+        "sau",
+        "bay",
+        "tam",
+        "chin",
+        "muoi",
+        "tram",
+        "nghin",
+        "ngan",
+        "trieu",
+        "chuc"
+    ]);
+
+    function isPl01NumberToken(tok, lineHasDiacritics) {
+        if (!tok) return false;
+        if (/\d/.test(tok.normUnacc || "")) return true;
+        if (tok.normAcc && PL01_ACC_NUMBER_WORDS.has(tok.normAcc)) return true;
+        if (!lineHasDiacritics && tok.normUnacc && PL01_UNACC_NUMBER_WORDS.has(tok.normUnacc)) return true;
+        return false;
+    }
+
+    function findTightestMatchedCluster(allPosLists, synTokens, origTokens) {
         const kCount = allPosLists ? allPosLists.length : 0;
-        if (kCount < 2) return { minMaxGap: 0, chosenTi: null };
+        if (kCount < 2) return { minMaxGap: 0, gap3HasNumber: false, chosenTi: null };
+
+        const lineHasDiacritics = Array.isArray(origTokens)
+            ? origTokens.some((t) => t && hasVietnameseDiacritics(t.normAcc))
+            : true;
 
         // Kiểm tra nhanh số tổ hợp; nếu nhỏ (<= 128) tìm chính xác tối ưu toàn cục
         let totalComb = 1;
@@ -1779,6 +1831,7 @@
         }
 
         let bestMaxGap = Infinity;
+        let bestGap3HasNum = false;
         let bestSpan = Infinity;
         let bestChosen = null;
 
@@ -1791,13 +1844,32 @@
                 : picked.slice();
             const sorted = posArr.sort((a, b) => a - b);
             let maxGap = 0;
+            let gap3AllHaveNum = true;
+            let sawGap3 = false;
             for (let i = 0; i < sorted.length - 1; i++) {
                 const gap = Math.max(0, sorted[i + 1] - sorted[i] - 1);
                 if (gap > maxGap) maxGap = gap;
+                if (gap === 3 && Array.isArray(origTokens)) {
+                    sawGap3 = true;
+                    let intervalHasNum = false;
+                    for (let gi = sorted[i] + 1; gi < sorted[i + 1]; gi++) {
+                        if (isPl01NumberToken(origTokens[gi], lineHasDiacritics)) {
+                            intervalHasNum = true;
+                            break;
+                        }
+                    }
+                    if (!intervalHasNum) gap3AllHaveNum = false;
+                }
             }
+            const gap3HasNum = maxGap === 3 && sawGap3 && gap3AllHaveNum;
             const span = sorted[sorted.length - 1] - sorted[0];
-            if (maxGap < bestMaxGap || (maxGap === bestMaxGap && span < bestSpan)) {
+            const isBetter =
+                maxGap < bestMaxGap ||
+                (maxGap === bestMaxGap && gap3HasNum && !bestGap3HasNum) ||
+                (maxGap === bestMaxGap && gap3HasNum === bestGap3HasNum && span < bestSpan);
+            if (isBetter) {
                 bestMaxGap = maxGap;
+                bestGap3HasNum = gap3HasNum;
                 bestSpan = span;
                 bestChosen = picked.slice();
             }
@@ -1841,7 +1913,7 @@
             }
         }
 
-        return { minMaxGap: bestMaxGap, chosenTi: bestChosen };
+        return { minMaxGap: bestMaxGap, gap3HasNumber: bestGap3HasNum, chosenTi: bestChosen };
     }
 
     function expandPl01QueryVariants(rawQuery) {
@@ -1996,7 +2068,7 @@
             }
         }
 
-        const MAX_MATCH_GAP_WORDS = 2;
+        const MAX_MATCH_GAP_WORDS = 3;
         let earnedPoints = 0;
         let accExactBonus = 0;
         let contiguousBonus = 0;
@@ -2103,9 +2175,15 @@
         let scorePct = Math.round(rawPct);
         if (scorePct < tiers.medium) return null;
 
-        const clusterInfo = findTightestMatchedCluster(allWordPosLists, cLine.synTokens);
-        if (allWordPosLists.length >= 2 && clusterInfo.minMaxGap > MAX_MATCH_GAP_WORDS) {
-            scorePct = Math.min(scorePct, tiers.medium);
+        const clusterInfo = findTightestMatchedCluster(allWordPosLists, cLine.synTokens, cLine.origTokens);
+        if (allWordPosLists.length >= 2) {
+            if (clusterInfo.minMaxGap > MAX_MATCH_GAP_WORDS) {
+                scorePct = Math.min(scorePct, tiers.medium);
+            } else if (clusterInfo.minMaxGap === 3) {
+                scorePct = Math.min(scorePct, clusterInfo.gap3HasNumber ? 65 : 60);
+            } else if (clusterInfo.minMaxGap === 2) {
+                scorePct = Math.min(scorePct, Math.min(tiers.exact - 1, Math.max(tiers.high, 75)));
+            }
         }
 
         const tierPct = scorePct >= tiers.exact ? 100 : scorePct >= tiers.high ? 75 : 50;
