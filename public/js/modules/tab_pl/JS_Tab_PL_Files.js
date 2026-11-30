@@ -5,6 +5,14 @@
 let currentScanMode = "single"; // "single" (chuột phải vào 1 HĐ) | "batch" (kéo thả trực tiếp vào Dashboard)
 let scanCollapseTimer_PL = null;
 let scanProgressHideTimer_PL = null;
+let scanAutoCloseTimer_PL = null;
+
+function clearScanAutoCloseTimer_PL() {
+    if (scanAutoCloseTimer_PL) {
+        clearTimeout(scanAutoCloseTimer_PL);
+        scanAutoCloseTimer_PL = null;
+    }
+}
 
 function showScanProgress_PL() {
     const progressContainer = document.getElementById("scan-progress-container");
@@ -42,6 +50,7 @@ function hideScanProgress_PL(immediate = false) {
  * Mở bảng quản lý file Scan cho một mã hợp đồng cụ thể
  */
 function openScanPanel_PL(maHD) {
+    clearScanAutoCloseTimer_PL();
     closeContextMenu_PL();
     currentScanMode = "single";
     currentScanMaHD = maHD;
@@ -74,9 +83,10 @@ function openScanPanel_PL(maHD) {
 }
 
 /**
- * Mở bảng upload hàng loạt khi kéo thả file trực tiếp vào Dashboard (Contract only)
+ * Mở bảng upload hàng loạt khi kéo thả file trực tiếp vào Dashboard (Hợp đồng & Phụ lục)
  */
 function openBatchScanPanel_PL(droppedFiles) {
+    clearScanAutoCloseTimer_PL();
     closeContextMenu_PL();
     removeScanFile_PL(null, true);
     hideScanProgress_PL(true);
@@ -89,7 +99,7 @@ function openBatchScanPanel_PL(droppedFiles) {
     const title = document.getElementById("sp-header-title");
     if (title) {
         title.innerHTML = `
-            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">BATCH UPLOAD (CONTRACT ONLY):</span><br>
+            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">BATCH UPLOAD (CONTRACT & PL):</span><br>
             <span style="color: #FFBA08; font-size: 13px; font-weight: 700;">DROP & AUTO-SORT</span>
         `;
     }
@@ -121,6 +131,7 @@ function openBatchScanPanel_PL(droppedFiles) {
  * Đóng bảng Scan và dọn dẹp hàng chờ upload
  */
 function closeScanPanel_PL() {
+    clearScanAutoCloseTimer_PL();
     removeScanFile_PL(null, true);
     hideScanProgress_PL(true);
     currentScanMode = "single";
@@ -136,32 +147,6 @@ function closeScanPanel_PL() {
 
     const searchContainer = document.getElementById("main-search-container-pl");
     if (searchContainer) searchContainer.style.zIndex = "1000";
-}
-
-/**
- * Mở trực tiếp file scan trên Google Drive (Tab mới trình duyệt)
- */
-function handleViewMainFile_PL(maHD, rawScanData) {
-    if (!rawScanData) return;
-    const files = rawScanData.split(";;").filter(Boolean);
-    if (files.length === 0) return;
-
-    let mainFileId = files[0].split("|")[0].trim();
-    if (files.length > 1) {
-        if (maHD.startsWith("PL")) {
-            const plPart = maHD.split(" - ")[0];
-            const match = files.find((f) => f.split("|")[1].toUpperCase().includes(plPart.toUpperCase()));
-            if (match) mainFileId = match.split("|")[0].trim();
-        } else {
-            const parts = maHD.match(/(\d+)\/(\d+)\/HĐTCXD-(.*?)\//);
-            if (parts) {
-                const key = `${parts[3]}_${parts[1]}_${parts[2]}`.toUpperCase();
-                const match = files.find((f) => f.split("|")[1].toUpperCase().includes(key));
-                if (match) mainFileId = match.split("|")[0].trim();
-            }
-        }
-    }
-    window.open(`https://drive.google.com/file/d/${mainFileId}/view`, "_blank");
 }
 
 /**
@@ -402,18 +387,16 @@ function syncPrvSplitLayout_PL(skipViewerRefresh = false, prepareHiddenState = f
         formContainer.style.setProperty("pointer-events", "auto", "important");
         formContainer.style.setProperty("transition", "none", "important");
 
+        formContainer.style.setProperty("margin-left", `${G}px`, "important");
+        formContainer.style.setProperty("margin-right", "auto", "important");
+        formContainer.style.setProperty("transform", `translate3d(${startLeft - G}px, 0, 0)`, "important");
+
         if (Math.abs(startW - dashW) <= 0.5) {
             formContainer.dataset.splitAnimMode = "gpu";
-            formContainer.style.setProperty("margin-left", `${G}px`, "important");
-            formContainer.style.setProperty("margin-right", "auto", "important");
             formContainer.style.setProperty("width", `${dashW}px`, "important");
             formContainer.style.setProperty("max-width", `${dashW}px`, "important");
-            formContainer.style.setProperty("transform", `translate3d(${startLeft - G}px, 0, 0)`, "important");
         } else {
             formContainer.dataset.splitAnimMode = "width";
-            formContainer.style.setProperty("transform", "translate3d(0, 0, 0)", "important");
-            formContainer.style.setProperty("margin-left", `${startLeft}px`, "important");
-            formContainer.style.setProperty("margin-right", "auto", "important");
             formContainer.style.setProperty("width", `${startW}px`, "important");
             formContainer.style.setProperty("max-width", `${Math.max(startW, dashW)}px`, "important");
         }
@@ -447,11 +430,11 @@ function syncPrvSplitLayout_PL(skipViewerRefresh = false, prepareHiddenState = f
         } else {
             formContainer.style.setProperty(
                 "transition",
-                "width 0.45s cubic-bezier(0.22, 1, 0.36, 1), margin-left 0.45s cubic-bezier(0.22, 1, 0.36, 1)",
+                "width 0.45s cubic-bezier(0.22, 1, 0.36, 1), transform 0.45s cubic-bezier(0.22, 1, 0.36, 1)",
                 "important"
             );
             formContainer.style.setProperty("width", `${dashW}px`, "important");
-            formContainer.style.setProperty("margin-left", `${G}px`, "important");
+            formContainer.style.setProperty("transform", "translate3d(0, 0, 0)", "important");
         }
 
         panel.style.setProperty("transform", "translate3d(0, 0, 0)", "important");
@@ -785,16 +768,14 @@ function closePreviewModal_PL(isInstant = false) {
 
         const isSameWidth = Math.abs(curW - targetW) <= 0.5;
 
+        formContainer.style.setProperty("margin-left", `${targetLeft}px`, "important");
+        formContainer.style.setProperty("margin-right", "auto", "important");
+        formContainer.style.setProperty("transform", `translate3d(${curLeft - targetLeft}px, 0, 0)`, "important");
+
         if (isSameWidth) {
-            formContainer.style.setProperty("margin-left", `${targetLeft}px`, "important");
-            formContainer.style.setProperty("margin-right", "auto", "important");
             formContainer.style.setProperty("width", `${targetW}px`, "important");
             formContainer.style.setProperty("max-width", `${masterW}px`, "important");
-            formContainer.style.setProperty("transform", `translate3d(${curLeft - targetLeft}px, 0, 0)`, "important");
         } else {
-            formContainer.style.setProperty("transform", "translate3d(0, 0, 0)", "important");
-            formContainer.style.setProperty("margin-left", `${curLeft}px`, "important");
-            formContainer.style.setProperty("margin-right", "auto", "important");
             formContainer.style.setProperty("width", `${curW}px`, "important");
             formContainer.style.setProperty("max-width", `${Math.max(curW, targetW)}px`, "important");
         }
@@ -805,12 +786,8 @@ function closePreviewModal_PL(isInstant = false) {
             if (tabPL && tabPL.classList.contains("split-preview-active")) return;
 
             const pendingProps = new Set();
-            if (isSameWidth) {
-                if (Math.abs(curLeft - targetLeft) > 0.05) pendingProps.add("transform");
-            } else {
-                if (Math.abs(curW - targetW) > 0.05) pendingProps.add("width");
-                if (Math.abs(curLeft - targetLeft) > 0.05) pendingProps.add("margin-left");
-            }
+            if (Math.abs(curLeft - targetLeft) > 0.05) pendingProps.add("transform");
+            if (!isSameWidth && Math.abs(curW - targetW) > 0.05) pendingProps.add("width");
 
             if (pendingProps.size > 0) {
                 const onFcEnd = (e) => {
@@ -841,11 +818,11 @@ function closePreviewModal_PL(isInstant = false) {
             } else {
                 formContainer.style.setProperty(
                     "transition",
-                    "width 0.45s cubic-bezier(0.22, 1, 0.36, 1), margin-left 0.45s cubic-bezier(0.22, 1, 0.36, 1)",
+                    "width 0.45s cubic-bezier(0.22, 1, 0.36, 1), transform 0.45s cubic-bezier(0.22, 1, 0.36, 1)",
                     "important"
                 );
                 formContainer.style.setProperty("width", `${targetW}px`, "important");
-                formContainer.style.setProperty("margin-left", `${targetLeft}px`, "important");
+                formContainer.style.setProperty("transform", "translate3d(0, 0, 0)", "important");
             }
 
             if (panel) {
@@ -903,33 +880,78 @@ function formatScanBytes_PL(bytes) {
     return (bytes / (1024 * 1024)).toFixed(2) + " MB";
 }
 
-function isExcludedPlOrPdgFile_PL(fileName) {
+function classifyBatchPdfFile_PL(fileName) {
     const raw = String(fileName || "")
         .normalize("NFC")
         .trim();
     if (!raw || !/\.pdf$/i.test(raw)) {
-        return { excluded: true, reason: "Contract PDF only (non-PDF excluded)" };
+        return { excluded: true, isPL: false, reason: "PDF only (non-PDF excluded)" };
     }
+
+    const isPdg =
+        window.BconsViewer && typeof window.BconsViewer.isPdgFile === "function"
+            ? window.BconsViewer.isPdgFile(raw)
+            : /pdg|pđg|phe\s*duyet\s*gia|phê\s*duyệt\s*giá/i.test(raw);
+    if (isPdg) {
+        return { excluded: true, isPL: false, reason: "Contract & PL only (PDG excluded)" };
+    }
+
     const baseNoExt = raw.replace(/\.pdf$/i, "").trim();
     const norm = typeof normalizeText_PL === "function" ? normalizeText_PL(baseNoExt) : baseNoExt.toLowerCase();
-
     const isPl = /(^|[^a-z0-9])pl\s*\d+([^a-z0-9]|$)|(^|[_\s-])pl([_\s-]|$)|phu\s*luc/i.test(norm);
-    if (isPl) {
-        return { excluded: true, reason: "Contract only (PL excluded)" };
-    }
 
-    const isPdg = /pdg|phe\s*duyet\s*gia/i.test(norm) || /(^|_)gia(_|$)/i.test(norm);
-    if (isPdg) {
-        return { excluded: true, reason: "Contract only (PDG excluded)" };
-    }
+    return { excluded: false, isPL: isPl, reason: "" };
+}
 
-    return { excluded: false, reason: "" };
+function normalizePlUploadFileName_PL(fileName, maHD) {
+    const rawName = String(fileName || "")
+        .normalize("NFC")
+        .trim();
+    const rawMa = String(maHD || "").trim();
+    if (!rawName || !/\.pdf$/i.test(rawName) || !/^PL\s*\d+\s*-\s*/i.test(rawMa)) return fileName;
+
+    const cls = classifyBatchPdfFile_PL(rawName);
+    if (cls.excluded) return fileName;
+
+    const contractPart = rawMa.replace(/^PL\s*\d+\s*-\s*/i, "").trim();
+    const yearMatch = contractPart.match(/^[^/]+\/((?:19|20)\d{2})\//);
+    if (!yearMatch) return fileName;
+    const year = yearMatch[1];
+
+    const baseName = rawName.replace(/\.pdf$/i, "").trim();
+    const alreadyHasYear =
+        /^[A-Za-z0-9À-ỹ-]+?[_\s-]+PL\s*\d{1,3}[_\s-]+\d{1,5}[_\s-]+(?:19|20)\d{2}(?:[_\s._-]|$)/i.test(baseName) ||
+        /^PL\s*\d{1,3}[_\s-]+[A-Za-z0-9À-ỹ-]+?[_\s-]+\d{1,5}[_\s-]+(?:19|20)\d{2}(?:[_\s._-]|$)/i.test(baseName) ||
+        /^[A-Za-z0-9À-ỹ-]+?[_\s-]+\d{1,5}[_\s-]+(?:19|20)\d{2}[_\s-]+PL\s*\d{1,3}(?:[_\s._-]|$)/i.test(baseName);
+    if (alreadyHasYear) return rawName;
+
+    let m = baseName.match(/^([A-Za-z0-9À-ỹ-]+?)([_\s-]+)(PL\s*\d{1,3})([_\s-]+)(\d{1,5})((?:[_\s-]+.*)?)$/i);
+    if (!m) {
+        m = baseName.match(/^(PL\s*\d{1,3})([_\s-]+)([A-Za-z0-9À-ỹ-]+?)([_\s-]+)(\d{1,5})((?:[_\s-]+.*)?)$/i);
+    }
+    if (!m) return rawName;
+
+    return `${m[1]}${m[2]}${m[3]}${m[4]}${m[5]}_${year}${m[6] || ""}.pdf`;
 }
 
 function parseContractMaHD_PL(maHD) {
     const raw = String(maHD || "").trim();
-    if (!raw || /^PL\d+/i.test(raw)) return null;
-    const m = raw.match(/^(\d+)\s*\/\s*(\d{4})\s*\/\s*H[ĐD]TCXD\s*-\s*([^\/\s]+)(?:\/(.*))?$/i);
+    if (!raw) return null;
+
+    let isPL = false;
+    let plNo = "";
+    let contractRaw = raw;
+
+    const plPrefix = raw.match(/^PL\s*(\d+)\s*-\s*(.+)$/i);
+    if (plPrefix) {
+        isPL = true;
+        plNo = String(parseInt(plPrefix[1], 10));
+        contractRaw = plPrefix[2].trim();
+    } else if (/^PL\d+/i.test(raw)) {
+        return null;
+    }
+
+    const m = contractRaw.match(/^(\d+)\s*\/\s*(\d{4})\s*\/\s*H[ĐD]TCXD\s*-\s*([^\/\s]+)(?:\/(.*))?$/i);
     if (!m) return null;
 
     const normProj =
@@ -945,67 +967,120 @@ function parseContractMaHD_PL(maHD) {
 
     return {
         maHD: raw,
+        isPL: isPL,
+        plNo: plNo,
         project: normProj,
         contractNo: contractNo,
         year: year,
         suffix: normSuffix,
-        key: `${normProj}|${contractNo}|${year}`
+        noYearKey: isPL ? `PL_NOYEAR|${normProj}|${plNo}|${contractNo}` : "",
+        key: isPL ? `PL|${normProj}|${plNo}|${contractNo}|${year}` : `HD|${normProj}|${contractNo}|${year}`
     };
 }
 
 function parseContractFileName_PL(fileName) {
-    const excl = isExcludedPlOrPdgFile_PL(fileName);
-    if (excl.excluded) {
-        return { valid: false, reason: excl.reason };
+    const cls = classifyBatchPdfFile_PL(fileName);
+    if (cls.excluded) {
+        return { valid: false, reason: cls.reason };
     }
 
     const baseName = String(fileName || "")
         .normalize("NFC")
         .replace(/\.pdf$/i, "")
         .trim();
-    const parts = baseName
-        .split("_")
-        .map((s) => s.trim())
-        .filter(Boolean);
 
     let rawProject = "";
+    let rawPlNo = "";
     let rawNo = "";
     let rawYear = "";
 
-    if (parts.length >= 3 && /^\d+$/.test(parts[1]) && /^(19|20)\d{2}$/.test(parts[2])) {
-        rawProject = parts[0];
-        rawNo = parts[1];
-        rawYear = parts[2];
-    } else {
-        const m = baseName.match(/^([A-Za-z0-9À-ỹ-]+?)[_\s-]+(\d{1,5})[_\s-]+((?:19|20)\d{2})(?:[_\s._-]|$)/);
-        if (m) {
-            rawProject = m[1];
-            rawNo = m[2];
-            rawYear = m[3];
+    if (cls.isPL) {
+        const plPatterns = [
+            // Format chuẩn: BCT2_PL02_39_2026_TEN GOI THAU_DUCKHANGMINH
+            {
+                re: /^([A-Za-z0-9À-ỹ-]+?)[_\s-]+PL\s*(\d{1,3})[_\s-]+(\d{1,5})[_\s-]+((?:19|20)\d{2})(?:[_\s._-]|$)/i,
+                map: (m) => [m[1], m[2], m[3], m[4]]
+            },
+            // Biến thể: PL02_BCT2_39_2026_...
+            {
+                re: /^PL\s*(\d{1,3})[_\s-]+([A-Za-z0-9À-ỹ-]+?)[_\s-]+(\d{1,5})[_\s-]+((?:19|20)\d{2})(?:[_\s._-]|$)/i,
+                map: (m) => [m[2], m[1], m[3], m[4]]
+            },
+            // Biến thể: BCT2_39_2026_PL02_...
+            {
+                re: /^([A-Za-z0-9À-ỹ-]+?)[_\s-]+(\d{1,5})[_\s-]+((?:19|20)\d{2})[_\s-]+PL\s*(\d{1,3})(?:[_\s._-]|$)/i,
+                map: (m) => [m[1], m[4], m[2], m[3]]
+            },
+            // File PLHD cũ thiếu năm: BCT2_PL02_39_... (sẽ tự chèn năm khi khớp duy nhất 1 dòng)
+            {
+                re: /^([A-Za-z0-9À-ỹ-]+?)[_\s-]+PL\s*(\d{1,3})[_\s-]+(\d{1,5})(?:[_\s._-]|$)/i,
+                map: (m) => [m[1], m[2], m[3], ""]
+            },
+            {
+                re: /^PL\s*(\d{1,3})[_\s-]+([A-Za-z0-9À-ỹ-]+?)[_\s-]+(\d{1,5})(?:[_\s._-]|$)/i,
+                map: (m) => [m[2], m[1], m[3], ""]
+            }
+        ];
+        for (const p of plPatterns) {
+            const m = baseName.match(p.re);
+            if (m) {
+                [rawProject, rawPlNo, rawNo, rawYear] = p.map(m);
+                break;
+            }
         }
-    }
+        if (!rawProject || !rawPlNo || !rawNo) {
+            return { valid: false, reason: "PL filename missing Project / PLxx / No" };
+        }
+    } else {
+        const parts = baseName
+            .split("_")
+            .map((s) => s.trim())
+            .filter(Boolean);
 
-    if (!rawProject || !rawNo || !rawYear) {
-        return { valid: false, reason: "Filename missing Project / No / Year" };
+        if (parts.length >= 3 && /^\d+$/.test(parts[1]) && /^(19|20)\d{2}$/.test(parts[2])) {
+            rawProject = parts[0];
+            rawNo = parts[1];
+            rawYear = parts[2];
+        } else {
+            const m = baseName.match(/^([A-Za-z0-9À-ỹ-]+?)[_\s-]+(\d{1,5})[_\s-]+((?:19|20)\d{2})(?:[_\s._-]|$)/);
+            if (m) {
+                rawProject = m[1];
+                rawNo = m[2];
+                rawYear = m[3];
+            }
+        }
+        if (!rawProject || !rawNo || !rawYear) {
+            return { valid: false, reason: "Filename missing Project / No / Year" };
+        }
     }
 
     const project =
         typeof normalizeText_PL === "function"
             ? normalizeText_PL(rawProject).toUpperCase()
             : rawProject.trim().toUpperCase();
+    const plNo = cls.isPL ? String(parseInt(rawPlNo, 10)) : "";
     const contractNo = String(parseInt(rawNo, 10));
     const year = rawYear.trim();
+    const hasYear = Boolean(year);
 
     return {
         valid: true,
+        isPL: cls.isPL,
+        hasYear: hasYear,
+        plNo: plNo,
         project: project,
         contractNo: contractNo,
         year: year,
-        key: `${project}|${contractNo}|${year}`
+        noYearKey: cls.isPL ? `PL_NOYEAR|${project}|${plNo}|${contractNo}` : "",
+        key: cls.isPL
+            ? hasYear
+                ? `PL|${project}|${plNo}|${contractNo}|${year}`
+                : ""
+            : `HD|${project}|${contractNo}|${year}`
     };
 }
 
-function getExistingContractFilesForItem_PL(item) {
+function getExistingContractFilesForItem_PL(item, expectPL = false) {
     if (!item || !item.scanId) return [];
     const entries = String(item.scanId)
         .split(";;")
@@ -1016,10 +1091,10 @@ function getExistingContractFilesForItem_PL(item) {
         const fId = (parts[0] || "").trim();
         const fName = (parts[1] || "").trim();
         if (!fId) return;
-        const excl = isExcludedPlOrPdgFile_PL(fName);
-        if (!excl.excluded) {
-            result.push({ id: fId, name: fName || "Contract.pdf" });
-        }
+        const cls = classifyBatchPdfFile_PL(fName);
+        if (cls.excluded) return;
+        if (!expectPL && cls.isPL) return;
+        result.push({ id: fId, name: fName || (expectPL ? "PL.pdf" : "Contract.pdf") });
     });
     return result;
 }
@@ -1031,18 +1106,24 @@ function evaluateBatchScanQueue_PL() {
             : [];
 
     const contractsByKey = new Map();
+    const plByNoYearKey = new Map();
     rows.forEach((item) => {
         const maHD = (item.maHD || (item.display || "").split(" | ")[0] || "").trim();
         const parsed = parseContractMaHD_PL(maHD);
         if (!parsed) return;
         if (!contractsByKey.has(parsed.key)) contractsByKey.set(parsed.key, []);
         contractsByKey.get(parsed.key).push({ item, parsed });
+        if (parsed.isPL && parsed.noYearKey) {
+            if (!plByNoYearKey.has(parsed.noYearKey)) plByNoYearKey.set(parsed.noYearKey, []);
+            plByNoYearKey.get(parsed.noYearKey).push({ item, parsed });
+        }
     });
 
     const claimedKeysInQueue = new Set();
 
     currentScanFiles.forEach((entry) => {
         const fileObj = entry.file;
+        entry.uploadFileName = fileObj ? fileObj.name : "";
         const parsedFile = parseContractFileName_PL(fileObj.name);
         if (!parsedFile.valid) {
             entry.status = "NOT_FOUND";
@@ -1053,7 +1134,11 @@ function evaluateBatchScanQueue_PL() {
             return;
         }
 
-        let candidates = contractsByKey.get(parsedFile.key) || [];
+        const isPlNoYearLookup = parsedFile.isPL && !parsedFile.hasYear;
+        let candidates = isPlNoYearLookup
+            ? plByNoYearKey.get(parsedFile.noYearKey) || []
+            : contractsByKey.get(parsedFile.key) || [];
+
         if (candidates.length > 1) {
             const normFileName =
                 typeof normalizeText_PL === "function"
@@ -1070,39 +1155,46 @@ function evaluateBatchScanQueue_PL() {
         if (candidates.length === 0) {
             entry.status = "NOT_FOUND";
             entry.targetMaHD = "";
-            entry.matchKey = parsedFile.key;
+            entry.matchKey = parsedFile.key || parsedFile.noYearKey;
             entry.existingFiles = [];
-            entry.reason = `No contract for ${parsedFile.project} • #${parsedFile.contractNo} • ${parsedFile.year}`;
+            entry.reason = parsedFile.isPL
+                ? parsedFile.hasYear
+                    ? `No PL${parsedFile.plNo} for ${parsedFile.project} • #${parsedFile.contractNo} • ${parsedFile.year}`
+                    : `No PL${parsedFile.plNo} for ${parsedFile.project} • #${parsedFile.contractNo}`
+                : `No contract for ${parsedFile.project} • #${parsedFile.contractNo} • ${parsedFile.year}`;
             return;
         }
 
         if (candidates.length > 1) {
             entry.status = "NOT_FOUND";
             entry.targetMaHD = "";
-            entry.matchKey = parsedFile.key;
+            entry.matchKey = parsedFile.key || parsedFile.noYearKey;
             entry.existingFiles = [];
-            entry.reason = `Multiple contracts matched (${candidates.length})`;
+            entry.reason = isPlNoYearLookup
+                ? `Ambiguous PL across years (${candidates.length}) — add year`
+                : `Multiple contracts matched (${candidates.length})`;
             return;
         }
 
         const matched = candidates[0];
         const targetMaHD = matched.parsed.maHD;
+        const resolvedKey = matched.parsed.key;
 
-        if (claimedKeysInQueue.has(parsedFile.key)) {
+        if (claimedKeysInQueue.has(resolvedKey)) {
             entry.status = "DUPLICATE";
             entry.targetMaHD = targetMaHD;
-            entry.matchKey = parsedFile.key;
+            entry.matchKey = resolvedKey;
             entry.existingFiles = [];
             entry.reason = "Duplicate in upload queue";
             return;
         }
-        claimedKeysInQueue.add(parsedFile.key);
+        claimedKeysInQueue.add(resolvedKey);
 
-        const existingFiles = getExistingContractFilesForItem_PL(matched.item);
+        const existingFiles = getExistingContractFilesForItem_PL(matched.item, parsedFile.isPL);
         if (existingFiles.length > 0) {
             entry.status = "DUPLICATE";
             entry.targetMaHD = targetMaHD;
-            entry.matchKey = parsedFile.key;
+            entry.matchKey = resolvedKey;
             entry.existingFiles = existingFiles;
             entry.reason = `Existing: ${existingFiles.map((x) => x.name).join(", ")}`;
             return;
@@ -1110,7 +1202,10 @@ function evaluateBatchScanQueue_PL() {
 
         entry.status = "OK";
         entry.targetMaHD = targetMaHD;
-        entry.matchKey = parsedFile.key;
+        entry.matchKey = resolvedKey;
+        entry.uploadFileName = parsedFile.isPL
+            ? normalizePlUploadFileName_PL(fileObj.name, targetMaHD)
+            : fileObj.name;
         entry.existingFiles = [];
         entry.reason = targetMaHD;
     });
@@ -1204,7 +1299,14 @@ function updateScanQueueUI() {
                 const iconClass = isExcel ? "bi-file-earmark-excel-fill" : "bi-file-earmark-pdf-fill";
                 const typeClass = isExcel ? "is-excel" : "is-pdf";
                 const extTag = isExcel ? "EXCEL" : "PDF";
-                const safeName = escapeHtmlAttr_PL(f.name);
+                const effectiveName = isBatch
+                    ? entry.uploadFileName || f.name
+                    : normalizePlUploadFileName_PL(f.name, currentScanMaHD);
+                const isRenamed = Boolean(effectiveName && effectiveName !== f.name);
+                const safeName = escapeHtmlAttr_PL(effectiveName || f.name);
+                const nameTitle = isRenamed
+                    ? escapeHtmlAttr_PL(`${f.name} -> ${effectiveName}`)
+                    : safeName;
 
                 let rowClass = "";
                 let subInfo = `<span>${extTag}</span><span style="opacity:0.35;">•</span><span>${formatScanBytes_PL(f.size)}</span>`;
@@ -1239,7 +1341,7 @@ function updateScanQueueUI() {
                         <i class="bi ${iconClass}"></i>
                     </div>
                     <div class="scan-queue-meta">
-                        <div class="scan-queue-name" title="${safeName}">${safeName}</div>
+                        <div class="scan-queue-name" title="${nameTitle}">${safeName}</div>
                         <div class="scan-queue-sub">${subInfo}</div>
                     </div>
                     <div class="scan-queue-actions-right">
@@ -1407,15 +1509,23 @@ async function startUploadScan_PL() {
             const entry = filesToUpload[i];
             const file = entry.file;
             const targetMaHD = isBatch ? entry.targetMaHD : currentScanMaHD;
+            const uploadFileName = normalizePlUploadFileName_PL(file.name, targetMaHD);
 
             const shouldDigitize = Boolean(
                 window.BconsViewer &&
                 typeof window.BconsViewer.shouldDigitizeFile === "function" &&
-                window.BconsViewer.shouldDigitizeFile(file.name, targetMaHD)
+                window.BconsViewer.shouldDigitizeFile(uploadFileName, targetMaHD)
             );
 
             setStepProgress(i, 5, "READING FILE...");
             const rawBuffer = await readFileBufferSafe(file);
+            const uploadFileObj =
+                uploadFileName === file.name
+                    ? file
+                    : new File([rawBuffer], uploadFileName, {
+                          type: file.type || "application/pdf",
+                          lastModified: file.lastModified
+                      });
 
             let base64Data = "";
             let digitizedPack = null;
@@ -1423,16 +1533,17 @@ async function startUploadScan_PL() {
             if (shouldDigitize) {
                 try {
                     digitizedPack = await window.BconsViewer.prepareDigitizedUploadPdf(
-                        file,
+                        uploadFileObj,
                         (localPct, stageLabel) => {
                             setStepProgress(i, Math.round(localPct * 0.6), stageLabel);
                         },
-                        rawBuffer
+                        rawBuffer,
+                        targetMaHD
                     );
                     base64Data = digitizedPack.base64Data;
                 } catch (digErr) {
                     console.warn(
-                        `[Upload Digitize] Số hóa thất bại cho "${file.name}", chuyển sang upload file gốc:`,
+                        `[Upload Digitize] Số hóa thất bại cho "${uploadFileName}", chuyển sang upload file gốc:`,
                         digErr
                     );
                     digitizedPack = null;
@@ -1445,7 +1556,7 @@ async function startUploadScan_PL() {
             }
 
             setStepProgress(i, digitizedPack ? 72 : 60, "UPLOADING TO DRIVE...");
-            const res = await callBackend("uploadScanToDrive", [base64Data, targetMaHD, file.name]);
+            const res = await callBackend("uploadScanToDrive", [base64Data, targetMaHD, uploadFileName]);
 
             if (res && res.success) {
                 const item = SYSTEM_DATA.pl.field0.find(
@@ -1499,10 +1610,11 @@ async function startUploadScan_PL() {
                 : `🚀 UPLOADED ${uploadedCount} FILE(S) SUCCESSFULLY!`;
         showToast_PL(msg, "success");
 
-        removeScanFile_PL();
-        setTimeout(() => {
-            hideScanProgress_PL(false);
-        }, 1600);
+        clearScanAutoCloseTimer_PL();
+        scanAutoCloseTimer_PL = setTimeout(() => {
+            scanAutoCloseTimer_PL = null;
+            closeScanPanel_PL();
+        }, 900);
     } catch (e) {
         statusText.textContent = "FAILED!";
         progressBar.style.backgroundColor = "#ff4d4d";
@@ -2006,7 +2118,7 @@ function handleFilesSelected(files) {
     if (incomingFiles.length === 0) {
         showToast_PL(
             currentScanMode === "batch"
-                ? "⚠️ Chỉ hỗ trợ tệp PDF Hợp đồng!"
+                ? "⚠️ Chỉ hỗ trợ tệp PDF Hợp đồng / PLHĐ!"
                 : "⚠️ Sếp chỉ được chọn định dạng PDF hoặc Excel!",
             "error"
         );

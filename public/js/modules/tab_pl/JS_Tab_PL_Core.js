@@ -266,7 +266,7 @@ function executeFilter_PL(allowAnim = false, isLoadMore = false, preserveScroll 
 
 function findPl01RecordForItem_PL(item) {
     const idxApi = window.__BconsViewer && window.__BconsViewer.pl01Index;
-    if (!idxApi || !idxApi.state || !idxApi.state.ready || item.isPL) return null;
+    if (!idxApi || !idxApi.state || !idxApi.state.ready) return null;
 
     const byMa = idxApi.state.byMaHD.get((item.maHD || "").toUpperCase());
     if (byMa) return byMa;
@@ -499,7 +499,8 @@ function filterAndSortData_PL(query) {
                             continue;
                         }
 
-                        if (item.isPL || !idxApi || !idxApi.state.ready) continue;
+                        if (!idxApi || !idxApi.state.ready) continue;
+                        if (item.isPL && item.numericValue === 0) continue;
                         if (pl01Record === undefined) {
                             pl01Record = findPl01RecordForItem_PL(item);
                         }
@@ -567,10 +568,10 @@ function filterAndSortData_PL(query) {
     });
 
     let finalData = [];
-    const sortedParents = Array.from(parentMap.values()).sort((a, b) => {
+    const compareHashOrOriginal_PL = (itemA, itemB) => {
         if (hasActiveHashSearch) {
-            const mA = a.parent._pl01Match;
-            const mB = b.parent._pl01Match;
+            const mA = itemA._pl01Match;
+            const mB = itemB._pl01Match;
             if (mA && mB) {
                 const secDiff = (mB.matchedSectionCount || 0) - (mA.matchedSectionCount || 0);
                 if (secDiff !== 0) return secDiff;
@@ -588,14 +589,18 @@ function filterAndSortData_PL(query) {
                 return -1;
             }
         }
-        return b.parent.originalIndex - a.parent.originalIndex;
-    });
+        return itemB.originalIndex - itemA.originalIndex;
+    };
+
+    const sortedParents = Array.from(parentMap.values()).sort((a, b) =>
+        compareHashOrOriginal_PL(a.parent, b.parent)
+    );
 
     sortedParents.forEach((group) => {
         finalData.push(group.parent);
         group.children.sort((a, b) => a.plNo - b.plNo).forEach((c) => finalData.push(c));
     });
-    orphans.sort((a, b) => b.originalIndex - a.originalIndex).forEach((o) => finalData.push(o));
+    orphans.sort(compareHashOrOriginal_PL).forEach((o) => finalData.push(o));
 
     return { finalData, sumHDPL, sumPL };
 }
@@ -765,7 +770,9 @@ function buildSingleItemHTML_PL(i, index, currentInputVal, allowAnim) {
             const fDigitized = (parts[2] || "").trim() === "1";
 
             const isPDG =
-                /pdg|pđg|phe\s*duyet\s*gia|phê\s*duyệt\s*giá/i.test(fNameLower) || /\b(gia|giá)\b/i.test(fNameLower);
+                window.BconsViewer && typeof window.BconsViewer.isPdgFile === "function"
+                    ? window.BconsViewer.isPdgFile(fNameRaw)
+                    : /pdg|pđg|phe\s*duyet\s*gia|phê\s*duyệt\s*giá/i.test(fNameLower);
 
             if (isPDG) {
                 if (!fileIdG) {
@@ -793,8 +800,10 @@ function buildSingleItemHTML_PL(i, index, currentInputVal, allowAnim) {
     const hasH = Boolean(fileIdH);
     const hasG = Boolean(fileIdG);
 
-    // 🚀 PL và PDG khi có file thì mặc định XANH (Ready). Riêng HD gốc vẫn theo trạng thái số hóa
-    const isReadyH = i.isPL ? hasH : isDigitizedH;
+    // 🚀 HD gốc và PLHD có giá trị (numericValue !== 0) cần số hóa mới Xanh (Ready), chưa số hóa thì Vàng (Draft).
+    // PLHD không có giá trị và PDG có file thì mặc định Xanh (Ready).
+    const needsDigitizeH = !i.isPL || i.numericValue !== 0;
+    const isReadyH = hasH && (!needsDigitizeH || isDigitizedH);
     const hClass = !hasH ? "dim" : isReadyH ? "active" : "pending";
     const gClass = !hasG ? "dim" : "active";
 

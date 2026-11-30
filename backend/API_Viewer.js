@@ -110,7 +110,7 @@ function saveDriveCacheFast(fileId, fileName, jsonDataString) {
       }
     }
 
-    if (!isPlOrPdgFile_Viewer_(fileName)) {
+    if (!isPdgFile_Viewer_(fileName)) {
       try {
         updatePl01IndexInternal_(fileId, jsonDataString, null);
       } catch (idxErr) {
@@ -235,6 +235,9 @@ function callCloudVisionApiBatch(imagesBase64Array) {
     }
 
     return allResponses.map(function (resp) {
+      if (resp && resp.error) {
+        throw new Error("Vision API lỗi (" + (resp.error.code || "") + "): " + (resp.error.message || JSON.stringify(resp.error)));
+      }
       if (!resp || !resp.fullTextAnnotation || !resp.fullTextAnnotation.pages) {
         return { words: [], rotation: 0 };
       }
@@ -420,12 +423,25 @@ function getIndexFileName_Viewer_(year) {
   return "Index_PL01_" + String(year).trim() + ".json";
 }
 
-function isPlOrPdgFile_Viewer_(fileName) {
+function isPdgFile_Viewer_(fileName) {
   if (!fileName) return false;
-  const clean = String(fileName).toLowerCase();
-  const isPdg = /pdg|pđg|phe\s*duyet\s*gia|phê\s*duyệt\s*giá|(\b|_)gia(\b|_)|(\b|_)giá(\b|_)/i.test(clean);
-  const isPl = /(^|[^a-z0-9])pl(\d+)?([^a-z0-9]|$)|phu\s*luc|phụ\s*lục/i.test(clean);
-  return isPdg || isPl;
+  const clean = String(fileName).normalize("NFC").toLowerCase();
+  if (/pdg|pđg|phe\s*duyet\s*gia|phê\s*duyệt\s*giá/i.test(clean)) return true;
+  const spaced = clean
+    .replace(/\.pdf$/i, "")
+    .replace(/[_\-.]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!/(?:^|\s)(?:gia|giá)(?=$|\s)/i.test(spaced)) return false;
+  if (/(?:^|\s)(?:gia|giá)\s+(?:han|hạn|cong|công|co|cố|tri|trị)(?=$|\s)/i.test(spaced)) return false;
+  if (
+    /(?:^|\s)(?:dieu\s*chinh|điều\s*chỉnh|don|đơn|giam|giảm|tang|tăng|bo\s*sung|bổ\s*sung)\s+(?:gia|giá)(?=$|\s)/i.test(
+      spaced
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function removeDiacriticsLower_Viewer_(str) {
@@ -1407,7 +1423,7 @@ function resolveContractMetaForFileId_(fileId) {
     const scanStr = String(r[14] || "");
     if (!scanStr || !scanStr.includes(target + "|")) continue;
     const maHD = String(r[3] || "").trim();
-    if (/^PL\d+/i.test(maHD)) continue;
+    if (!maHD) continue;
     const rawDate = String(r[0] || "").trim();
     return {
       maHD: maHD,
@@ -1468,7 +1484,7 @@ function savePl01IndexObj_(year, indexObj, existingFile) {
 function updatePl01IndexInternal_(fileId, manifestOrJsonString, optMeta) {
   if (!fileId) return false;
   const meta = optMeta || resolveContractMetaForFileId_(fileId);
-  if (!meta.maHD || /^PL\d+/i.test(meta.maHD)) return false;
+  if (!meta.maHD) return false;
 
   const manifest =
     typeof manifestOrJsonString === "string"
@@ -1546,13 +1562,35 @@ function backfillPl01IndexFromDrive(options) {
   const rows = res.values || [];
   const byYear = {};
 
+  const zeroValPlSet = new Set();
+  try {
+    const valRes = Sheets.Spreadsheets.Values.get(SHEET_ID, "X!A4:D", {
+      valueRenderOption: "UNFORMATTED_VALUE"
+    });
+    const valRows = valRes.values || [];
+    for (let v = 0; v < valRows.length; v++) {
+      const vr = valRows[v];
+      const plMa = String(vr[0] || "").trim();
+      if (!plMa || !/^PL\d+/i.test(plMa)) continue;
+      const rawC = vr[2] !== undefined && vr[2] !== null ? String(vr[2]).trim() : "";
+      const rawD = vr[3] !== undefined && vr[3] !== null ? String(vr[3]).trim() : "";
+      const eff = rawC !== "" ? rawC : rawD;
+      const cleanNum = eff.replace(/[.,\s₫đvnd]/gi, "");
+      const numVal = /^-?\d+$/.test(cleanNum) ? parseInt(cleanNum, 10) : 0;
+      if (numVal === 0) zeroValPlSet.add(plMa.toUpperCase());
+    }
+  } catch (valErr) {
+    console.warn("Bỏ qua lỗi đọc giá trị PL từ sheet X:", valErr.message);
+  }
+
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     const rawDate = String(r[0] || "").trim();
     const maHD = String(r[3] || "").trim();
     const scanRaw = String(r[14] || "").trim();
 
-    if (!maHD || /^PL\d+/i.test(maHD) || !scanRaw || !scanRaw.includes("|")) continue;
+    if (!maHD || !scanRaw || !scanRaw.includes("|")) continue;
+    if (/^PL\d+/i.test(maHD) && zeroValPlSet.has(maHD.toUpperCase())) continue;
 
     const entries = scanRaw.split(";;").filter(Boolean);
     let mainEntry = null;
@@ -1561,7 +1599,7 @@ function backfillPl01IndexFromDrive(options) {
       const fId = (parts[0] || "").trim();
       const fName = (parts[1] || "").trim();
       const digitizedFlag = (parts[2] || "").trim();
-      if (!fId || digitizedFlag !== "1" || isPlOrPdgFile_Viewer_(fName)) continue;
+      if (!fId || digitizedFlag !== "1" || isPdgFile_Viewer_(fName)) continue;
       mainEntry = { fileId: fId, fileName: fName };
       break;
     }

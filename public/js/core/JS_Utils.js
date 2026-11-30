@@ -171,82 +171,6 @@ function masterKeyboardNav(e, dropId, itemSelector, nextInputId, selectCallback)
 }
 
 /**
- * 8. Render danh sách Dropdown (Giới hạn 50 dòng chống Lag)
- */
-function renderDropdownList(inputId, dropId, data, mapFunc) {
-    const input = document.getElementById(inputId);
-    const drop = document.getElementById(dropId);
-    if (!input || !drop) return;
-    const query = input.value.toLowerCase().trim();
-    const filtered = data
-        .filter((i) => {
-            const str = typeof i === "object" ? i.searchString || i.display || "" : i;
-            return str.toString().toLowerCase().includes(query);
-        })
-        .slice(0, 50);
-    if (filtered.length > 0) {
-        drop.innerHTML = filtered.map(mapFunc).join("");
-        drop.classList.add("show");
-    }
-}
-
-/**
- * 9. ENGINE NÉN PDF TẠI TRÌNH DUYỆT (HACK BYPASS & PROGRESS)
- */
-async function compressPDFEngine(file, progressCallback) {
-    const originalRAF = window.requestAnimationFrame;
-    const originalCancelRAF = window.cancelAnimationFrame;
-    window.requestAnimationFrame = function (callback) {
-        return window.setTimeout(callback, 16);
-    };
-    window.cancelAnimationFrame = function (id) {
-        window.clearTimeout(id);
-    };
-
-    try {
-        const fileArrayBuffer = await file.arrayBuffer();
-        const pdf = await pdfjsLib.getDocument(fileArrayBuffer).promise;
-        const { jsPDF } = window.jspdf;
-        const newPdfDoc = new jsPDF("p", "mm", "a4");
-        const a4Width = newPdfDoc.internal.pageSize.getWidth();
-        const totalPages = pdf.numPages;
-
-        for (let i = 1; i <= totalPages; i++) {
-            const page = await pdf.getPage(i);
-            const viewport = page.getViewport({ scale: 2 });
-            let imgData;
-            if (typeof OffscreenCanvas !== "undefined") {
-                const canvas = new OffscreenCanvas(viewport.width, viewport.height);
-                const ctx = canvas.getContext("2d", { alpha: false });
-                await page.render({ canvasContext: ctx, viewport: viewport }).promise;
-                const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.5 });
-                imgData = await new Promise((resolve) => {
-                    const reader = new FileReader();
-                    reader.onloadend = () => resolve(reader.result);
-                    reader.readAsDataURL(blob);
-                });
-            } else {
-                const canvas = document.createElement("canvas");
-                canvas.width = viewport.width;
-                canvas.height = viewport.height;
-                const ctx = canvas.getContext("2d", { alpha: false });
-                await page.render({ canvasContext: ctx, viewport: viewport }).promise;
-                imgData = canvas.toDataURL("image/jpeg", 0.5);
-            }
-            if (i > 1) newPdfDoc.addPage();
-            const imgProps = newPdfDoc.getImageProperties(imgData);
-            const pdfHeight = (imgProps.height * a4Width) / imgProps.width;
-            newPdfDoc.addImage(imgData, "JPEG", 0, 0, a4Width, pdfHeight);
-            progressCallback(Math.round((i / totalPages) * 80));
-        }
-        return newPdfDoc.output("datauristring").split(",")[1];
-    } finally {
-        window.requestAnimationFrame = originalRAF;
-        window.cancelAnimationFrame = originalCancelRAF;
-    }
-}
-
-/**
  * 10. Hàm khởi tạo Flatpickr Luxury (Fix lỗi hiển thị đầu & Nút Reset)
  */
 function setupLuxuryCalendar(inputSelector, displayId, onChangeExtra) {
@@ -418,20 +342,6 @@ function moveHighlight(dropId) {
     });
 }
 
-function moveHighlight_PL() {
-    const drop = document.getElementById("dropdown-field0-pl");
-    if (!drop) return;
-    const items = drop.querySelectorAll(".hoc-tooltip");
-    items.forEach((item, index) => {
-        if (index === currentFocusIndex) {
-            item.classList.add("active");
-            item.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        } else {
-            item.classList.remove("active");
-        }
-    });
-}
-
 /**
  * 12. Xử lý tải File trực tiếp từ Drive
  */
@@ -470,31 +380,6 @@ function handleTouchStart_Mobile(e, element, maHD, isTransferred) {
 
 function handleTouchEnd_Mobile() {
     if (mobileTouchTimer) clearTimeout(mobileTouchTimer);
-}
-
-function handleDoubleTap_Scan(e, id, fileName) {
-    const now = new Date().getTime();
-    const timesince = now - lastTap_Scan;
-    if (timesince < 300 && timesince > 0) {
-        e.preventDefault();
-        if (navigator.vibrate) navigator.vibrate(40);
-        // Nhấp đúp vào file scan trong bảng quản lý file: Mở trực tiếp trên Google Drive
-        window.open(`https://drive.google.com/file/d/${id}/view`, "_blank");
-        lastTap_Scan = 0;
-    } else {
-        lastTap_Scan = now;
-    }
-}
-
-/**
- * 14. Phím tắt Enter/Tab nhảy ô cho PL
- */
-function handleKeyDown_PL(e, nextInputId) {
-    if (e.key === "Enter" || e.key === "Tab") {
-        e.preventDefault();
-        const next = document.getElementById(nextInputId);
-        if (next) next.focus();
-    }
 }
 
 async function lazyLoadDrawingLibs() {

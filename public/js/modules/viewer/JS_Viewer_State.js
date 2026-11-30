@@ -1193,10 +1193,6 @@
     hydratePl01DictionaryFromCache();
     loadPl01Dictionary(false);
 
-    function getLocalPl01Index(year) {
-        return idbGet(PL01_INDEX_STORE, String(year));
-    }
-
     function getAllLocalPl01Indexes() {
         return openDB()
             .then(function (db) {

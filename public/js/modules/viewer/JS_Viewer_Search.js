@@ -208,10 +208,6 @@
             if (qLen >= 4 && sLen === qLen - 1 && queryToken.startsWith(strToken)) return true;
             return false;
         }
-        function isFuzzyPrefixMatch(strToken, queryToken) {
-            if (isFuzzyTokenMatch(strToken, queryToken)) return true;
-            return strToken.startsWith(queryToken);
-        }
 
         function matchMergedTokensAt(clean, rawStr, startK, isAppendixPage) {
             if (!clean || startK >= numTokens - 1) return null;
@@ -666,7 +662,22 @@
                                         // Chốt chặn 1: Nếu dòng dưới kéo dài vượt xa cuối dòng trên -> dòng trên đã kết thúc ô
                                         const prevEndX = prevItem[1] + prevItem[3];
                                         const prevLastChar = (prevItem[0] || "").trim().slice(-1);
-                                        const prevEndedJoiner = /[-–—,(/:+]$/.test(prevLastChar);
+                                        let prevEndedJoiner = /[-–—,(/:+]$/.test(prevLastChar);
+                                        if (!prevEndedJoiner) {
+                                            for (let jOff = 1; jOff <= 2 && currentItemIdx + jOff < p.textItems.length; jOff++) {
+                                                const jIt = p.textItems[currentItemIdx + jOff];
+                                                const jRaw = (jIt[0] || "").trim();
+                                                if (!jRaw) continue;
+                                                const jGap = jIt[1] - prevEndX;
+                                                if (Math.abs(jIt[2] - prevItem[2]) <= 5 && jGap >= -3 && jGap <= 6) {
+                                                    if (!cleanNaturalToken(jRaw) && /[-–—,(/:+]$/.test(jRaw)) {
+                                                        prevEndedJoiner = true;
+                                                        break;
+                                                    }
+                                                }
+                                                break;
+                                            }
+                                        }
                                         if (!prevEndedJoiner) {
                                             let line2EndX = it[1] + it[3];
                                             let walkIt = it;
@@ -708,8 +719,9 @@
                                                 }
                                                 return best;
                                             };
-                                            const stt1 = findLeftStt(prevItem[2], Math.max(6, lineH * 0.8));
-                                            const stt2 = findLeftStt(it[2], Math.max(10, lineH * 1.2));
+                                            const sttMaxDist = Math.max(4.5, lineH * 0.45);
+                                            const stt1 = findLeftStt(prevItem[2], sttMaxDist);
+                                            const stt2 = findLeftStt(it[2], sttMaxDist);
                                             if (stt1 && stt2 && stt1.idx !== stt2.idx) {
                                                 isCrossRowCell = true;
                                             }

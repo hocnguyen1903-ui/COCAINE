@@ -1646,33 +1646,15 @@
             if (counter) counter.textContent = "0/0";
         }
 
-        if (foundMatches.length > 0) {
-            const hasMultipleVariants = hasGroups && new Set(ctx.groups.map((g) => g.normKey)).size > 1;
-            const showCaret = Boolean(
-                isMultiSection ||
-                hasMultipleVariants ||
-                ctx.hasLowerTier ||
-                ctx.groups.some((g) => g.pct < 100) ||
-                (fromDashboard ? false : hasGroups)
-            );
-            if (!wasOpen) closePl01VariantsDropdown();
-            if (btn) btn.style.display = showCaret && hasGroups ? "inline-flex" : "none";
-            if (showCaret && hasGroups) {
-                renderPl01VariantsDropdown(ctx);
-                if (wasOpen) openPl01VariantsDropdown();
-            } else {
-                closePl01VariantsDropdown();
+        if (btn) btn.style.display = hasGroups ? "inline-flex" : "none";
+        if (hasGroups) {
+            if (foundMatches.length > 0 && !wasOpen) closePl01VariantsDropdown();
+            renderPl01VariantsDropdown(ctx);
+            if (wasOpen || (foundMatches.length === 0 && autoOpenOnZeroMatches)) {
+                openPl01VariantsDropdown();
             }
         } else {
-            if (btn) btn.style.display = hasGroups ? "inline-flex" : "none";
-            if (hasGroups) {
-                renderPl01VariantsDropdown(ctx);
-                if (autoOpenOnZeroMatches || wasOpen) {
-                    openPl01VariantsDropdown();
-                }
-            } else {
-                closePl01VariantsDropdown();
-            }
+            closePl01VariantsDropdown();
         }
 
         return { handled: true, matches: foundMatches };
@@ -1793,7 +1775,7 @@
     window.forceRedigitizeCurrentFile = function () {
         if (!S.currentFileId) return;
 
-        if (BV.pipeline.isPlOrPdgFile(S.currentFileName)) {
+        if (!BV.pipeline.shouldDigitizeDoc(S.currentFileName, S.currentFileId)) {
             if (typeof showToast_PL === "function") {
                 showToast_PL("⚠️ Tài liệu này đang mở ở chế độ Xem trực tiếp, không áp dụng số hóa lại.", "error");
             }
@@ -1826,13 +1808,14 @@
 
     window.BconsViewer = {
         pl01Index: BV.pl01Index,
-        shouldDigitizeFile: function (fileName, maHD) {
-            if (!fileName || !/\.pdf$/i.test(fileName)) return false;
-            if (maHD && /^PL\d+/i.test(String(maHD).trim())) return false;
-            return !BV.pipeline.isPlOrPdgFile(fileName);
+        isPdgFile: function (fileName) {
+            return BV.pipeline.isPdgFile(fileName);
         },
-        prepareDigitizedUploadPdf: function (fileObj, onProgress, preloadedBuffer) {
-            return BV.pipeline.prepareDigitizedUploadPdf(fileObj, onProgress, preloadedBuffer);
+        shouldDigitizeFile: function (fileName, maHD, fileId) {
+            return BV.pipeline.shouldDigitizeDoc(fileName, fileId, maHD);
+        },
+        prepareDigitizedUploadPdf: function (fileObj, onProgress, preloadedBuffer, targetMaHD) {
+            return BV.pipeline.prepareDigitizedUploadPdf(fileObj, onProgress, preloadedBuffer, targetMaHD);
         },
         commitDigitizedUploadCache: function (fileId, fileName, manifest, pdfBuffer) {
             return BV.pipeline.commitDigitizedUploadCache(fileId, fileName, manifest, pdfBuffer);
@@ -1853,12 +1836,6 @@
                 ST.deleteLocalPdfBinary(fileId),
                 ST.clearFilePageBitmaps(fileId)
             ]).catch(() => {});
-        },
-        redigitizeAll: function (options) {
-            return BV.pipeline.redigitizeAllContracts(options);
-        },
-        stopRedigitizeAll: function () {
-            return BV.pipeline.stopRedigitizeAllContracts();
         },
         getActivePl01Context: function () {
             return S.activePl01Context || null;

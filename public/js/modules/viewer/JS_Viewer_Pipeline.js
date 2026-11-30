@@ -676,7 +676,7 @@
         }
 
         // Nếu Manifest đang đọc từ IndexedDB cục bộ bị lệch với PDF thật trên Drive -> kéo lại JSON mới từ Drive (KHÔNG số hóa lại)
-        if (isFromLocalCache && !isPlOrPdgFile(S.currentFileName)) {
+        if (isFromLocalCache && shouldDigitizeDoc(S.currentFileName, fileId)) {
             await syncManifestIfStaleFromLocal(fileId, pdf, preservedBuffer.byteLength, epoch);
             if (epoch !== S.currentSessionEpoch) {
                 try {
@@ -690,8 +690,73 @@
         return pdf;
     }
 
-    async function scanAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onProgress = null) {
+    async function ocrPagePairWithVision(pdf, candidateNums, ctx, canvas, skippedBlankPages, maxBudgetRemaining) {
         const SCAN_AI_SCALE = 2.85;
+        const pairData = [];
+
+        for (let i = 0; i < candidateNums.length; i++) {
+            if (pairData.length >= maxBudgetRemaining) break;
+            const pNum = candidateNums[i];
+            const page = await pdf.getPage(pNum);
+            const baseVp = page.getViewport({ scale: 1.0 });
+            const pageScale = Math.min(SCAN_AI_SCALE, 3200 / Math.max(1, baseVp.width, baseVp.height));
+            const viewport = page.getViewport({ scale: pageScale });
+
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            await page.render({ canvasContext: ctx, viewport: viewport, intent: "print" }).promise;
+            page.cleanup();
+
+            if (isScannedPageBlank(canvas)) {
+                skippedBlankPages.add(pNum);
+                continue;
+            }
+
+            const aiJpegImg = canvas.toDataURL("image/jpeg", 0.92);
+            const pageData = {
+                pageNum: pNum,
+                pdfPageNum: pNum,
+                width: U.round1(viewport.width / pageScale),
+                height: U.round1(viewport.height / pageScale),
+                textItems: []
+            };
+            pairData.push({ pNum: pNum, pageData: pageData, jpeg: aiJpegImg, scale: pageScale });
+        }
+
+        if (pairData.length === 0) return [];
+
+        const visionResults = await callVisionApiBatchAsync(pairData.map((item) => item.jpeg));
+        for (let i = 0; i < pairData.length; i++) {
+            const item = pairData[i];
+            const visionRes = visionResults[i];
+            if (!visionRes) continue;
+
+            const rot = visionRes.rotation || 0;
+            item.pageData.rotation = rot;
+            if (rot === 90 || rot === 270) {
+                const origW = item.pageData.width;
+                item.pageData.width = item.pageData.height;
+                item.pageData.height = origW;
+            }
+            if (visionRes.words && visionRes.words.length > 0) {
+                const sc = item.scale || SCAN_AI_SCALE;
+                item.pageData.textItems = visionRes.words.map(function (w) {
+                    return [
+                        w.str.trim(),
+                        U.round1(w.x / sc),
+                        U.round1(item.pageData.height - (w.y + w.h) / sc),
+                        U.round1(w.w / sc),
+                        U.round1(w.h / sc)
+                    ];
+                });
+            } else {
+                console.warn(`[Vision OCR] Trang ${item.pNum} trả về 0 từ (words=[]).`);
+            }
+        }
+        return pairData;
+    }
+
+    async function scanAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onProgress = null) {
         const VISION_PAGE_BUDGET = 30;
         let visionApiPages = 0;
         let appendixStartPage = -1;
@@ -710,79 +775,120 @@
             } else {
                 U.updateProcessProgress(Math.min(42, scanPct), "Đang số hóa tài liệu...");
             }
-            const pairData = [];
 
-            for (let i = 0; i < candidateNums.length; i++) {
-                const pNum = candidateNums[i];
-                const page = await pdf.getPage(pNum);
-                const viewport = page.getViewport({ scale: SCAN_AI_SCALE });
+            const pairData = await ocrPagePairWithVision(
+                pdf,
+                candidateNums,
+                ctx,
+                canvas,
+                skippedBlankPages,
+                VISION_PAGE_BUDGET - visionApiPages
+            );
+            visionApiPages += pairData.length;
 
-                canvas.width = viewport.width;
-                canvas.height = viewport.height;
-                await page.render({ canvasContext: ctx, viewport: viewport, intent: "print" }).promise;
-                page.cleanup();
+            let foundBreak = false;
+            for (let i = 0; i < pairData.length; i++) {
+                const item = pairData[i];
+                appendixPages.push(item.pageData);
+                const aiRawText = item.pageData.textItems.map((it) => it[0] || "").join(" ");
+                const aiClean = SR.cleanNaturalToken(aiRawText);
 
-                if (isScannedPageBlank(canvas)) {
-                    skippedBlankPages.add(pNum);
-                    continue;
+                if (aiClean.includes("phuluchopdongso01") || aiClean.includes("phuluchopdongso1")) {
+                    appendixStartPage = item.pNum;
+                    foundBreak = true;
+                    break;
                 }
-                if (visionApiPages >= VISION_PAGE_BUDGET) break;
+            }
+            if (foundBreak) break;
+        }
 
-                const aiJpegImg = canvas.toDataURL("image/jpeg", 0.92);
-                const pageData = {
-                    pageNum: pNum,
-                    pdfPageNum: pNum,
-                    width: U.round1(viewport.width / SCAN_AI_SCALE),
-                    height: U.round1(viewport.height / SCAN_AI_SCALE),
-                    textItems: []
-                };
+        if (appendixStartPage === -1) {
+            appendixStartPage = pdf.numPages + 1;
+        }
 
-                pairData.push({ pNum: pNum, pageData: pageData, jpeg: aiJpegImg });
-                visionApiPages++;
+        return { appendixStartPage, appendixPages };
+    }
+
+    function normalizeVietnameseSpaces(str) {
+        if (!str) return "";
+        return String(str)
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/đ/g, "d")
+            .replace(/Đ/g, "D")
+            .toLowerCase()
+            .replace(/\s+/g, " ")
+            .trim();
+    }
+
+    function isPlValueTableHeaderPage(rawText) {
+        const norm = normalizeVietnameseSpaces(rawText);
+        if (!norm) return false;
+        const hasStt = /\bstt\b|so\s*thu\s*tu/.test(norm);
+        const hasDesc = /noi\s*dung|hang\s*muc|cong\s*tac|dien\s*giai|ten\s*cong\s*viec/.test(norm);
+        const hasUnit = /\b(dvt|don\s*vi(\s*tinh)?)\b/.test(norm);
+        const hasQty = /khoi\s*luong|so\s*luong|\bkl\b/.test(norm);
+        const hasPrice = /don\s*gia/.test(norm);
+        const hasAmount = /thanh\s*tien|tong\s*tien|gia\s*tri\s*(truoc|sau)\s*vat/.test(norm);
+
+        const matchedGroups = [hasStt, hasDesc, hasUnit, hasQty, hasPrice, hasAmount].filter(Boolean).length;
+        return matchedGroups >= 3 || (hasPrice && hasAmount && matchedGroups >= 2);
+    }
+
+    async function scanPlAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onProgress = null) {
+        if (pdf.numPages < 2) {
+            return { appendixStartPage: pdf.numPages + 1, appendixPages: [] };
+        }
+
+        const VISION_PAGE_BUDGET = 20;
+        let visionApiPages = 0;
+        let appendixStartPage = -1;
+        let foundTable = false;
+        const appendixPages = [];
+        const totalScanPages = Math.min(pdf.numPages - 1, VISION_PAGE_BUDGET);
+
+        for (let pStart = 2; pStart <= pdf.numPages; pStart += 2) {
+            if (visionApiPages >= VISION_PAGE_BUDGET) break;
+
+            const candidateNums = [pStart];
+            if (pStart + 1 <= pdf.numPages) candidateNums.push(pStart + 1);
+
+            const scanPct = 20 + Math.round(((pStart - 1) / Math.max(1, totalScanPages)) * 22);
+            if (typeof onProgress === "function") {
+                onProgress(Math.min(42, scanPct));
+            } else {
+                U.updateProcessProgress(Math.min(42, scanPct), "Đang số hóa phụ lục...");
             }
 
-            if (pairData.length > 0) {
-                const visionResults = await callVisionApiBatchAsync(pairData.map((item) => item.jpeg));
+            const pairData = await ocrPagePairWithVision(
+                pdf,
+                candidateNums,
+                ctx,
+                canvas,
+                skippedBlankPages,
+                VISION_PAGE_BUDGET - visionApiPages
+            );
+            visionApiPages += pairData.length;
 
-                let foundBreak = false;
-                for (let i = 0; i < pairData.length; i++) {
-                    const item = pairData[i];
-                    const visionRes = visionResults[i];
-
-                    if (visionRes) {
-                        const rot = visionRes.rotation || 0;
-                        item.pageData.rotation = rot;
-
-                        if (rot === 90 || rot === 270) {
-                            const origW = item.pageData.width;
-                            item.pageData.width = item.pageData.height;
-                            item.pageData.height = origW;
-                        }
-
-                        if (visionRes.words && visionRes.words.length > 0) {
-                            item.pageData.textItems = visionRes.words.map(function (w) {
-                                return [
-                                    w.str.trim(),
-                                    U.round1(w.x / SCAN_AI_SCALE),
-                                    U.round1(item.pageData.height - (w.y + w.h) / SCAN_AI_SCALE),
-                                    U.round1(w.w / SCAN_AI_SCALE),
-                                    U.round1(w.h / SCAN_AI_SCALE)
-                                ];
-                            });
-                        }
-                    }
-
-                    appendixPages.push(item.pageData);
-                    const aiRawText = item.pageData.textItems.map((it) => it[0] || "").join(" ");
-                    const aiClean = SR.cleanNaturalToken(aiRawText);
-
-                    if (aiClean.includes("phuluchopdongso01") || aiClean.includes("phuluchopdongso1")) {
+            for (let i = 0; i < pairData.length; i++) {
+                const item = pairData[i];
+                if (!foundTable) {
+                    const rawText = item.pageData.textItems.map((it) => it[0] || "").join(" ");
+                    const isHeader = isPlValueTableHeaderPage(rawText);
+                    const moneyHits = (rawText.match(/\b\d{1,3}(?:[.,]\d{3}){2,}\b/g) || []).length;
+                    const isShortPlTableFallback =
+                        pdf.numPages <= 3 && item.pageData.textItems.length >= 15 && moneyHits >= 2;
+                    console.log(
+                        `[PLHD OCR] Trang ${item.pNum}: ${item.pageData.textItems.length} từ | headerMatch=${isHeader} | moneyHits=${moneyHits}`
+                    );
+                    if (isHeader || isShortPlTableFallback) {
+                        foundTable = true;
                         appendixStartPage = item.pNum;
-                        foundBreak = true;
-                        break;
+                    } else {
+                        item.pageData.textItems = [];
                     }
                 }
-                if (foundBreak) break;
+                appendixPages.push(item.pageData);
             }
         }
 
@@ -858,12 +964,10 @@
 
                     // GIAI ĐOẠN 2: Quét phụ lục bằng Vision API
                     U.updateProcessProgress(20, "Đang số hóa tài liệu...");
-                    const { appendixStartPage, appendixPages } = await scanAppendixWithVision(
-                        pdf,
-                        ctx,
-                        canvas,
-                        skippedBlankPages
-                    );
+                    const isPlDoc = isPlAppendixDoc(uploadFileName, fileId);
+                    const { appendixStartPage, appendixPages } = isPlDoc
+                        ? await scanPlAppendixWithVision(pdf, ctx, canvas, skippedBlankPages)
+                        : await scanAppendixWithVision(pdf, ctx, canvas, skippedBlankPages);
                     manifest.pages.push(...appendixPages);
                     manifest.appendixStartPage = appendixStartPage;
                     manifest.sourcePageCount = sourcePageCount;
@@ -1089,7 +1193,7 @@
 
                     if (
                         !isLocalUpload &&
-                        !isPlOrPdgFile(uploadFileName) &&
+                        !isPdgFile(uploadFileName) &&
                         BV.pl01Index &&
                         typeof BV.pl01Index.sync === "function"
                     ) {
@@ -1182,12 +1286,94 @@
             });
     }
 
-    function isPlOrPdgFile(fileName) {
+    function isPdgFile(fileName) {
         if (!fileName) return false;
-        const clean = fileName.toLowerCase();
-        const isPdg = /pdg|pđg|phe\s*duyet\s*gia|phê\s*duyệt\s*giá|(\b|_)gia(\b|_)|(\b|_)giá(\b|_)/i.test(clean);
-        const isPl = /(^|[^a-z0-9])pl(\d+)?([^a-z0-9]|$)|phu\s*luc|phụ\s*lục/i.test(clean);
-        return isPdg || isPl;
+        const clean = String(fileName).normalize("NFC").toLowerCase();
+        if (/pdg|pđg|phe\s*duyet\s*gia|phê\s*duyệt\s*giá/i.test(clean)) return true;
+        const spaced = clean
+            .replace(/\.pdf$/i, "")
+            .replace(/[_\-.]+/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+        if (!/(?:^|\s)(?:gia|giá)(?=$|\s)/i.test(spaced)) return false;
+        if (/(?:^|\s)(?:gia|giá)\s+(?:han|hạn|cong|công|co|cố|tri|trị)(?=$|\s)/i.test(spaced)) return false;
+        if (
+            /(?:^|\s)(?:dieu\s*chinh|điều\s*chỉnh|don|đơn|giam|giảm|tang|tăng|bo\s*sung|bổ\s*sung)\s+(?:gia|giá)(?=$|\s)/i.test(
+                spaced
+            )
+        ) {
+            return false;
+        }
+        return true;
+    }
+
+    function isPlFile(fileName) {
+        if (!fileName) return false;
+        const clean = String(fileName).toLowerCase();
+        return /(^|[^a-z0-9])pl(\d+)?([^a-z0-9]|$)|phu\s*luc|phụ\s*lục/i.test(clean);
+    }
+
+    function parseItemNumericValue(item) {
+        if (!item) return 0;
+        if (typeof item.numericValue === "number" && !isNaN(item.numericValue)) return item.numericValue;
+        const parts = String(item.display || "").split(/\s*\|\s*/);
+        const rawLast = (parts[parts.length - 1] || item.valueK || item.c || "").toString();
+        const lastPart = rawLast
+            .trim()
+            .replace(/[.,]/g, "")
+            .replace(/đ/gi, "")
+            .replace(/vnd/gi, "")
+            .replace(/\s+/g, "");
+        return /^-?\d+$/.test(lastPart) ? parseInt(lastPart, 10) : 0;
+    }
+
+    function findPlSystemItem(fileId = "", maHD = "") {
+        const rows =
+            typeof SYSTEM_DATA !== "undefined" && SYSTEM_DATA && SYSTEM_DATA.pl && Array.isArray(SYSTEM_DATA.pl.field0)
+                ? SYSTEM_DATA.pl.field0
+                : [];
+        if (rows.length === 0) return null;
+
+        const targetMa = String(maHD || "")
+            .trim()
+            .toUpperCase();
+        if (targetMa) {
+            const byMa = rows.find((it) => {
+                const code = String(it.maHD || (it.display || "").split(" | ")[0] || "")
+                    .trim()
+                    .toUpperCase();
+                return code === targetMa;
+            });
+            if (byMa) return byMa;
+        }
+
+        const targetId = String(fileId || "").trim();
+        if (targetId) {
+            return rows.find((it) => String(it.scanId || "").includes(targetId + "|")) || null;
+        }
+        return null;
+    }
+
+    function isPlAppendixDoc(fileName, fileId = "", maHD = "") {
+        if (isPdgFile(fileName)) return false;
+        const targetMa = String(maHD || "").trim();
+        if (/^PL\d+/i.test(targetMa)) return true;
+        const item = findPlSystemItem(fileId, targetMa);
+        if (item) {
+            const itemMa = String(item.maHD || (item.display || "").split(" | ")[0] || "").trim();
+            return /^PL\d+/i.test(itemMa);
+        }
+        return isPlFile(fileName);
+    }
+
+    function shouldDigitizeDoc(fileName, fileId = "", maHD = "") {
+        if (!fileName || !/\.pdf$/i.test(fileName)) return false;
+        if (isPdgFile(fileName)) return false;
+        if (isPlAppendixDoc(fileName, fileId, maHD)) {
+            const item = findPlSystemItem(fileId, maHD);
+            return Boolean(item && parseItemNumericValue(item) !== 0);
+        }
+        return true;
     }
 
     async function loadPdfDirectWithoutOcr(fileId, localFileObj = null) {
@@ -1362,13 +1548,26 @@
         const pageInd = document.getElementById("page-indicator");
         if (pageInd) pageInd.style.display = "none";
 
-        const isDirectDoc = isPlOrPdgFile(S.currentFileName);
+        const isDirectDoc = !shouldDigitizeDoc(S.currentFileName, fileId);
 
         let cachedManifest = ST.getSessionCache(fileId);
         if (!cachedManifest) {
             cachedManifest = await ST.getLocalManifest(fileId);
             if (myEpoch !== S.currentSessionEpoch) return;
             if (cachedManifest) ST.putSessionCache(fileId, cachedManifest);
+        }
+
+        if (
+            !isDirectDoc &&
+            cachedManifest &&
+            !cachedManifest.originalPdfCleanChecked &&
+            !cachedManifest.mapsOriginalPdf &&
+            isPlAppendixDoc(S.currentFileName, fileId)
+        ) {
+            cachedManifest = null;
+            delete S.SESSION_MANIFEST_CACHE[fileId];
+            await ST.deleteLocalManifest(fileId).catch(() => {});
+            if (myEpoch !== S.currentSessionEpoch) return;
         }
 
         if (cachedManifest) {
@@ -1419,7 +1618,7 @@
         checkDriveCacheWithRetry(fileId, S.currentFileName, 1);
     }
 
-    async function prepareDigitizedUploadPdf(fileObj, onProgress, preloadedBuffer = null) {
+    async function prepareDigitizedUploadPdf(fileObj, onProgress, preloadedBuffer = null, targetMaHD = "") {
         const report = (pct, label) => {
             if (typeof onProgress === "function") onProgress(pct, label);
         };
@@ -1443,16 +1642,14 @@
 
             // 1. Quét Phụ lục bằng Cloud Vision
             report(15, "DIGITIZING APPENDIX (AI)...");
-            const { appendixStartPage, appendixPages } = await scanAppendixWithVision(
-                pdf,
-                ctx,
-                canvas,
-                skippedBlankPages,
-                (scanPct) => {
-                    const mapped = 15 + Math.round(((scanPct - 20) / 22) * 35);
-                    report(Math.max(15, Math.min(50, mapped)), "DIGITIZING APPENDIX (AI)...");
-                }
-            );
+            const isPlDoc = isPlAppendixDoc(fileObj && fileObj.name, "", targetMaHD);
+            const onScanPct = (scanPct) => {
+                const mapped = 15 + Math.round(((scanPct - 20) / 22) * 35);
+                report(Math.max(15, Math.min(50, mapped)), "DIGITIZING APPENDIX (AI)...");
+            };
+            const { appendixStartPage, appendixPages } = isPlDoc
+                ? await scanPlAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onScanPct)
+                : await scanAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onScanPct);
 
             manifest.pages.push(...appendixPages);
             manifest.appendixStartPage = appendixStartPage;
@@ -1609,7 +1806,7 @@
         }
     }
 
-    async function commitDigitizedUploadCache(fileId, fileName, manifest, pdfBuffer, skipIndexSync = false) {
+    async function commitDigitizedUploadCache(fileId, fileName, manifest, pdfBuffer) {
         if (!fileId || !manifest) return false;
         manifest.fileId = fileId;
 
@@ -1626,125 +1823,10 @@
             window.markScanFileDigitized_PL(fileId);
         }
 
-        if (!skipIndexSync && BV.pl01Index && typeof BV.pl01Index.sync === "function") {
+        if (BV.pl01Index && typeof BV.pl01Index.sync === "function") {
             setTimeout(() => BV.pl01Index.sync(true), 300);
         }
         return true;
-    }
-
-    let stopBatchRedigitizeFlag = false;
-
-    function stopRedigitizeAllContracts() {
-        stopBatchRedigitizeFlag = true;
-        console.warn("⏹ Đã gửi lệnh dừng sau khi hoàn tất file hiện tại.");
-    }
-
-    async function redigitizeAllContracts(options = {}) {
-        const onlyUndigitized = Boolean(options.onlyUndigitized);
-        const startFrom = Math.max(0, Number(options.startFrom) || 0);
-        const limit = Number(options.limit) || Infinity;
-        const rows =
-            (typeof SYSTEM_DATA !== "undefined" && SYSTEM_DATA && SYSTEM_DATA.pl && SYSTEM_DATA.pl.field0) || [];
-
-        const jobs = [];
-        const seenIds = new Set();
-        for (let i = 0; i < rows.length; i++) {
-            const row = rows[i];
-            const maHD = (row.maHD || "").trim();
-            if (!row.scanId || /^PL\d+/i.test(maHD)) continue;
-
-            const entries = String(row.scanId).split(";;").filter(Boolean);
-            for (let j = 0; j < entries.length; j++) {
-                const parts = entries[j].split("|");
-                const fId = (parts[0] || "").trim();
-                const fName = (parts[1] || "").trim();
-                const fFlag = (parts[2] || "").trim();
-                if (!fId || !fName || seenIds.has(fId)) continue;
-                if (!/\.pdf$/i.test(fName) || isPlOrPdgFile(fName)) continue;
-                if (onlyUndigitized && fFlag === "1") continue;
-
-                seenIds.add(fId);
-                jobs.push({ fileId: fId, fileName: fName, maHD: maHD });
-            }
-        }
-
-        const slice = jobs.slice(startFrom, Number.isFinite(limit) ? startFrom + limit : jobs.length);
-        if (slice.length === 0) {
-            console.log("Không có file hợp đồng nào cần số hóa lại.");
-            return { total: 0, success: 0, failed: [] };
-        }
-
-        stopBatchRedigitizeFlag = false;
-        if (typeof acquireKeepAlive === "function") acquireKeepAlive("batch_redigitize");
-        U.setAntiExitGuard(true);
-
-        let successCount = 0;
-        const failedList = [];
-        const tStartAll = performance.now();
-        console.log(
-            `%c🚀 BẮT ĐẦU SỐ HÓA LẠI HÀNG LOẠT: ${slice.length} FILE (tổng queue: ${jobs.length})`,
-            "color:#FFBA08;font-weight:bold;font-size:13px;"
-        );
-
-        try {
-            for (let idx = 0; idx < slice.length; idx++) {
-                if (stopBatchRedigitizeFlag) break;
-                const job = slice[idx];
-                const tag = `[${idx + 1}/${slice.length}] ${job.fileName}`;
-
-                let done = false;
-                for (let attempt = 1; attempt <= 2 && !done; attempt++) {
-                    try {
-                        await Promise.all([
-                            ST.deleteLocalManifest(job.fileId),
-                            ST.deleteLocalPdfBinary(job.fileId),
-                            ST.clearFilePageBitmaps(job.fileId)
-                        ]);
-                        delete S.SESSION_MANIFEST_CACHE[job.fileId];
-
-                        const rawBuffer = await fetchPdfDirectOrFallback(job.fileId);
-                        const pack = await prepareDigitizedUploadPdf({ name: job.fileName }, null, rawBuffer);
-                        await commitDigitizedUploadCache(job.fileId, job.fileName, pack.manifest, pack.pdfBuffer, true);
-
-                        successCount++;
-                        done = true;
-                        console.log(`%c✔ ${tag} (${pack.manifest.numPages} trang)`, "color:#2ecc71;font-weight:bold;");
-                    } catch (err) {
-                        const msg = String(err && err.message ? err.message : err);
-                        const isRateLimit = msg.includes("vượt giới hạn tần suất") || msg.includes("429");
-                        if (isRateLimit && attempt === 1) {
-                            console.warn(
-                                `⏳ ${tag} chạm giới hạn 20 lượt/phút của Vision API — tạm nghỉ 65s rồi tự chạy tiếp...`
-                            );
-                            await new Promise((r) => setTimeout(r, 65000));
-                        } else {
-                            failedList.push({ fileId: job.fileId, fileName: job.fileName, error: msg });
-                            console.error(`✖ ${tag}: ${msg}`);
-                            break;
-                        }
-                    }
-                }
-
-                if (idx < slice.length - 1 && !stopBatchRedigitizeFlag) {
-                    await new Promise((r) => setTimeout(r, 1500));
-                }
-            }
-
-            if (BV.pl01Index && typeof BV.pl01Index.sync === "function") {
-                await BV.pl01Index.sync(true);
-            }
-        } finally {
-            U.setAntiExitGuard(false);
-            if (typeof releaseKeepAlive === "function") releaseKeepAlive("batch_redigitize");
-        }
-
-        const totalSec = ((performance.now() - tStartAll) / 1000).toFixed(1);
-        console.log(
-            `%c🏁 HOÀN TẤT LÔ TRONG ${totalSec}s: Thành công ${successCount}/${slice.length} | Lỗi ${failedList.length}`,
-            "color:#00e5ff;font-weight:bold;font-size:13px;"
-        );
-        if (failedList.length > 0) console.table(failedList);
-        return { total: slice.length, success: successCount, failed: failedList };
     }
 
     BV.pipeline = {
@@ -1754,10 +1836,9 @@
         processAndOptimizeFileJIT,
         prepareDigitizedUploadPdf,
         commitDigitizedUploadCache,
-        redigitizeAllContracts,
-        stopRedigitizeAllContracts,
         ensurePdfPreloaded,
-        isPlOrPdgFile,
+        isPdgFile,
+        shouldDigitizeDoc,
         loadFile
     };
 })();

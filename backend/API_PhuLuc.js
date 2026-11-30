@@ -551,14 +551,16 @@ function updateTransferStatus_PL(contractNumber, isTransferred, docTypes) {
 // ==========================================
 
 function generateFileName_PL(field8) {
-  if (!field8) return "BDH_PLXX_XXX_TEN GOI THAU_XXX";
+  if (!field8) return "BDH_PLXX_XXX_YYYY_TEN GOI THAU_XXX";
   const parts = field8.split(" - ");
   const annexNumber = parts[0]?.trim() || "PLXX";
   const contractPart = parts[1]?.trim() || "160/2025/HĐTCXD-BDH/BCONS-TĐT";
   const contractNumber = (contractPart.match(/^([^/]+)/) || [])[1] || "XXX";
+  const contractYear = (contractPart.match(/^[^/]+\/((?:19|20)\d{2})\//) || [])[1] || "YYYY";
   const contractType = (contractPart.match(/-(.*?)\//) || [])[1] || "BDH";
-  const lastPart = (contractPart.match(/-([^/]+)$/) || [])[1] || "XXX";
-  return `${contractType}_${annexNumber}_${contractNumber}_TEN GOI THAU_${lastPart}`;
+  const slashTail = (contractPart.match(/\/([^/]+)$/) || [])[1] || "";
+  const lastPart = (slashTail.match(/-([^/]+)$/) || [])[1] || slashTail || "XXX";
+  return `${contractType}_${annexNumber}_${contractNumber}_${contractYear}_TEN GOI THAU_${lastPart}`;
 }
 
 function computeAllActiveIds(rawIdsString) {
@@ -651,17 +653,6 @@ function uploadScanToDrive(base64Data, maHD, fileName) {
     return { success: false, error: e.toString() };
   } finally {
     lock.releaseLock();
-  }
-}
-
-function getFileFromDrive(fileId) {
-  try {
-    const file = DriveApp.getFileById(fileId);
-    const blob = file.getBlob();
-    const bytes = blob.getBytes();
-    return Utilities.base64Encode(bytes);
-  } catch (e) {
-    throw new Error("Không thể truy cập file trên Drive: " + e.toString());
   }
 }
 
@@ -851,12 +842,6 @@ function deleteScanFilePermanently(maHD, fileIdToDelete) {
   }
 }
 
-function getOrCreateSubFolder(parentFolder, folderName) {
-  const folders = parentFolder.getFoldersByName(folderName);
-  if (folders.hasNext()) return folders.next();
-  return parentFolder.createFolder(folderName);
-}
-
 function optimizeDocSections(body, validSections) {
   const paragraphs = body.getParagraphs();
   let isDeleting = false;
@@ -941,57 +926,6 @@ function markScanDigitized_PL(fileId) {
   } finally {
     lock.releaseLock();
   }
-}
-
-/**
- * HÀM CHẠY TAY 1 LẦN TRONG APPS SCRIPT:
- * Tự động quét các file đã có "[Số hóa] *.json" từ trước để chuyển chấm sang Xanh lá
- */
-function syncExistingDigitizedFlags_PL() {
-  const ss = SpreadsheetApp.openById(SHEET_ID);
-  const sheetLog = ss.getSheetByName("SO HDTCXD BCONS - NTP");
-  if (!sheetLog) return;
-
-  const lastRow = sheetLog.getLastRow();
-  if (lastRow < 3) return;
-
-  const valuesP = sheetLog.getRange(3, 16, lastRow - 2, 1).getValues(); // Cột P (16 - LINK HĐ)
-  for (let i = 0; i < valuesP.length; i++) {
-    const raw = (valuesP[i][0] || "").toString().trim();
-    if (!raw || !raw.includes("|")) continue;
-
-    const entries = raw.split(";;").filter(Boolean);
-    let rowChanged = false;
-
-    const newEntries = entries.map((entry) => {
-      const parts = entry.split("|");
-      const fId = parts[0].trim();
-      const fName = (parts[1] || "").trim();
-      if ((parts[2] || "").trim() === "1") return entry;
-
-      try {
-        const file = DriveApp.getFileById(fId);
-        const parents = file.getParents();
-        if (parents.hasNext()) {
-          const folder = parents.next();
-          const cleanBase = fName.replace(/\.pdf$/i, "").trim();
-          const hasJson =
-            folder.getFilesByName(`[Số hóa] ${cleanBase}.json`).hasNext() ||
-            folder.getFilesByName(`${cleanBase}.json`).hasNext();
-          if (hasJson) {
-            rowChanged = true;
-            return `${fId}|${fName}|1`;
-          }
-        }
-      } catch (e) {}
-      return entry;
-    });
-
-    if (rowChanged) {
-      sheetLog.getRange(i + 3, 16).setValue(newEntries.join(";;"));
-    }
-  }
-  SpreadsheetApp.flush();
 }
 
 /**

@@ -56,7 +56,6 @@ let selectedAdjustments_PL = [];
 let currentScanMaHD = "";
 let currentScanFiles = [];
 let fileIdToProcess = "";
-let lastTap_Scan = 0;
 
 let pendingUsersList_PL = [];
 // ==========================================================================
