@@ -220,7 +220,19 @@ function renderExistingFiles_PL(maHD) {
 
 let currentPreviewFileId_PL = "";
 let activePanelTransitionCancel_PL = null;
+let activeCloseCleanupCancel_PL = null;
 let closePreviewTimer_PL = null;
+
+function clearPendingPreviewClose_PL() {
+    if (activeCloseCleanupCancel_PL) {
+        activeCloseCleanupCancel_PL();
+        activeCloseCleanupCancel_PL = null;
+    }
+    if (closePreviewTimer_PL) {
+        clearTimeout(closePreviewTimer_PL);
+        closePreviewTimer_PL = null;
+    }
+}
 
 const UI_BASE_ZOOM = 1;
 
@@ -284,6 +296,38 @@ function getMasterPanelWidth_PL() {
     return parseInt(raw, 10) || 1040;
 }
 
+function getPrvSplitMetrics_PL() {
+    const uiZoom = getUiBaseZoom_PL();
+    const viewportW = document.documentElement.clientWidth || window.innerWidth;
+    const exactScreenW = viewportW / uiZoom;
+    const screenW = Math.round(exactScreenW);
+    const masterW = getMasterPanelWidth_PL();
+    const minDashW = 760;
+    const minPanelW = 420;
+    const minGap = 20;
+    const isVerticalOrMobile =
+        window.innerWidth <= 960 ||
+        window.innerWidth < window.innerHeight ||
+        screenW < minDashW + minPanelW + 3 * minGap;
+    return { uiZoom, exactScreenW, screenW, masterW, minDashW, minPanelW, minGap, isVerticalOrMobile };
+}
+
+function getFormLayoutPos_PL(formContainer) {
+    const cs = getComputedStyle(formContainer);
+    const width = parseFloat(cs.width) || formContainer.offsetWidth;
+    let left = parseFloat(cs.marginLeft);
+    if (isNaN(left)) left = formContainer.offsetLeft;
+    if (cs.transform && cs.transform !== "none") {
+        const m = cs.transform.match(/^matrix(?:3d)?\(([^)]+)\)$/);
+        if (m) {
+            const parts = m[1].split(",").map((v) => parseFloat(v.trim()));
+            const tx = cs.transform.startsWith("matrix3d(") ? parts[12] : parts[4];
+            if (!isNaN(tx)) left += tx;
+        }
+    }
+    return { width, left };
+}
+
 function syncPrvSplitLayout_PL(skipViewerRefresh = false, prepareHiddenState = false) {
     if (document.fullscreenElement || document.webkitFullscreenElement) {
         if (!skipViewerRefresh && window.BconsViewer && typeof window.BconsViewer.refreshFitWidth === "function") {
@@ -296,16 +340,8 @@ function syncPrvSplitLayout_PL(skipViewerRefresh = false, prepareHiddenState = f
     const formContainer = tabPL ? tabPL.querySelector(".form-container") : null;
     if (!tabPL || !panel || !formContainer) return;
 
-    const uiZoom = getUiBaseZoom_PL();
-    const screenW = Math.round(window.innerWidth / uiZoom);
-    const masterW = getMasterPanelWidth_PL();
-    const minDashW = 760;
-    const minPanelW = 420;
-    const minGap = 20;
-    const isVerticalOrMobile =
-        window.innerWidth <= 960 ||
-        window.innerWidth < window.innerHeight ||
-        screenW < minDashW + minPanelW + 3 * minGap;
+    const { uiZoom, exactScreenW, screenW, masterW, minDashW, minPanelW, minGap, isVerticalOrMobile } =
+        getPrvSplitMetrics_PL();
 
     // TRƯỜNG HỢP 1: MÀN HÌNH DỌC / ĐIỆN THOẠI
     if (isVerticalOrMobile) {
@@ -330,10 +366,16 @@ function syncPrvSplitLayout_PL(skipViewerRefresh = false, prepareHiddenState = f
         }
 
         panel.style.removeProperty("transition");
-        formContainer.style.setProperty("width", `${singleW}px`, "important");
-        formContainer.style.setProperty("max-width", `${singleW}px`, "important");
+        formContainer.style.setProperty("transition", "none", "important");
+        formContainer.style.removeProperty("width");
+        formContainer.style.removeProperty("max-width");
+        formContainer.style.removeProperty("margin-left");
+        formContainer.style.removeProperty("margin-right");
+        formContainer.style.removeProperty("transform");
         formContainer.style.setProperty("opacity", "0", "important");
         formContainer.style.setProperty("pointer-events", "none", "important");
+        void formContainer.offsetWidth;
+        formContainer.style.removeProperty("transition");
 
         panel.style.setProperty("transform", "translate3d(0, 0, 0)", "important");
         panel.style.setProperty("opacity", "1", "important");
@@ -352,8 +394,7 @@ function syncPrvSplitLayout_PL(skipViewerRefresh = false, prepareHiddenState = f
     const G = Math.max(12, Math.floor((screenW - dashW - panelW) / 3));
 
     if (prepareHiddenState) {
-        const startW = formContainer.offsetWidth;
-        const startLeft = formContainer.offsetLeft;
+        const { width: startW, left: startLeft } = getFormLayoutPos_PL(formContainer);
         const { top: fcTop, height: fcHeight } = getFormBoxMetrics_PL(formContainer, uiZoom);
 
         formContainer.style.setProperty("animation", "none", "important");
@@ -361,17 +402,13 @@ function syncPrvSplitLayout_PL(skipViewerRefresh = false, prepareHiddenState = f
         formContainer.style.setProperty("pointer-events", "auto", "important");
         formContainer.style.setProperty("transition", "none", "important");
 
-        if (Math.abs(startW - dashW) <= 1) {
+        if (Math.abs(startW - dashW) <= 0.5) {
             formContainer.dataset.splitAnimMode = "gpu";
             formContainer.style.setProperty("margin-left", `${G}px`, "important");
             formContainer.style.setProperty("margin-right", "auto", "important");
             formContainer.style.setProperty("width", `${dashW}px`, "important");
             formContainer.style.setProperty("max-width", `${dashW}px`, "important");
-            formContainer.style.setProperty(
-                "transform",
-                `translate3d(${Math.round(startLeft - G)}px, 0, 0)`,
-                "important"
-            );
+            formContainer.style.setProperty("transform", `translate3d(${startLeft - G}px, 0, 0)`, "important");
         } else {
             formContainer.dataset.splitAnimMode = "width";
             formContainer.style.setProperty("transform", "translate3d(0, 0, 0)", "important");
@@ -432,7 +469,7 @@ function syncPrvSplitLayout_PL(skipViewerRefresh = false, prepareHiddenState = f
     formContainer.style.setProperty("margin-left", `${G}px`, "important");
     formContainer.style.setProperty("margin-right", "auto", "important");
     formContainer.style.setProperty("width", `${dashW}px`, "important");
-    formContainer.style.setProperty("max-width", `${dashW}px`, "important");
+    formContainer.style.setProperty("max-width", `${Math.max(masterW, dashW)}px`, "important");
 
     panel.style.setProperty("min-width", "420px", "important");
     panel.style.setProperty("top", `${fcTop}px`, "important");
@@ -480,10 +517,7 @@ function viewScanFile_PL(id, name, targetRowElement = null) {
 
     if (!panel) return;
 
-    if (closePreviewTimer_PL) {
-        clearTimeout(closePreviewTimer_PL);
-        closePreviewTimer_PL = null;
-    }
+    clearPendingPreviewClose_PL();
 
     let pl01Context = null;
     if (window.activeHashContext_PL && window.activeHashContext_PL.byFileId) {
@@ -590,10 +624,7 @@ function closePreviewModal_PL(isInstant = false) {
             activePanelTransitionCancel_PL();
             activePanelTransitionCancel_PL = null;
         }
-        if (closePreviewTimer_PL) {
-            clearTimeout(closePreviewTimer_PL);
-            closePreviewTimer_PL = null;
-        }
+        clearPendingPreviewClose_PL();
         document
             .querySelectorAll("#dropdown-field0-pl .hoc-tooltip")
             .forEach((r) => r.classList.remove("is-previewing-row"));
@@ -654,10 +685,7 @@ function closePreviewModal_PL(isInstant = false) {
         activePanelTransitionCancel_PL();
         activePanelTransitionCancel_PL = null;
     }
-    if (closePreviewTimer_PL) {
-        clearTimeout(closePreviewTimer_PL);
-        closePreviewTimer_PL = null;
-    }
+    clearPendingPreviewClose_PL();
 
     document
         .querySelectorAll("#dropdown-field0-pl .hoc-tooltip")
@@ -704,37 +732,69 @@ function closePreviewModal_PL(isInstant = false) {
     }
 
     const wasOpen = Boolean(tabPL && tabPL.classList.contains("split-preview-active"));
-    const isVerticalOrMobile = window.innerWidth <= 960 || window.innerWidth < window.innerHeight;
+    const { exactScreenW, masterW, isVerticalOrMobile } = getPrvSplitMetrics_PL();
 
     if (tabPL) tabPL.classList.remove("split-preview-active");
 
+    const finishCloseCleanup = () => {
+        clearPendingPreviewClose_PL();
+        if (tabPL && tabPL.classList.contains("split-preview-active")) return;
+
+        if (formContainer) {
+            if (tabPL) {
+                tabPL.classList.remove("slide-in-right", "slide-in-left", "instant-fade");
+                tabPL.classList.add("tab-anim-done");
+            }
+            formContainer.style.setProperty("transition", "none", "important");
+            formContainer.style.removeProperty("width");
+            formContainer.style.removeProperty("max-width");
+            formContainer.style.removeProperty("margin-left");
+            formContainer.style.removeProperty("margin-right");
+            formContainer.style.removeProperty("transform");
+            formContainer.style.removeProperty("transform-origin");
+            formContainer.style.removeProperty("animation");
+            formContainer.style.removeProperty("opacity");
+            formContainer.style.removeProperty("pointer-events");
+            void formContainer.offsetWidth;
+            formContainer.style.removeProperty("transition");
+        }
+        if (panel) {
+            panel.style.display = "none";
+            panel.style.removeProperty("min-width");
+            panel.style.removeProperty("top");
+            panel.style.removeProperty("height");
+            panel.style.removeProperty("right");
+            panel.style.removeProperty("width");
+            panel.style.removeProperty("transform");
+            panel.style.removeProperty("opacity");
+            panel.style.removeProperty("pointer-events");
+            panel.style.removeProperty("transition");
+        }
+        if (window.BconsViewer) window.BconsViewer.close();
+    };
+
     if (formContainer && wasOpen && !isVerticalOrMobile) {
-        const curW = formContainer.offsetWidth;
-        const curLeft = formContainer.offsetLeft;
-        const screenW = Math.round(window.innerWidth / getUiBaseZoom_PL());
-        const masterW = getMasterPanelWidth_PL();
-        const targetW = Math.min(masterW, screenW - 30);
-        const targetLeft = Math.max(15, Math.round((screenW - targetW) / 2));
+        const { width: curW, left: curLeft } = getFormLayoutPos_PL(formContainer);
+        const targetW = Math.min(masterW, exactScreenW - 30);
+        const targetLeft = Math.max(15, (exactScreenW - targetW) / 2);
 
         formContainer.style.setProperty("animation", "none", "important");
         formContainer.style.setProperty("opacity", "1", "important");
         formContainer.style.setProperty("pointer-events", "auto", "important");
         formContainer.style.setProperty("transition", "none", "important");
 
-        const isSameWidth = Math.abs(curW - targetW) <= 1;
+        const isSameWidth = Math.abs(curW - targetW) <= 0.5;
 
         if (isSameWidth) {
             formContainer.style.setProperty("margin-left", `${targetLeft}px`, "important");
+            formContainer.style.setProperty("margin-right", "auto", "important");
             formContainer.style.setProperty("width", `${targetW}px`, "important");
             formContainer.style.setProperty("max-width", `${masterW}px`, "important");
-            formContainer.style.setProperty(
-                "transform",
-                `translate3d(${Math.round(curLeft - targetLeft)}px, 0, 0)`,
-                "important"
-            );
+            formContainer.style.setProperty("transform", `translate3d(${curLeft - targetLeft}px, 0, 0)`, "important");
         } else {
             formContainer.style.setProperty("transform", "translate3d(0, 0, 0)", "important");
             formContainer.style.setProperty("margin-left", `${curLeft}px`, "important");
+            formContainer.style.setProperty("margin-right", "auto", "important");
             formContainer.style.setProperty("width", `${curW}px`, "important");
             formContainer.style.setProperty("max-width", `${Math.max(curW, targetW)}px`, "important");
         }
@@ -742,6 +802,35 @@ function closePreviewModal_PL(isInstant = false) {
         void formContainer.offsetWidth;
 
         requestAnimationFrame(() => {
+            if (tabPL && tabPL.classList.contains("split-preview-active")) return;
+
+            const pendingProps = new Set();
+            if (isSameWidth) {
+                if (Math.abs(curLeft - targetLeft) > 0.05) pendingProps.add("transform");
+            } else {
+                if (Math.abs(curW - targetW) > 0.05) pendingProps.add("width");
+                if (Math.abs(curLeft - targetLeft) > 0.05) pendingProps.add("margin-left");
+            }
+
+            if (pendingProps.size > 0) {
+                const onFcEnd = (e) => {
+                    if (e.target === formContainer && pendingProps.has(e.propertyName)) {
+                        pendingProps.delete(e.propertyName);
+                        if (pendingProps.size === 0) finishCloseCleanup();
+                    }
+                };
+                formContainer.addEventListener("transitionend", onFcEnd);
+                activeCloseCleanupCancel_PL = () => formContainer.removeEventListener("transitionend", onFcEnd);
+            } else if (panel) {
+                const onPanelEnd = (e) => {
+                    if (e.target === panel && e.propertyName === "transform") {
+                        finishCloseCleanup();
+                    }
+                };
+                panel.addEventListener("transitionend", onPanelEnd);
+                activeCloseCleanupCancel_PL = () => panel.removeEventListener("transitionend", onPanelEnd);
+            }
+
             if (isSameWidth) {
                 formContainer.style.setProperty(
                     "transition",
@@ -767,51 +856,33 @@ function closePreviewModal_PL(isInstant = false) {
         });
     } else {
         if (formContainer) {
-            formContainer.style.setProperty("opacity", "1", "important");
-            formContainer.style.setProperty("pointer-events", "auto", "important");
-            formContainer.style.removeProperty("width");
-            formContainer.style.removeProperty("max-width");
-            formContainer.style.removeProperty("margin-left");
-            formContainer.style.removeProperty("margin-right");
-        }
-        if (panel) {
-            panel.style.setProperty("transform", "translate3d(calc(100% + 60px), 0, 0)", "important");
-            panel.style.setProperty("opacity", "0", "important");
-            panel.style.setProperty("pointer-events", "none", "important");
-        }
-    }
-
-    closePreviewTimer_PL = setTimeout(() => {
-        closePreviewTimer_PL = null;
-        if (tabPL && tabPL.classList.contains("split-preview-active")) return;
-        if (window.BconsViewer) window.BconsViewer.close();
-
-        if (formContainer) {
-            if (tabPL) {
-                tabPL.classList.remove("slide-in-right", "slide-in-left", "instant-fade");
-                tabPL.classList.add("tab-anim-done");
-            }
             formContainer.style.setProperty("transition", "none", "important");
             formContainer.style.removeProperty("width");
             formContainer.style.removeProperty("max-width");
             formContainer.style.removeProperty("margin-left");
             formContainer.style.removeProperty("margin-right");
             formContainer.style.removeProperty("transform");
-            formContainer.style.removeProperty("transform-origin");
-            formContainer.style.removeProperty("animation");
-            formContainer.style.removeProperty("opacity");
-            formContainer.style.removeProperty("pointer-events");
             void formContainer.offsetWidth;
-            formContainer.style.removeProperty("transition");
+            formContainer.style.setProperty("transition", "opacity 0.28s ease", "important");
+            formContainer.style.setProperty("opacity", "1", "important");
+            formContainer.style.setProperty("pointer-events", "auto", "important");
         }
         if (panel) {
-            panel.style.display = "none";
-            panel.style.removeProperty("top");
-            panel.style.removeProperty("height");
-            panel.style.removeProperty("right");
-            panel.style.removeProperty("width");
+            const onPanelEnd = (e) => {
+                if (e.target === panel && e.propertyName === "transform") {
+                    finishCloseCleanup();
+                }
+            };
+            panel.addEventListener("transitionend", onPanelEnd);
+            activeCloseCleanupCancel_PL = () => panel.removeEventListener("transitionend", onPanelEnd);
+
+            panel.style.setProperty("transform", "translate3d(calc(100% + 60px), 0, 0)", "important");
+            panel.style.setProperty("opacity", "0", "important");
+            panel.style.setProperty("pointer-events", "none", "important");
         }
-    }, 460);
+    }
+
+    closePreviewTimer_PL = setTimeout(finishCloseCleanup, 520);
 }
 
 // ==========================================================================

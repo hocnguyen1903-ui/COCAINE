@@ -20,10 +20,6 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility !important;
-    filter: blur(0) !important;
-    transform: translate3d(0, 0, 0);
-    backface-visibility: hidden;
-    perspective: 1000px;
 
     box-shadow: 0 5px 12px rgba(0, 0, 0, 0.8) !important;
 
@@ -101,7 +97,6 @@
     font-size: 11.5px !important;
     font-weight: 700 !important;
     letter-spacing: 0.2px;
-    transform: translate3d(0, 0, 0);
 }
 
 #dropdown-field0-pl.list-dashboard-locked {
@@ -430,10 +425,6 @@
     background-color: rgba(48, 56, 68, 0.2) !important;
     backdrop-filter: blur(60px) !important;
     -webkit-backdrop-filter: blur(60px) !important;
-    transition:
-        transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
-        width 0.45s cubic-bezier(0.22, 1, 0.36, 1),
-        margin-left 0.45s cubic-bezier(0.22, 1, 0.36, 1);
     will-change: transform;
 }
 
