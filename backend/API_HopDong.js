@@ -160,6 +160,16 @@ function writeToSheetAndExportDoc_HD(data, ss) {
         ]];
         sourceSheet.getRange("BH4:BJ4").setValues(radioValues);
 
+        const isPlaceholderContractor = (data.field3 || "").toString().trim() === "... | Công ty ...";
+        const contractVal = parseVndNumber_PL_(data.field4);
+        const advancePct = parseVndNumber_PL_(data.field5);
+        const advanceVal = Math.round((contractVal * advancePct) / 100);
+        const hasContractVal = (data.field4 || "").toString().trim() !== "";
+        const valX3 = isPlaceholderContractor ? "Bằng chữ: ... đồng./." : hasContractVal ? numberToVndWords_PL_(contractVal) : "";
+        const valY3 = isPlaceholderContractor ? "..." : advanceVal;
+        const valZ3 = isPlaceholderContractor ? "Bằng chữ: ... đồng./." : advanceVal !== 0 ? numberToVndWords_PL_(advanceVal) : "";
+        sourceSheet.getRange("X3:Z3").setValues([[valX3, valY3, valZ3]]);
+
         SpreadsheetApp.flush(); 
 
         const lastCol = sourceSheet.getLastColumn();
@@ -209,7 +219,7 @@ function writeToSheetAndExportDoc_HD(data, ss) {
         const validSections = new Set(sectionData.map(v => v ? v.toString().trim() : null).filter(Boolean));
         optimizeDocSections(body, validSections);
 
-        replaceDocPlaceholders_(body, placeholders.slice(1), allRow3Displays.slice(1));
+        replaceDocPlaceholders_(body, placeholders, allRow3Displays);
 
         doc.saveAndClose();
                 
