@@ -11,13 +11,27 @@ function writeToSheetAndExportDoc_PL(data) {
     if (!sheet) throw new Error("Không tìm thấy sheet PLHD!");
 
     // 1. TÍNH CHỈ SỐ TỪ SỔ GỐC & GHI SHEET MỒI
+    const adjIdSet = new Set(
+      (data.adjustmentIds || "")
+        .toString()
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    );
+    const effectiveField2 = adjIdSet.has("6") ? data.field2 || "" : "";
+    const effectiveField9 = adjIdSet.has("7") ? data.field9 || "" : "";
+
     const targetSheet = ss.getSheetByName("SO HDTCXD BCONS - NTP");
-    const metrics = computeContractMetrics_PL_(targetSheet, data);
+    const metrics = computeContractMetrics_PL_(targetSheet, {
+      ...data,
+      field2: effectiveField2,
+      field9: effectiveField9
+    });
 
     const dateVal = data.date || "Không có ngày";
     sheet
       .getRange("B3:E3")
-      .setValues([[dateVal, data.field8 || "Không có số HĐ", data.field2 || "", data.field9 || ""]]);
+      .setValues([[dateVal, data.field8 || "Không có số HĐ", effectiveField2, effectiveField9]]);
     sheet.getRange("BF3:BG3").setValues([[data.selectedBF3 || "", data.field10 || ""]]);
     const blCell = sheet.getRange("BL3");
     blCell.setNumberFormat("@");
@@ -44,7 +58,7 @@ function writeToSheetAndExportDoc_PL(data) {
     const targetRow = getNextRowAfterLastData_SO(targetSheet, 3, 2, 5);
 
     const jValue = getCurrentStaffName();
-    const hasValue = (parseFloat((data.field2 || "").toString().replace(/\./g, "")) || 0) !== 0;
+    const hasValue = (parseFloat(effectiveField2.toString().replace(/\./g, "")) || 0) !== 0;
 
     const valuesToWrite = [
       [

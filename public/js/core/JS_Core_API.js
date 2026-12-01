@@ -1093,11 +1093,13 @@ function submitData_PL() {
     const f8 = document.getElementById("field8-pl")?.value;
     if (!f8) return alert("Sếp chưa chọn hợp đồng gốc!");
     startContractLoading("CRAFTING DOCUMENT", 6500);
+    const hasValueAdj = selectedAdjustmentIds.includes(6);
+    const hasProgressAdj = selectedAdjustmentIds.includes(7);
     const formData = {
         field0: document.getElementById("field0-pl")?.value || "",
-        field2: document.getElementById("field2-pl")?.value || "",
+        field2: hasValueAdj ? document.getElementById("field2-pl")?.value || "" : "",
         field8: f8,
-        field9: document.getElementById("field9-pl")?.value || "",
+        field9: hasProgressAdj ? document.getElementById("field9-pl")?.value || "" : "",
         date: document.getElementById("dateDisplay-pl")?.innerText || "",
         selectedBF3: selectedAdjustmentLabels.map((label) => label.replace(/điều chỉnh\s*/gi, "").trim()).join(" | "),
         adjustmentIds: selectedAdjustmentIds.join(", ")
@@ -1146,6 +1148,10 @@ function submitData_PL() {
                 const el = document.getElementById(id);
                 if (el) el.style.display = "none";
             });
+            const f2Input = document.getElementById("field2-pl");
+            if (f2Input) f2Input.value = "";
+            const f10Input = document.getElementById("field10-pl");
+            if (f10Input) f10Input.value = "";
             updateContractNo_PL();
 
             // Kích hoạt phát tin cập nhật Ably
