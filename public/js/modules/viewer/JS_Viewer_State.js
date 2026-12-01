@@ -652,7 +652,7 @@
     // =========================================================================
     const PL01_DICT_STORAGE_KEY = "bcons_pl01_dictionary_v1";
     const PL01_DEFAULT_SCORING = {
-        weights: { structures: 40, materials: 30, actions: 20, specs: 20 },
+        weights: { structures: 40, materials: 30, locations: 30, actions: 20, specs: 20 },
         multi_structure_primary_ratio: 0.6,
         tiers: { exact: 100, high: 65, medium: 50 }
     };
@@ -936,6 +936,7 @@
             weights: {
                 structures: Number(w.structures) > 0 ? Number(w.structures) : PL01_DEFAULT_SCORING.weights.structures,
                 materials: Number(w.materials) > 0 ? Number(w.materials) : PL01_DEFAULT_SCORING.weights.materials,
+                locations: Number(w.locations) > 0 ? Number(w.locations) : PL01_DEFAULT_SCORING.weights.locations,
                 actions: Number(w.actions) > 0 ? Number(w.actions) : PL01_DEFAULT_SCORING.weights.actions,
                 specs: Number(w.specs) > 0 ? Number(w.specs) : PL01_DEFAULT_SCORING.weights.specs
             },
@@ -1032,6 +1033,7 @@
         const allRawLists = [
             ...(Array.isArray(ae.structures) ? ae.structures : []),
             ...(Array.isArray(ae.materials) ? ae.materials : []),
+            ...(Array.isArray(ae.locations) ? ae.locations : []),
             ...(Array.isArray(ae.actions) ? ae.actions : [])
         ];
         const ocrConfusedPrefixes = new Set(["sản", "cảnh", "tưởng", "phỏng"]);
@@ -1048,7 +1050,7 @@
         const dictByLenAcc = new Map();
         const dictByLenUnacc = new Map();
         let maxDictLen = 1;
-        const categoryOrder = ["structures", "materials", "actions"];
+        const categoryOrder = ["structures", "materials", "locations", "actions"];
         categoryOrder.forEach((cat) => {
             const list = Array.isArray(ae[cat]) ? ae[cat] : [];
             list.forEach((rawPhrase) => {
@@ -1499,10 +1501,12 @@
 
         const structures = [];
         const materials = [];
+        const locations = [];
         const actions = [];
         const specs = [];
         const seenStruct = new Set();
         const seenMat = new Set();
+        const seenLoc = new Set();
         const seenAct = new Set();
         const seenSpec = new Set();
 
@@ -1514,7 +1518,7 @@
         const dp = new Array(nC + 1).fill(null);
         dp[nC] = { covered: 0, lenSq: 0, accCount: 0, prioScore: 0, steps: [] };
 
-        const catPrio = { structures: 3, materials: 2, actions: 1 };
+        const catPrio = { structures: 4, materials: 3, locations: 2, actions: 1 };
         const isBetterDP = (a, b) => {
             if (!b) return true;
             if (a.covered !== b.covered) return a.covered > b.covered;
@@ -1594,6 +1598,11 @@
                         seenMat.add(item.key);
                         materials.push(item);
                     }
+                } else if (matchedEntry.category === "locations") {
+                    if (!seenLoc.has(item.key)) {
+                        seenLoc.add(item.key);
+                        locations.push(item);
+                    }
                 } else if (matchedEntry.category === "actions") {
                     if (!seenAct.has(item.key)) {
                         seenAct.add(item.key);
@@ -1620,7 +1629,7 @@
         return {
             quotedPhrases,
             cleanTokens,
-            buckets: { structures, materials, actions, specs }
+            buckets: { structures, materials, locations, actions, specs }
         };
     }
 
@@ -1993,9 +2002,10 @@
         if (cleanTokens.length === 0) return null;
 
         const hasQuotes = quotedPhrases.length > 0;
-        const { structures, materials, actions, specs } = buckets;
+        const { structures, materials, locations, actions, specs } = buckets;
         const nS = structures.length;
         const nM = materials.length;
+        const nL = locations.length;
         const nA = actions.length;
         const nP = specs.length;
 
@@ -2004,6 +2014,7 @@
             cleanTokens.length === 1 &&
             nS === 0 &&
             nM === 0 &&
+            nL === 0 &&
             nA === 0 &&
             cleanTokens[0].normUnacc.length < 3
         ) {
@@ -2014,6 +2025,7 @@
         let activeWeight = 0;
         if (nS > 0) activeWeight += W.structures;
         if (nM > 0) activeWeight += W.materials;
+        if (nL > 0) activeWeight += W.locations;
         if (nA > 0) activeWeight += W.actions;
         if (nP > 0) activeWeight += W.specs;
         if (activeWeight <= 0) return null;
@@ -2031,10 +2043,12 @@
             cleanTokens,
             structures,
             materials,
+            locations,
             actions,
             specs,
             nS,
             nM,
+            nL,
             nA,
             nP,
             activeWeight,
@@ -2049,10 +2063,12 @@
             quotedPhrases,
             structures,
             materials,
+            locations,
             actions,
             specs,
             nS,
             nM,
+            nL,
             nA,
             nP,
             activeWeight,
@@ -2120,55 +2136,29 @@
             }
         }
 
-        if (nM > 0) {
-            let matchedM = 0;
-            for (let mi = 0; mi < nM; mi++) {
-                const mRes = matchWordsInCompiledLine(
-                    materials[mi].words,
+        const secondaryCategories = [
+            { items: materials, weight: W.materials },
+            { items: locations, weight: W.locations },
+            { items: actions, weight: W.actions },
+            { items: specs, weight: W.specs }
+        ];
+        for (let ci = 0; ci < secondaryCategories.length; ci++) {
+            const { items, weight } = secondaryCategories[ci];
+            if (items.length === 0) continue;
+            let matchedCount = 0;
+            for (let ii = 0; ii < items.length; ii++) {
+                const res = matchWordsInCompiledLine(
+                    items[ii].words,
                     cLine,
-                    materials[mi].isTrailing,
+                    items[ii].isTrailing,
                     minTrailingPrefixLen
                 );
-                if (mRes) {
-                    matchedM++;
-                    collectMatch(mRes);
+                if (res) {
+                    matchedCount++;
+                    collectMatch(res);
                 }
             }
-            earnedPoints += W.materials * (matchedM / nM);
-        }
-
-        if (nA > 0) {
-            let matchedA = 0;
-            for (let ai = 0; ai < nA; ai++) {
-                const aRes = matchWordsInCompiledLine(
-                    actions[ai].words,
-                    cLine,
-                    actions[ai].isTrailing,
-                    minTrailingPrefixLen
-                );
-                if (aRes) {
-                    matchedA++;
-                    collectMatch(aRes);
-                }
-            }
-            earnedPoints += W.actions * (matchedA / nA);
-        }
-
-        if (nP > 0) {
-            let matchedP = 0;
-            for (let pi = 0; pi < nP; pi++) {
-                const pRes = matchWordsInCompiledLine(
-                    specs[pi].words,
-                    cLine,
-                    specs[pi].isTrailing,
-                    minTrailingPrefixLen
-                );
-                if (pRes) {
-                    matchedP++;
-                    collectMatch(pRes);
-                }
-            }
-            earnedPoints += W.specs * (matchedP / nP);
+            earnedPoints += weight * (matchedCount / items.length);
         }
 
         const rawPct = (earnedPoints / activeWeight) * 100;

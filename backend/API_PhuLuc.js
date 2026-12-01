@@ -10,7 +10,10 @@ function writeToSheetAndExportDoc_PL(data) {
     const sheet = ss.getSheetByName("PLHD");
     if (!sheet) throw new Error("Không tìm thấy sheet PLHD!");
 
-    // 1. GHI SHEET MỒI
+    // 1. TÍNH CHỈ SỐ TỪ SỔ GỐC & GHI SHEET MỒI
+    const targetSheet = ss.getSheetByName("SO HDTCXD BCONS - NTP");
+    const metrics = computeContractMetrics_PL_(targetSheet, data);
+
     const dateVal = data.date || "Không có ngày";
     sheet
       .getRange("B3:E3")
@@ -19,6 +22,15 @@ function writeToSheetAndExportDoc_PL(data) {
     const blCell = sheet.getRange("BL3");
     blCell.setNumberFormat("@");
     blCell.setValue(data.adjustmentIds || "");
+
+    if (metrics.parentFound) {
+      sheet.getRange("H3:I3").setValues([[metrics.parentDate || metrics.contractDateStr, metrics.goiThauCap]]);
+      sheet.getRange("T3:U3").setValues([[metrics.totalValue, metrics.baseValue]]);
+      sheet.getRange("AK3:AM3").setValues([[metrics.signedProgress, metrics.signedExtDateStr, metrics.totalProgressDays]]);
+      sheet.getRange("AR3:AS3").setValues([[metrics.tbcGtps, metrics.tbcTgthd]]);
+      sheet.getRange("AZ3:BA3").setValues([[metrics.plExtDays, metrics.prevPlDate || ""]]);
+      sheet.getRange("BP3:BQ3").setValues([[metrics.bpId, metrics.bqId]]);
+    }
 
     SpreadsheetApp.flush();
 
@@ -29,7 +41,6 @@ function writeToSheetAndExportDoc_PL(data) {
     const replaceVals = dataRange[1];
 
     // 2. GHI SỔ THEO DÕI
-    const targetSheet = ss.getSheetByName("SO HDTCXD BCONS - NTP");
     const targetRow = getNextRowAfterLastData_SO(targetSheet, 3, 2, 5);
 
     const jValue = getCurrentStaffName();
@@ -38,13 +49,13 @@ function writeToSheetAndExportDoc_PL(data) {
     const valuesToWrite = [
       [
         row3Data[1],
-        row3Data[51],
+        metrics.parentFound ? metrics.plExtDays : row3Data[51],
         "",
         data.field8,
         "",
         row3Data[6],
         row3Data[21],
-        row3Data[31],
+        metrics.parentFound && metrics.goiThauUpper ? metrics.goiThauUpper : row3Data[31],
         jValue,
         row3Data[3],
         "",
@@ -77,13 +88,37 @@ function writeToSheetAndExportDoc_PL(data) {
     const rawIds = row3Data[63] || "";
     const computedIds = typeof computeAllActiveIds === "function" ? computeAllActiveIds(rawIds) : [];
     const otherSections = row3Data
-      .slice(64, 78)
+      .slice(64, 67)
       .map((v) => v.toString().trim())
       .filter(Boolean);
-    const validSectionsSet = new Set([...computedIds, ...otherSections, ...selectedNDs].map(String));
+    const validSectionsSet = new Set([...computedIds, ...otherSections, ...metrics.sectionIds, ...selectedNDs].map(String));
 
     // Xóa đoạn thừa trước để giảm số lượng replaceText cần thực thi
     optimizeDocSections(body, validSectionsSet);
+
+    if (metrics.parentFound) {
+      const computedOverrides = {
+        "[Số HĐ]": metrics.parentCode,
+        "[Contract Date]": metrics.contractDateStr,
+        "[Gói thầu]": metrics.goiThauCap,
+        GOITHAU: metrics.goiThauUpper,
+        "[Giá trị HĐ đã ký]": formatVndNumber_PL_(metrics.baseValue),
+        "[Tổng giá trị HĐ]": formatVndNumber_PL_(metrics.totalValue),
+        "[Tbc GTPS]": metrics.tbcGtps,
+        "[Tbc TGTHĐ]": metrics.tbcTgthd,
+        "[Tiến độ đã ký]": String(metrics.signedProgress),
+        "[Gia hạn tiến độ đã ký]": metrics.signedExtDateStr,
+        "[Tổng tiến độ]": metrics.totalProgressDays === "" ? "" : String(metrics.totalProgressDays),
+        "[PL gia hạn]": metrics.plExtDays === "" ? "" : String(metrics.plExtDays)
+      };
+
+      for (let i = 0; i < placeholders.length; i++) {
+        const key = (placeholders[i] || "").toString().trim();
+        if (!Object.prototype.hasOwnProperty.call(computedOverrides, key)) continue;
+        replaceVals[i] = computedOverrides[key];
+      }
+    }
+
     replaceDocPlaceholders_(body, placeholders, replaceVals);
 
     const isEmptyDoc = body.getText().trim() === "";
@@ -104,6 +139,225 @@ function writeToSheetAndExportDoc_PL(data) {
   } finally {
     lock.releaseLock();
   }
+}
+
+function parseVndNumber_PL_(val) {
+  if (typeof val === "number") return isNaN(val) ? 0 : val;
+  const s = (val || "").toString().trim();
+  if (!s) return 0;
+  const cleaned = s.replace(/\./g, "").replace(/,/g, ".");
+  const n = Number(cleaned);
+  return isNaN(n) ? 0 : n;
+}
+
+function formatVndNumber_PL_(num) {
+  const n = Math.round(Number(num) || 0);
+  const absStr = Math.abs(n)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return n < 0 ? "-" + absStr : absStr;
+}
+
+function parseDateValue_PL_(val) {
+  if (!val) return null;
+  if (val instanceof Date) {
+    return isNaN(val.getTime()) ? null : new Date(val.getFullYear(), val.getMonth(), val.getDate(), 12, 0, 0);
+  }
+  const s = val.toString().trim();
+  if (!s) return null;
+  const vnMatch = s.match(/ngày\s*(\d{1,2})\s*tháng\s*(\d{1,2})\s*năm\s*(\d{4})/i);
+  if (vnMatch) {
+    return new Date(parseInt(vnMatch[3], 10), parseInt(vnMatch[2], 10) - 1, parseInt(vnMatch[1], 10), 12, 0, 0);
+  }
+  const dmyMatch = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (dmyMatch) {
+    return new Date(parseInt(dmyMatch[3], 10), parseInt(dmyMatch[2], 10) - 1, parseInt(dmyMatch[1], 10), 12, 0, 0);
+  }
+  const ymdMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (ymdMatch) {
+    return new Date(parseInt(ymdMatch[1], 10), parseInt(ymdMatch[2], 10) - 1, parseInt(ymdMatch[3], 10), 12, 0, 0);
+  }
+  return null;
+}
+
+function formatDateDMY_PL_(dateObj) {
+  if (!dateObj || isNaN(dateObj.getTime())) return "";
+  if (typeof Utilities !== "undefined" && Utilities.formatDate) {
+    return Utilities.formatDate(dateObj, "Asia/Bangkok", "dd/MM/yyyy");
+  }
+  const dd = String(dateObj.getDate()).padStart(2, "0");
+  const mm = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const yyyy = dateObj.getFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+function numberToVndWords_PL_(num) {
+  const n = Math.round(Number(num) || 0);
+  if (n === 0) return "Bằng chữ: Không đồng chẵn./.";
+
+  const isNegative = n < 0;
+  let remaining = Math.abs(n);
+  const digits = ["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"];
+  const units = ["", "nghìn", "triệu", "tỷ", "nghìn tỷ", "triệu tỷ"];
+
+  function readThreeDigits(block, showZeroHundred) {
+    const tram = Math.floor(block / 100);
+    const chuc = Math.floor((block % 100) / 10);
+    const donvi = block % 10;
+    const parts = [];
+
+    if (tram > 0 || showZeroHundred) {
+      parts.push(digits[tram] + " trăm");
+      if (chuc === 0 && donvi > 0) parts.push("lẻ");
+    }
+
+    if (chuc === 1) {
+      parts.push("mười");
+      if (donvi === 5) parts.push("lăm");
+      else if (donvi > 0) parts.push(digits[donvi]);
+    } else if (chuc > 1) {
+      parts.push(digits[chuc] + " mươi");
+      if (donvi === 1) parts.push("mốt");
+      else if (donvi === 4) parts.push("tư");
+      else if (donvi === 5) parts.push("lăm");
+      else if (donvi > 0) parts.push(digits[donvi]);
+    } else if (donvi > 0) {
+      parts.push(digits[donvi]);
+    }
+
+    return parts.join(" ");
+  }
+
+  const blocks = [];
+  while (remaining > 0) {
+    blocks.push(remaining % 1000);
+    remaining = Math.floor(remaining / 1000);
+  }
+
+  const groupTexts = [];
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i];
+    if (block === 0) continue;
+    const hasHigherBlock = i < blocks.length - 1;
+    const blockText = readThreeDigits(block, hasHigherBlock);
+    const unit = units[i] || "";
+    groupTexts.push(unit ? blockText + " " + unit : blockText);
+  }
+
+  let result = groupTexts.join(", ");
+  if (isNegative) result = "âm " + result;
+  result = result.charAt(0).toUpperCase() + result.slice(1);
+  return "Bằng chữ: " + result + " đồng chẵn./.";
+}
+
+function computeContractMetrics_PL_(targetSheet, data) {
+  const plCode = (data.field8 || "").toString().trim();
+  const plCodeUpper = plCode.toUpperCase();
+  const parentCode = plCode.replace(/^PL\d+\s*-\s*/i, "").trim();
+  const parentCodeUpper = parentCode.toUpperCase();
+  const plNumMatch = plCode.match(/^PL(\d+)/i);
+  const plNum = plNumMatch ? parseInt(plNumMatch[1], 10) : 0;
+
+  if (!targetSheet || !parentCodeUpper || targetSheet.getLastRow() < 4) {
+    return { parentFound: false, sectionIds: [], bpId: "", bqId: "", parentDate: "", prevPlDate: "" };
+  }
+
+  const rows = targetSheet.getRange(4, 2, targetSheet.getLastRow() - 3, 10).getValues();
+  let parentRow = null;
+  const prevPlRows = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const eStr = (row[3] || "").toString().trim();
+    if (!eStr) continue;
+    const eUpper = eStr.toUpperCase();
+    if (eUpper === parentCodeUpper && !parentRow) {
+      parentRow = row;
+    } else if (eUpper !== plCodeUpper && /^PL\d+\s*-\s*/i.test(eStr)) {
+      const rowParentUpper = eStr.replace(/^PL\d+\s*-\s*/i, "").trim().toUpperCase();
+      if (rowParentUpper === parentCodeUpper) {
+        prevPlRows.push(row);
+      }
+    }
+  }
+
+  if (!parentRow) {
+    return { parentFound: false, sectionIds: [], bpId: "", bqId: "", parentDate: "", prevPlDate: "" };
+  }
+
+  const parentDate = parseDateValue_PL_(parentRow[0]);
+  let prevPlDate = "";
+  for (let i = 0; i < prevPlRows.length; i++) {
+    const d = parseDateValue_PL_(prevPlRows[i][0]);
+    if (d && (!prevPlDate || d.getTime() > prevPlDate.getTime())) {
+      prevPlDate = d;
+    }
+  }
+  const contractDateStr = formatDateDMY_PL_(parentDate) || (parentRow[0] || "").toString().trim();
+  const rawGoiThau = (parentRow[7] || "").toString().trim();
+  const goiThauCap = rawGoiThau ? rawGoiThau.charAt(0).toUpperCase() + rawGoiThau.slice(1).toLowerCase() : "";
+  const goiThauUpper = goiThauCap.toUpperCase();
+
+  const baseValue = parseVndNumber_PL_(parentRow[9]);
+  const prevPlValueSum = prevPlRows.reduce((sum, r) => sum + parseVndNumber_PL_(r[9]), 0);
+  const deltaValue = parseVndNumber_PL_(data.field2);
+  const totalValue = baseValue + prevPlValueSum + deltaValue;
+
+  const hasField2Input = (data.field2 || "").toString().trim() !== "";
+  const tbcGtps = hasField2Input ? numberToVndWords_PL_(deltaValue) : "";
+  const tbcTgthd = numberToVndWords_PL_(totalValue);
+
+  const signedProgress = parseVndNumber_PL_(parentRow[1]) + prevPlRows.reduce((sum, r) => sum + parseVndNumber_PL_(r[1]), 0);
+  const signedExtDate = parentDate
+    ? new Date(parentDate.getFullYear(), parentDate.getMonth(), parentDate.getDate() + signedProgress, 12, 0, 0)
+    : null;
+  const signedExtDateStr = formatDateDMY_PL_(signedExtDate);
+
+  const extDate = parseDateValue_PL_(data.field9);
+  const totalProgressDays =
+    parentDate && extDate && extDate.getTime() >= parentDate.getTime()
+      ? Math.round((extDate.getTime() - parentDate.getTime()) / 86400000)
+      : "";
+  const plExtDays = totalProgressDays !== "" && totalProgressDays - signedProgress > 0 ? totalProgressDays - signedProgress : "";
+
+  const sectionIds = [];
+  let bpId = "";
+  let bqId = "";
+  if (deltaValue !== 0) {
+    const hasPl01 = plNum === 1 || prevPlRows.some((r) => /^PL01\s*-/i.test((r[3] || "").toString().trim()));
+    const bp = hasPl01 ? 404 : 410;
+    bpId = String(bp);
+    sectionIds.push(bpId);
+    if (bp === 404 && plNum >= 2 && plNum <= 6) {
+      bqId = String(403 + plNum);
+      sectionIds.push(bqId);
+    } else if (bp === 410 && plNum >= 2 && plNum <= 10) {
+      bqId = String(408 + plNum);
+      sectionIds.push(bqId);
+    }
+  }
+
+  return {
+    parentFound: true,
+    parentCode: parentCode,
+    parentDate: parentDate || "",
+    prevPlDate: prevPlDate || "",
+    contractDateStr: contractDateStr,
+    goiThauCap: goiThauCap,
+    goiThauUpper: goiThauUpper,
+    baseValue: baseValue,
+    deltaValue: deltaValue,
+    totalValue: totalValue,
+    tbcGtps: tbcGtps,
+    tbcTgthd: tbcTgthd,
+    signedProgress: signedProgress,
+    signedExtDateStr: signedExtDateStr,
+    totalProgressDays: totalProgressDays,
+    plExtDays: plExtDays,
+    bpId: bpId,
+    bqId: bqId,
+    sectionIds: sectionIds
+  };
 }
 
 function updateContractData_PL(maHD, editType, newValue) {
