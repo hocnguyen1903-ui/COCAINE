@@ -9,6 +9,7 @@
     const ST = BV.storage;
     const SR = BV.search;
     const googleScriptRun = BV.googleScriptRun;
+    const MAX_DIGITIZE_BYTES = 20 * 1024 * 1024;
 
     // =========================================================================
     // DRIVE AUTH TOKEN & DOWNLOAD STREAMS
@@ -394,7 +395,20 @@
                     }
                 }
 
-                processAndOptimizeFileJIT(fileId, null, pdfPromise);
+                try {
+                    const prefetchedBuf = await pdfPromise;
+                    if (myEpoch !== S.currentSessionEpoch) return;
+                    if (prefetchedBuf && prefetchedBuf.byteLength > MAX_DIGITIZE_BYTES) {
+                        S.currentFileSizeMB = prefetchedBuf.byteLength / 1048576;
+                        await loadPdfDirectWithoutOcr(fileId, null, prefetchedBuf);
+                        return;
+                    }
+                    processAndOptimizeFileJIT(fileId, null, prefetchedBuf);
+                } catch (_) {
+                    if (myEpoch === S.currentSessionEpoch) {
+                        processAndOptimizeFileJIT(fileId, null, pdfPromise);
+                    }
+                }
             })
             .catch(function (err) {
                 if (myEpoch !== S.currentSessionEpoch) return;
@@ -945,6 +959,13 @@
 
         dataSourcePromise
             .then(async function (rawPdfData) {
+                if (rawPdfData && rawPdfData.byteLength > MAX_DIGITIZE_BYTES) {
+                    S.currentFileSizeMB = rawPdfData.byteLength / 1048576;
+                    U.stopBackgroundKeepAlive(keepAliveKey);
+                    U.setAntiExitGuard(false);
+                    await loadPdfDirectWithoutOcr(fileId, localFileObj, rawPdfData);
+                    return;
+                }
                 let canvas = null;
                 let ctx = null;
                 try {
@@ -1369,6 +1390,11 @@
     function shouldDigitizeDoc(fileName, fileId = "", maHD = "") {
         if (!fileName || !/\.pdf$/i.test(fileName)) return false;
         if (isPdgFile(fileName)) return false;
+        if (fileId && S.currentFileId === fileId) {
+            const curBytes =
+                S.currentManifest?.pdfByteLength || (S.currentFileSizeMB > 0 ? S.currentFileSizeMB * 1048576 : 0);
+            if (curBytes > MAX_DIGITIZE_BYTES) return false;
+        }
         if (isPlAppendixDoc(fileName, fileId, maHD)) {
             const item = findPlSystemItem(fileId, maHD);
             return Boolean(item && parseItemNumericValue(item) !== 0);
@@ -1376,7 +1402,7 @@
         return true;
     }
 
-    async function loadPdfDirectWithoutOcr(fileId, localFileObj = null) {
+    async function loadPdfDirectWithoutOcr(fileId, localFileObj = null, preloadedBuffer = null) {
         const myEpoch = S.currentSessionEpoch;
         try {
             const ramCached = ST.getSessionCache(fileId);
@@ -1401,22 +1427,25 @@
 
             U.startSoftProgress(0, 25, 0.035);
             let streamStartPct = null;
-            const rawPdfData = localFileObj
-                ? await localFileObj.arrayBuffer()
-                : await fetchPdfDirectOrFallback(fileId, (loaded, total) => {
-                      if (myEpoch !== S.currentSessionEpoch) return;
-                      U.stopSoftProgress();
-                      if (streamStartPct === null) streamStartPct = S.currentLoaderPct;
-                      const ratio = total > 0 ? Math.min(1, loaded / total) : 0;
-                      const pct = streamStartPct + ratio * (95 - streamStartPct);
-                      if (pct > S.currentLoaderPct) U.updateLoaderProgress(pct);
-                  });
+            const rawPdfData = preloadedBuffer
+                ? preloadedBuffer
+                : localFileObj
+                  ? await localFileObj.arrayBuffer()
+                  : await fetchPdfDirectOrFallback(fileId, (loaded, total) => {
+                        if (myEpoch !== S.currentSessionEpoch) return;
+                        U.stopSoftProgress();
+                        if (streamStartPct === null) streamStartPct = S.currentLoaderPct;
+                        const ratio = total > 0 ? Math.min(1, loaded / total) : 0;
+                        const pct = streamStartPct + ratio * (95 - streamStartPct);
+                        if (pct > S.currentLoaderPct) U.updateLoaderProgress(pct);
+                    });
             U.stopSoftProgress();
             U.updateLoaderProgress(96);
 
             if (S.transitionWaitPromise) await S.transitionWaitPromise;
             if (myEpoch !== S.currentSessionEpoch) return;
 
+            S.currentFileSizeMB = rawPdfData.byteLength / 1048576;
             const preservedPdfData = rawPdfData.slice(0);
             const pdf = await pdfjsLib.getDocument({ data: rawPdfData }).promise;
             S.currentPdfDoc = pdf;
@@ -1425,6 +1454,7 @@
                 fileId: fileId,
                 numPages: pdf.numPages,
                 appendixStartPage: pdf.numPages + 1,
+                pdfByteLength: preservedPdfData.byteLength,
                 pages: []
             };
 

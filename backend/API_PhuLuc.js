@@ -858,25 +858,43 @@ function computeAllActiveIds(rawIdsString) {
 
 const ROOT_FOLDER_ID = "1SmlwbdIfTTQAaGTl2sEtRU-KFEYmx9Xc";
 
+function resolveScanProjectFolder_PL_(maHD) {
+  let projectName = "DEFAULT";
+  const match = String(maHD || "").match(/HĐTCXD-([^\/\s]+)/i);
+  if (match) {
+    projectName = match[1].trim().toUpperCase();
+  }
+  const rootFolder = DriveApp.getFolderById(ROOT_FOLDER_ID);
+  const folderIterator = rootFolder.getFoldersByName(projectName);
+  if (folderIterator.hasNext()) {
+    return { folder: folderIterator.next(), created: false };
+  }
+  return { folder: rootFolder.createFolder(projectName), created: true };
+}
+
+function appendScanLinkToSheet_PL_(maHD, fileId, fileName) {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  const sheetLog = ss.getSheetByName("SO HDTCXD BCONS - NTP");
+  const lastRowLog = sheetLog.getLastRow();
+  const dataE = sheetLog.getRange(1, 5, lastRowLog, 1).getValues().flat(); // Cột E (Mã HĐ)
+  const targetIndex = dataE.findIndex((val) => val.toString().trim().toUpperCase() === String(maHD || "").trim().toUpperCase());
+
+  if (targetIndex !== -1) {
+    const cell = sheetLog.getRange(targetIndex + 1, 16); // Cột P (16 - LINK HĐ)
+    SpreadsheetApp.flush();
+    const currentVal = cell.getValue().toString();
+    const newEntry = fileId + "|" + fileName;
+    const newVal = currentVal && currentVal.trim() !== "" ? currentVal + ";;" + newEntry : newEntry;
+    cell.setValue(newVal);
+    SpreadsheetApp.flush();
+  }
+}
+
 function uploadScanToDrive(base64Data, maHD, fileName) {
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
-    let projectName = "DEFAULT";
-    const match = maHD.match(/HĐTCXD-([^\/\s]+)/i);
-    if (match) {
-      projectName = match[1].trim().toUpperCase();
-    }
-
-    const rootFolder = DriveApp.getFolderById(ROOT_FOLDER_ID);
-    const folderIterator = rootFolder.getFoldersByName(projectName);
-
-    let targetFolder;
-    if (folderIterator.hasNext()) {
-      targetFolder = folderIterator.next();
-    } else {
-      targetFolder = rootFolder.createFolder(projectName);
-    }
+    const { folder: targetFolder } = resolveScanProjectFolder_PL_(maHD);
 
     let mimeType = "application/pdf";
     const lowerName = fileName.toLowerCase();
@@ -897,26 +915,111 @@ function uploadScanToDrive(base64Data, maHD, fileName) {
     }
 
     const fileId = file.getId();
-
-    const ss = SpreadsheetApp.openById(SHEET_ID);
-    const sheetLog = ss.getSheetByName("SO HDTCXD BCONS - NTP");
-    const lastRowLog = sheetLog.getLastRow();
-    const dataE = sheetLog.getRange(1, 5, lastRowLog, 1).getValues().flat(); // Cột E (Mã HĐ)
-    const targetIndex = dataE.findIndex((val) => val.toString().trim().toUpperCase() === maHD.trim().toUpperCase());
-
-    if (targetIndex !== -1) {
-      const cell = sheetLog.getRange(targetIndex + 1, 16); // Cột P (16 - LINK HĐ)
-      SpreadsheetApp.flush();
-      const currentVal = cell.getValue().toString();
-      const newEntry = fileId + "|" + fileName;
-      const newVal = currentVal && currentVal.trim() !== "" ? currentVal + ";;" + newEntry : newEntry;
-      cell.setValue(newVal);
-      SpreadsheetApp.flush();
-    }
+    appendScanLinkToSheet_PL_(maHD, fileId, fileName);
 
     return { success: true, id: fileId, fileName: fileName };
   } catch (e) {
     return { success: false, error: e.toString() };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Khởi tạo phiên Resumable Upload trực tiếp lên Drive cho file Scan > 20MB
+ */
+function getScanUploadSession_Backend(maHD, fileName, fileSize, mimeType, clientOrigin) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+    if (!maHD || !fileName || !fileSize) {
+      throw new Error("Thiếu thông tin hồ sơ hoặc tệp tin.");
+    }
+    if (Number(fileSize) > 30 * 1024 * 1024) {
+      throw new Error("Dung lượng tệp vượt quá giới hạn tối đa 30MB.");
+    }
+
+    const { folder: targetFolder, created } = resolveScanProjectFolder_PL_(maHD);
+    if (created) {
+      SpreadsheetApp.flush();
+      Utilities.sleep(1000);
+    }
+
+    const targetFolderId = targetFolder.getId();
+    const apiURL = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true";
+    const headers = {
+      Authorization: "Bearer " + ScriptApp.getOAuthToken(),
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Type": mimeType || "application/pdf",
+      "X-Upload-Content-Length": String(fileSize)
+    };
+    if (clientOrigin) {
+      headers["Origin"] = String(clientOrigin).trim();
+    }
+
+    const response = UrlFetchApp.fetch(apiURL, {
+      method: "post",
+      headers: headers,
+      payload: JSON.stringify({ name: fileName, parents: [targetFolderId] }),
+      muteHttpExceptions: true
+    });
+
+    if (response.getResponseCode() !== 200) {
+      throw new Error("Drive từ chối phiên tải lên (" + response.getResponseCode() + "): " + response.getContentText());
+    }
+
+    const respHeaders = response.getHeaders();
+    const uploadUrl = respHeaders["Location"] || respHeaders["location"];
+    if (!uploadUrl) throw new Error("Không nhận được đường dẫn Resumable Upload.");
+
+    return { success: true, uploadUrl: uploadUrl, targetFolderId: targetFolderId };
+  } catch (e) {
+    return { success: false, error: e.message || e.toString() };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Hoàn tất upload file Scan > 20MB: xác nhận file trên Drive, set VIEW & ghi link vào Sheet
+ */
+function finalizeScanUpload_Backend(maHD, fileId, fileName, targetFolderId) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+    let resolvedId = String(fileId || "").trim();
+
+    if (!resolvedId && targetFolderId && fileName) {
+      for (let attempt = 0; attempt < 2 && !resolvedId; attempt++) {
+        if (attempt > 0) Utilities.sleep(1000);
+        const folder = DriveApp.getFolderById(targetFolderId);
+        const iter = folder.getFilesByName(fileName);
+        let newestTime = 0;
+        while (iter.hasNext()) {
+          const f = iter.next();
+          const created = f.getDateCreated() ? f.getDateCreated().getTime() : 0;
+          if (!resolvedId || created >= newestTime) {
+            newestTime = created;
+            resolvedId = f.getId();
+          }
+        }
+      }
+    }
+
+    if (!resolvedId) {
+      throw new Error("Không tìm thấy tệp đã tải lên trên Google Drive.");
+    }
+
+    try {
+      DriveApp.getFileById(resolvedId).setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (shareErr) {
+      console.warn("Bỏ qua cảnh báo setSharing trên file Scan: " + shareErr.message);
+    }
+
+    appendScanLinkToSheet_PL_(maHD, resolvedId, fileName);
+    return { success: true, id: resolvedId, fileName: fileName };
+  } catch (e) {
+    return { success: false, error: e.message || e.toString() };
   } finally {
     lock.releaseLock();
   }

@@ -447,9 +447,9 @@
     width: 1080px;
     min-width: 420px;
     height: auto;
-    background: transparent !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
+    background-color: rgba(48, 56, 68, 0.2) !important;
+    backdrop-filter: blur(60px) !important;
+    -webkit-backdrop-filter: blur(60px) !important;
     border: none !important;
     border-radius: 10px !important;
     box-shadow: 0 5px 12px rgba(0, 0, 0, 0.8) !important;
@@ -482,9 +482,9 @@
     align-items: center;
     padding: 10px 18px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
-    background: rgba(48, 56, 68, 0.2) !important;
-    backdrop-filter: blur(60px) !important;
-    -webkit-backdrop-filter: blur(60px) !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
     border-top-left-radius: 10px;
     border-top-right-radius: 10px;
     flex-shrink: 0;
@@ -596,4 +596,50 @@
 
 #dropdown-field0-pl .pl01-match-badge:active {
     transform: scale(0.96);
+}
+
+/* Đóng/mở mượt field điều chỉnh Tab PL: khớp chiều cao thật & triệt tiêu nhảy flex gap 3.5px */
+#tab-plhd #label-field2-pl.field-opening,
+#tab-plhd #label-field9-pl.field-opening {
+    animation: fieldFadeIn_PL 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+#tab-plhd #label-field2-pl.field-closing,
+#tab-plhd #label-field9-pl.field-closing {
+    animation: fieldFadeOut_PL 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+    pointer-events: none;
+}
+
+@keyframes fieldFadeIn_PL {
+    0% {
+        opacity: 0;
+        max-height: 0px;
+        overflow: hidden;
+        margin-top: -3.5px;
+        margin-bottom: 0px;
+    }
+    100% {
+        opacity: 1;
+        max-height: 82px;
+        overflow: visible;
+        margin-top: 5px;
+        margin-bottom: 5px;
+    }
+}
+
+@keyframes fieldFadeOut_PL {
+    0% {
+        opacity: 1;
+        max-height: 82px;
+        overflow: hidden;
+        margin-top: 5px;
+        margin-bottom: 5px;
+    }
+    100% {
+        opacity: 0;
+        max-height: 0px;
+        overflow: hidden;
+        margin-top: -3.5px;
+        margin-bottom: 0px;
+    }
 }

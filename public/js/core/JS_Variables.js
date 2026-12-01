@@ -135,7 +135,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
     bindEnterKey("loginEmail", () => {
         if (typeof isForgotPasswordMode !== "undefined" && isForgotPasswordMode) {
-            performForgotPassword();
+            if (typeof forgotPasswordStep !== "undefined" && forgotPasswordStep === 2) {
+                document.getElementById("resetOtpCode")?.focus();
+            } else {
+                performRequestResetOtp();
+            }
             return;
         }
         const pass = document.getElementById("loginPassword");
@@ -145,13 +149,29 @@ document.addEventListener("DOMContentLoaded", () => {
             if (name && name.offsetParent !== null) name.focus();
         }
     });
+    bindEnterKey("resetOtpCode", () => {
+        document.getElementById("loginPassword")?.focus();
+    });
     bindEnterKey("loginPassword", () => {
         if (isRegisterMode) performRegister();
-        else performLogin();
+        else if (typeof isForgotPasswordMode !== "undefined" && isForgotPasswordMode && forgotPasswordStep === 2) {
+            performResetPassword();
+        } else {
+            performLogin();
+        }
     });
     bindEnterKey("registerName", () => {
         const pass = document.getElementById("loginPassword");
         if (pass) pass.focus();
+    });
+    bindEnterKey("cpCurrentPassword", () => {
+        document.getElementById("cpNewPassword")?.focus();
+    });
+    bindEnterKey("cpNewPassword", () => {
+        document.getElementById("cpConfirmPassword")?.focus();
+    });
+    bindEnterKey("cpConfirmPassword", () => {
+        submitChangePassword();
     });
 
     try {
@@ -216,6 +236,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (typeof closeDataDeleteModal === "function") closeDataDeleteModal();
             if (typeof closeCancelTransferModal_PL === "function") closeCancelTransferModal_PL();
             if (typeof cancelDeleteScan_PL === "function") cancelDeleteScan_PL();
+            if (typeof closeChangePasswordModal === "function") closeChangePasswordModal();
 
             const list = document.getElementById("dropdown-field0-pl");
             if (list) {

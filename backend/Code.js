@@ -346,69 +346,255 @@ function registerUser(mail, name, password) {
   }
 }
 
-function forgotPassword(mail) {
+function generateNumericOtp_(len = 6) {
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    `${Utilities.getUuid()}:${Date.now()}:${Math.random()}`,
+    Utilities.Charset.UTF_8
+  );
+  let num = 0;
+  for (let i = 0; i < 4; i++) {
+    const byteVal = digest[i] < 0 ? digest[i] + 256 : digest[i];
+    num = (num * 256 + byteVal) >>> 0;
+  }
+  const mod = Math.pow(10, len);
+  return String(num % mod).padStart(len, "0");
+}
+
+function requestPasswordResetOtp(mail) {
   const targetMail = (mail || "").toLowerCase().trim();
   if (!targetMail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetMail)) {
     throw new Error("Vui lòng nhập địa chỉ Email hợp lệ!");
   }
 
   const cache = CacheService.getScriptCache();
+  const cooldownKey = "RESET_OTP_CD_" + targetMail;
+  if (cache.get(cooldownKey)) {
+    throw new Error("Vui lòng đợi 60 giây trước khi yêu cầu gửi lại mã xác thực!");
+  }
+
   const limitKey = "FORGOT_LIMIT_" + targetMail;
   const sentCount = parseInt(cache.get(limitKey) || "0", 10);
-  if (sentCount >= 2) {
-    throw new Error("Bạn đã yêu cầu cấp lại mật khẩu quá 2 lần. Vui lòng thử lại sau 15 phút!");
+  if (sentCount >= 3) {
+    throw new Error("Bạn đã yêu cầu mã xác thực quá 3 lần. Vui lòng thử lại sau 15 phút!");
+  }
+
+  const response = Sheets.Spreadsheets.Values.get(SHEET_ID, "User_Registry!A2:E", {
+    valueRenderOption: "UNFORMATTED_VALUE"
+  });
+  const data = response.values || [];
+
+  let matched = false;
+  let uName = "";
+  let uStatus = "";
+
+  for (let i = 0; i < data.length; i++) {
+    if ((data[i][0] || "").toString().toLowerCase().trim() === targetMail) {
+      matched = true;
+      uName = (data[i][1] || "").toString().toUpperCase().trim();
+      uStatus = (data[i][3] || "PENDING").toString().toUpperCase().trim();
+      break;
+    }
+  }
+
+  if (!matched) {
+    throw new Error("Email này chưa được đăng ký trong hệ thống!");
+  }
+  if (uStatus !== "ACTIVE") {
+    throw new Error("Tài khoản đang chờ phê duyệt hoặc đã bị khóa, không thể đặt lại mật khẩu!");
+  }
+
+  const otp = generateNumericOtp_(6);
+  const otpPayload = {
+    otpHash: hashPassword_(otp),
+    attempts: 0,
+    exp: Date.now() + 10 * 60 * 1000
+  };
+
+  cache.put("RESET_OTP_" + targetMail, JSON.stringify(otpPayload), 600);
+  cache.put(cooldownKey, "1", 60);
+  cache.put(limitKey, String(sentCount + 1), 900);
+
+  MailApp.sendEmail({
+    to: targetMail,
+    subject: "[KEN - BCONS] Mã xác thực đặt lại mật khẩu",
+    htmlBody: `
+      <div style="font-family: Arial, sans-serif; color: #222; line-height: 1.6;">
+        <p>Chào <b>${uName}</b>,</p>
+        <p>Hệ thống vừa tiếp nhận yêu cầu đặt lại mật khẩu cho tài khoản <b>${targetMail}</b>.</p>
+        <p>Mã xác thực (OTP) của bạn là:</p>
+        <div style="display:inline-block; padding: 10px 18px; background:#031c35; color:#FFBA08; font-size:20px; font-weight:bold; letter-spacing:4px; border-radius:6px;">${otp}</div>
+        <p style="font-size:12px; color:#666; margin-top:16px;">Mã có hiệu lực trong <b>10 phút</b>. Tuyệt đối không chia sẻ mã này cho người khác. Nếu không phải bạn yêu cầu, vui lòng bỏ qua email này.</p>
+      </div>
+    `
+  });
+
+  return { success: true, expiresInMinutes: 10 };
+}
+
+function updateUserPasswordInSheet_(targetMail, newPassword, currentPassword = null) {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  const sheet = ss.getSheetByName("User_Registry");
+  if (!sheet) throw new Error("Hệ thống chưa khởi tạo danh sách tài khoản!");
+
+  const data = sheet.getDataRange().getValues();
+  let matchedRow = -1;
+  let storedPassword = "";
+  let uStatus = "";
+
+  for (let i = 1; i < data.length; i++) {
+    if ((data[i][0] || "").toString().toLowerCase().trim() === targetMail) {
+      matchedRow = i + 1;
+      storedPassword = (data[i][2] || "").toString();
+      uStatus = (data[i][3] || "PENDING").toString().toUpperCase().trim();
+      break;
+    }
+  }
+
+  if (matchedRow === -1) {
+    throw new Error("Email này chưa được đăng ký trong hệ thống!");
+  }
+  if (uStatus !== "ACTIVE") {
+    throw new Error("Tài khoản đang chờ phê duyệt hoặc đã bị khóa, không thể đổi mật khẩu!");
+  }
+
+  const cache = CacheService.getScriptCache();
+  if (currentPassword !== null) {
+    const failKey = "CHANGE_PASS_FAIL_" + targetMail;
+    const failCount = parseInt(cache.get(failKey) || "0", 10);
+    if (failCount >= 5) {
+      throw new Error("Nhập sai mật khẩu hiện tại quá 5 lần. Vui lòng thử lại sau 10 phút!");
+    }
+
+    const check = verifyPassword_(currentPassword, storedPassword);
+    if (!check.matched) {
+      const nextFails = failCount + 1;
+      cache.put(failKey, String(nextFails), 600);
+      throw new Error(`Mật khẩu hiện tại không đúng! (Còn ${Math.max(0, 5 - nextFails)} lần thử)`);
+    }
+    cache.remove(failKey);
+  }
+
+  const hashed = hashPassword_(newPassword);
+  sheet.getRange(matchedRow, 3).setNumberFormat("@").setValue(hashed);
+  SpreadsheetApp.flush();
+  cache.remove("LOGIN_FAIL_" + targetMail);
+}
+
+function resetPasswordWithOtp(mail, otp, newPassword) {
+  const targetMail = (mail || "").toLowerCase().trim();
+  const cleanOtp = (otp || "").toString().trim();
+  const cleanPassword = (newPassword || "").toString();
+
+  if (!targetMail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetMail)) {
+    throw new Error("Vui lòng nhập địa chỉ Email hợp lệ!");
+  }
+  if (!/^\d{6}$/.test(cleanOtp)) {
+    throw new Error("Mã xác thực phải gồm đúng 6 chữ số!");
+  }
+  if (cleanPassword.length < 4) {
+    throw new Error("Mật khẩu mới phải chứa tối thiểu 4 ký tự!");
   }
 
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(15000);
-    const ss = SpreadsheetApp.openById(SHEET_ID);
-    const sheet = ss.getSheetByName("User_Registry");
-    if (!sheet) throw new Error("Hệ thống chưa khởi tạo danh sách tài khoản!");
+    const cache = CacheService.getScriptCache();
+    const otpKey = "RESET_OTP_" + targetMail;
+    const rawOtp = cache.get(otpKey);
 
-    const data = sheet.getDataRange().getValues();
-    let matchedRow = -1;
-    let uName = "";
-    let uStatus = "";
+    if (!rawOtp) {
+      throw new Error("Mã xác thực đã hết hạn hoặc không tồn tại. Vui lòng gửi lại mã mới!");
+    }
 
-    for (let i = 1; i < data.length; i++) {
-      if ((data[i][0] || "").toString().toLowerCase().trim() === targetMail) {
-        matchedRow = i + 1;
-        uName = (data[i][1] || "").toString().toUpperCase().trim();
-        uStatus = (data[i][3] || "PENDING").toString().toUpperCase().trim();
-        break;
+    let otpData;
+    try {
+      otpData = JSON.parse(rawOtp);
+    } catch (e) {
+      cache.remove(otpKey);
+      throw new Error("Mã xác thực không hợp lệ. Vui lòng gửi lại mã mới!");
+    }
+
+    if (!otpData.exp || Date.now() > otpData.exp) {
+      cache.remove(otpKey);
+      throw new Error("Mã xác thực đã hết hạn. Vui lòng gửi lại mã mới!");
+    }
+
+    const otpCheck = verifyPassword_(cleanOtp, otpData.otpHash);
+    if (!otpCheck.matched) {
+      const nextAttempts = (otpData.attempts || 0) + 1;
+      if (nextAttempts >= 5) {
+        cache.remove(otpKey);
+        throw new Error("Bạn đã nhập sai mã xác thực quá 5 lần. Vui lòng yêu cầu mã mới!");
       }
+      otpData.attempts = nextAttempts;
+      const remainSec = Math.max(60, Math.ceil((otpData.exp - Date.now()) / 1000));
+      cache.put(otpKey, JSON.stringify(otpData), remainSec);
+      throw new Error(`Mã xác thực không đúng! (Còn ${5 - nextAttempts} lần thử)`);
     }
 
-    if (matchedRow === -1) {
-      throw new Error("Email này chưa được đăng ký trong hệ thống!");
-    }
-    if (uStatus !== "ACTIVE") {
-      throw new Error("Tài khoản đang chờ phê duyệt hoặc đã bị khóa, không thể cấp lại mật khẩu!");
-    }
+    updateUserPasswordInSheet_(targetMail, cleanPassword, null);
 
-    const tempPass = generateRandomTempPass_(6);
-    const hashed = hashPassword_(tempPass);
+    cache.remove(otpKey);
+    cache.remove("RESET_OTP_CD_" + targetMail);
 
-    sheet.getRange(matchedRow, 3).setNumberFormat("@").setValue(hashed);
-    SpreadsheetApp.flush();
+    return { success: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
 
-    MailApp.sendEmail({
-      to: targetMail,
-      subject: "[KEN - BCONS] Cấp lại mật khẩu đăng nhập hệ thống",
-      htmlBody: `
-        <div style="font-family: Arial, sans-serif; color: #222; line-height: 1.6;">
-          <p>Chào <b>${uName}</b>,</p>
-          <p>Hệ thống vừa tiếp nhận yêu cầu cấp lại mật khẩu cho tài khoản <b>${targetMail}</b>.</p>
-          <p>Mật khẩu đăng nhập mới của bạn là:</p>
-          <div style="display:inline-block; padding: 10px 18px; background:#031c35; color:#FFBA08; font-size:18px; font-weight:bold; letter-spacing:2px; border-radius:6px;">${tempPass}</div>
-          <p style="font-size:12px; color:#666; margin-top:16px;">Lưu ý: Mật khẩu phân biệt chữ hoa / chữ thường. Nếu không phải bạn yêu cầu, vui lòng liên hệ Admin ngay.</p>
-        </div>
-      `
-    });
+function changePassword(token, currentPassword, newPassword) {
+  const targetMail = verifySessionToken_(token);
+  if (!targetMail) {
+    throw new Error("UNAUTHORIZED: Phiên làm việc không hợp lệ hoặc đã hết hạn!");
+  }
 
-    cache.put(limitKey, String(sentCount + 1), 900);
-    cache.remove("LOGIN_FAIL_" + targetMail);
+  const cleanCurrent = (currentPassword || "").toString();
+  const cleanNew = (newPassword || "").toString();
+
+  if (!cleanCurrent || !cleanNew) {
+    throw new Error("Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới!");
+  }
+  if (cleanNew.length < 4) {
+    throw new Error("Mật khẩu mới phải chứa tối thiểu 4 ký tự!");
+  }
+  if (cleanCurrent === cleanNew) {
+    throw new Error("Mật khẩu mới phải khác mật khẩu hiện tại!");
+  }
+
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+    updateUserPasswordInSheet_(targetMail, cleanNew, cleanCurrent);
+    return { success: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function resetPasswordByCredentials(mail, currentPassword, newPassword) {
+  const targetMail = (mail || "").toLowerCase().trim();
+  const cleanCurrent = (currentPassword || "").toString();
+  const cleanNew = (newPassword || "").toString();
+
+  if (!targetMail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetMail)) {
+    throw new Error("Vui lòng nhập địa chỉ Email hợp lệ!");
+  }
+  if (!cleanCurrent || !cleanNew) {
+    throw new Error("Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới!");
+  }
+  if (cleanNew.length < 4) {
+    throw new Error("Mật khẩu mới phải chứa tối thiểu 4 ký tự!");
+  }
+  if (cleanCurrent === cleanNew) {
+    throw new Error("Mật khẩu mới phải khác mật khẩu hiện tại!");
+  }
+
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+    updateUserPasswordInSheet_(targetMail, cleanNew, cleanCurrent);
     return { success: true };
   } finally {
     lock.releaseLock();
@@ -540,7 +726,9 @@ function doPost(e) {
   const publicActions = [
     "loginUser",
     "registerUser",
-    "forgotPassword"
+    "requestPasswordResetOtp",
+    "resetPasswordWithOtp",
+    "resetPasswordByCredentials"
   ];
 
   if (!publicActions.includes(action)) {
@@ -558,7 +746,10 @@ function doPost(e) {
   const routes = {
     "loginUser": () => loginUser(payload?.mail, payload?.password),
     "registerUser": () => registerUser(payload?.mail, payload?.name, payload?.password),
-    "forgotPassword": () => forgotPassword(payload?.mail),
+    "requestPasswordResetOtp": () => requestPasswordResetOtp(payload?.mail),
+    "resetPasswordWithOtp": () => resetPasswordWithOtp(payload?.mail, payload?.otp, payload?.newPassword),
+    "resetPasswordByCredentials": () => resetPasswordByCredentials(payload?.mail, payload?.currentPassword, payload?.newPassword),
+    "changePassword": () => changePassword(token, payload?.currentPassword, payload?.newPassword),
     "batchRequest": () => apiDispatcher(payload),
     "getSystemData": () => getSystemData(),
     "getActiveProjectFolders_Backend": () => getActiveProjectFolders_Backend(),
@@ -570,6 +761,8 @@ function doPost(e) {
     "exportToNewSpreadsheet_PL": () => exportToNewSpreadsheet_PL(payload),
     "deleteContractRow_Backend": () => deleteContractRow_Backend(payload),
     "uploadScanToDrive": () => uploadScanToDrive(payload?.[0], payload?.[1], payload?.[2]),
+    "getScanUploadSession_Backend": () => getScanUploadSession_Backend(payload?.[0], payload?.[1], payload?.[2], payload?.[3], payload?.[4]),
+    "finalizeScanUpload_Backend": () => finalizeScanUpload_Backend(payload?.[0], payload?.[1], payload?.[2], payload?.[3]),
     "deleteScanFilePermanently": () => deleteScanFilePermanently(payload?.[0], payload?.[1]),
     "getMindmapData": () => getMindmapData(payload),
     "getTasksByFileId": () => getTasksByFileId(payload),

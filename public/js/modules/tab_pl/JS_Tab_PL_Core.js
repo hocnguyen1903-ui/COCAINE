@@ -50,14 +50,12 @@ function clearForm_PL() {
     }
 
     const fieldsToClose = ["label-field2-pl", "label-field9-pl", "label-field10-pl"];
+    let hasClosingField = false;
     fieldsToClose.forEach((id) => {
         const el = document.getElementById(id);
-        if (el) {
-            el.classList.remove("field-opening");
-            el.classList.add("field-closing");
-            setTimeout(() => {
-                if (el.classList.contains("field-closing")) el.style.display = "none";
-            }, 300);
+        if (el && el.style.display !== "none") {
+            hasClosingField = true;
+            closeSmoothly(id);
         }
     });
 
@@ -87,13 +85,14 @@ function clearForm_PL() {
     const fp9 = document.querySelector("#field9-pl")?._flatpickr;
     if (fp9) fp9.setDate(today, true);
 
-    // Rút ngắn nhịp chờ xuống 150ms để form thu hồi và sóng đổ hòa quyện mượt mà 1 nhịp
+    // Chờ animation thu hồi field hoàn tất trước khi re-render dashboard để tránh giật layout
+    const filterDelay = hasClosingField ? 340 : 0;
     setTimeout(() => {
         if (typeof renderAdjustmentOptions_PL === "function") renderAdjustmentOptions_PL();
         PRECOMPUTED_PL_DATA = null;
         executeFilter_PL(true, false, false);
         if (typeof updateContractNo_PL === "function") updateContractNo_PL();
-    }, 150);
+    }, filterDelay);
 }
 
 // ==========================================================================

@@ -24,7 +24,13 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    transition: all 0.3s cubic-bezier(0.23, 1, 0.32, 1) !important;
+    transition:
+        background-color 0.2s ease,
+        border-color 0.2s ease,
+        color 0.2s ease,
+        box-shadow 0.2s ease,
+        transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        filter 0.2s ease !important;
 }
 
 .submit-button,
@@ -32,45 +38,56 @@
 .btn-yes {
     background: #ffba08 !important;
     color: #031c35 !important;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }
 .btn-danger-luxury {
     background: #ff4d4d !important;
     color: white !important;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }
 
 .submit-button:hover:not(:disabled),
 .btn-primary-luxury:hover:not(:disabled),
 .btn-yes:hover:not(:disabled),
 .btn-danger-luxury:hover:not(:disabled) {
-    transform: translateY(-2px) scale(1.02) !important;
-    filter: brightness(1.1);
+    transform: translateY(-1px) !important;
 }
 
 .submit-button:hover:not(:disabled),
 .btn-primary-luxury:hover:not(:disabled),
 .btn-yes:hover:not(:disabled) {
-    box-shadow: 0 3px 8px rgba(255, 186, 8, 0.8) !important;
+    background: #ffc933 !important;
+    box-shadow:
+        0 4px 12px rgba(255, 186, 8, 0.24),
+        0 2px 4px rgba(0, 0, 0, 0.3) !important;
 }
 
 .btn-danger-luxury:hover:not(:disabled) {
-    box-shadow: 0 3px 8px rgba(255, 77, 77, 0.8) !important;
+    background: #ff6161 !important;
+    box-shadow:
+        0 4px 12px rgba(255, 77, 77, 0.28),
+        0 2px 4px rgba(0, 0, 0, 0.3) !important;
 }
 
 .clear-button,
 .btn-secondary-luxury,
 .btn-no {
-    background: rgba(255, 255, 255, 0.08) !important;
-    color: #95a1af !important;
-    border: 1px solid rgba(149, 161, 175, 0.3) !important;
+    background: rgba(255, 255, 255, 0.06) !important;
+    color: #b0bac5 !important;
+    border: 1px solid rgba(149, 161, 175, 0.28) !important;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }
 
 .clear-button:hover:not(:disabled),
 .btn-secondary-luxury:hover:not(:disabled),
 .btn-no:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.15) !important;
-    color: white !important;
-    border-color: white !important;
-    transform: translateY(-2px) scale(1.02) !important;
+    background: rgba(255, 255, 255, 0.12) !important;
+    color: #ffffff !important;
+    border-color: rgba(255, 255, 255, 0.42) !important;
+    transform: translateY(-1px) !important;
+    box-shadow:
+        0 4px 12px rgba(255, 255, 255, 0.08),
+        0 2px 4px rgba(0, 0, 0, 0.3) !important;
 }
 
 .submit-button:active:not(:disabled),
@@ -80,8 +97,9 @@
 .btn-danger-luxury:active:not(:disabled),
 .btn-yes:active:not(:disabled),
 .btn-no:active:not(:disabled) {
-    transform: scale(0.95) !important;
-    box-shadow: none !important;
+    transform: translateY(0) scale(0.985) !important;
+    filter: brightness(0.96);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3) !important;
 }
 
 button:disabled {
@@ -129,18 +147,25 @@ button:disabled {
     border-radius: 10px;
     font-weight: 800;
     cursor: pointer;
-    transition: all 0.3s cubic-bezier(0.23, 1, 0.32, 1);
+    transition:
+        background-color 0.2s ease,
+        box-shadow 0.2s ease,
+        transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        filter 0.2s ease;
     letter-spacing: 1px;
     text-transform: uppercase;
 }
 .btn-close-info:hover:not(:disabled) {
-    filter: brightness(1.1);
-    transform: translateY(-2px) scale(1.02);
-    box-shadow: 0 3px 8px rgba(255, 186, 8, 0.8);
+    background: #ffc933 !important;
+    transform: translateY(-1px);
+    box-shadow:
+        0 4px 12px rgba(255, 186, 8, 0.24),
+        0 2px 4px rgba(0, 0, 0, 0.3);
 }
 .btn-close-info:active:not(:disabled) {
-    transform: scale(0.95);
-    box-shadow: none;
+    transform: translateY(0) scale(0.985);
+    filter: brightness(0.96);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
 }
 
 /* --- 2. FILE MANAGEMENT (EXISTING FILES & ACTIONS) --- */
@@ -575,7 +600,8 @@ button:disabled {
     border-color: rgba(255, 186, 8, 0.28);
 }
 
-.scan-queue-item.is-duplicate {
+.scan-queue-item.is-duplicate,
+.scan-queue-item.is-no-digital {
     border-color: rgba(255, 186, 8, 0.42);
     background: rgba(255, 186, 8, 0.06);
 }
@@ -609,15 +635,18 @@ button:disabled {
 .scan-queue-meta {
     flex: 1;
     min-width: 0;
+    min-height: 30px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    justify-content: space-between;
+    gap: 4px;
 }
 
 .scan-queue-name {
     color: #ffffff;
     font-size: 12px;
     font-weight: 600;
+    line-height: 1.15;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -626,6 +655,7 @@ button:disabled {
 .scan-queue-sub {
     color: #95a1af;
     font-size: 10px;
+    line-height: 1.15;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -652,7 +682,8 @@ button:disabled {
     border: 1px solid rgba(46, 204, 113, 0.35);
 }
 
-.scan-status-pill.is-duplicate {
+.scan-status-pill.is-duplicate,
+.scan-status-pill.is-no-digital {
     color: #ffba08;
     background: rgba(255, 186, 8, 0.14);
     border: 1px solid rgba(255, 186, 8, 0.45);
@@ -1311,9 +1342,11 @@ button:disabled {
     border: none;
 }
 .scan-delete-btn.danger-override:hover:not(:disabled) {
-    transform: translateY(-2px) scale(1.02) !important;
-    filter: brightness(1.1);
-    box-shadow: 0 3px 8px rgba(255, 77, 77, 0.8) !important;
+    background: #ff6161 !important;
+    transform: translateY(-1px) !important;
+    box-shadow:
+        0 4px 12px rgba(255, 77, 77, 0.28),
+        0 2px 4px rgba(0, 0, 0, 0.3) !important;
 }
 
 .global-tooltip-bcons {
@@ -1425,20 +1458,20 @@ button:disabled {
 
 .btn-bell-approve:hover {
     background-color: #27ae60 !important;
-    transform: translateY(-1.5px);
-    box-shadow: 0 3px 8px rgba(46, 204, 113, 0.8);
+    transform: translateY(-1px);
+    box-shadow: 0 3px 10px rgba(46, 204, 113, 0.28);
 }
 .btn-bell-approve:active {
-    transform: translateY(0.5px) scale(0.97);
+    transform: translateY(0) scale(0.985);
 }
 
 .btn-bell-reject:hover {
     background-color: #c0392b !important;
-    transform: translateY(-1.5px);
-    box-shadow: 0 3px 8px rgba(231, 76, 60, 0.8);
+    transform: translateY(-1px);
+    box-shadow: 0 3px 10px rgba(231, 76, 60, 0.28);
 }
 .btn-bell-reject:active {
-    transform: translateY(0.5px) scale(0.97);
+    transform: translateY(0) scale(0.985);
 }
 
 /* --- 8. NÚT ICON HÀNH ĐỘNG NHỎ ĐỒNG BỘ TOÀN HỆ THỐNG --- */

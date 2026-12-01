@@ -753,26 +753,29 @@
         const maxLen = PL01_DICT_STATE.maxSynLen || 1;
         const out = [];
         let synAbbrSeq = 0;
-        let i = 0;
 
-        while (i < tokenObjs.length) {
-            const firstAcc = tokenObjs[i].normAcc;
-            let skipOneWordSyn = false;
-
-            // Bảo vệ các cụm đa từ chuẩn (vd: "sản xuất") khỏi bị từ đơn vá lỗi OCR ("sản": "sàn") thay nhầm
-            if (PL01_DICT_STATE.protectedMultiWordsAcc.size > 0 && i + 1 < tokenObjs.length) {
-                for (let pLen = Math.min(4, tokenObjs.length - i); pLen >= 2; pLen--) {
+        // Đánh dấu mọi vị trí thuộc cụm đa từ được bảo vệ (vd: "sản xuất", "lanh tô") để tránh từ đơn đồng nghĩa/vá OCR thay nhầm
+        const protectedTokenIndices = new Set();
+        if (PL01_DICT_STATE.protectedMultiWordsAcc.size > 0 && tokenObjs.length >= 2) {
+            for (let pi = 0; pi < tokenObjs.length; pi++) {
+                for (let pLen = Math.min(4, tokenObjs.length - pi); pLen >= 2; pLen--) {
                     const phraseAcc = tokenObjs
-                        .slice(i, i + pLen)
+                        .slice(pi, pi + pLen)
                         .map((t) => t.normAcc)
                         .join(" ");
                     if (PL01_DICT_STATE.protectedMultiWordsAcc.has(phraseAcc)) {
-                        skipOneWordSyn = true;
+                        for (let pk = pi; pk < pi + pLen; pk++) {
+                            protectedTokenIndices.add(pk);
+                        }
                         break;
                     }
                 }
             }
+        }
 
+        let i = 0;
+        while (i < tokenObjs.length) {
+            const skipOneWordSyn = protectedTokenIndices.has(i);
             let matchedSynList = null;
             let matchedLen = 0;
             const tryMax = Math.min(maxLen, tokenObjs.length - i);
@@ -1027,8 +1030,8 @@
         PL01_DICT_STATE.synMultiByLenUnacc = synMultiByLenUnacc;
         PL01_DICT_STATE.maxSynLen = maxSynLen;
 
-        // Thu thập các cụm đa từ dễ bị từ đơn vá lỗi OCR làm hỏng (vd: "sản": "sàn" làm hỏng "sản xuất")
-        const protectedMulti = new Set(["sản xuất", "sản xuất lắp dựng", "cảnh quan", "cảnh báo"]);
+        // Thu thập các cụm đa từ dễ bị từ đơn vá lỗi OCR / đồng nghĩa làm hỏng (vd: "sản": "sàn" làm hỏng "sản xuất", "tô": "trát" làm hỏng "lanh tô")
+        const protectedMulti = new Set(["sản xuất", "sản xuất lắp dựng", "cảnh quan", "cảnh báo", "lanh tô"]);
         const ae = dictJson.auto_extracted || {};
         const allRawLists = [
             ...(Array.isArray(ae.structures) ? ae.structures : []),
@@ -1408,29 +1411,22 @@
         return runSync;
     }
 
-    function getCompiledBoqLine(block) {
-        const curVer = PL01_DICT_STATE.version;
-        if (block._compiledDictVer === curVer && block._compiledBoq) {
-            return block._compiledBoq;
-        }
-        const origTokens = tokenizeRawLineWithOffsets(block.raw);
-        const synTokens = applyPl01SynonymsToTokenObjs(origTokens);
-
+    function buildCompiledLineView(origTokens, tokens) {
         // Khóa phân biệt dấu đối với cụm đa từ được bảo vệ và từ viết tắt bung rộng để tránh "sản" khớp "sàn", "bê" khớp "bể"
-        for (let k = 0; k < synTokens.length; k++) {
-            if (synTokens[k].abbrGroupId > 0) synTokens[k].lockedAcc = true;
+        for (let k = 0; k < tokens.length; k++) {
+            if (tokens[k].abbrGroupId > 0) tokens[k].lockedAcc = true;
         }
-        if (PL01_DICT_STATE.protectedMultiWordsAcc.size > 0 && synTokens.length >= 2) {
-            for (let i = 0; i < synTokens.length; i++) {
-                const maxP = Math.min(4, synTokens.length - i);
+        if (PL01_DICT_STATE.protectedMultiWordsAcc.size > 0 && tokens.length >= 2) {
+            for (let i = 0; i < tokens.length; i++) {
+                const maxP = Math.min(4, tokens.length - i);
                 for (let pLen = maxP; pLen >= 2; pLen--) {
-                    const accP = synTokens
+                    const accP = tokens
                         .slice(i, i + pLen)
                         .map((t) => t.normAcc)
                         .join(" ");
                     if (PL01_DICT_STATE.protectedMultiWordsAcc.has(accP)) {
                         for (let k = i; k < i + pLen; k++) {
-                            synTokens[k].lockedAcc = true;
+                            tokens[k].lockedAcc = true;
                         }
                         break;
                     }
@@ -1443,22 +1439,56 @@
         let accPad = " ";
         let unaccPad = " ";
 
-        for (let i = 0; i < synTokens.length; i++) {
-            const st = synTokens[i];
+        for (let i = 0; i < tokens.length; i++) {
+            const st = tokens[i];
             accSet.add(st.normAcc);
             unaccSet.add(st.normUnacc);
             accPad += st.normAcc + " ";
             unaccPad += st.normUnacc + " ";
         }
 
-        const compiled = {
+        return {
             origTokens: origTokens,
-            synTokens: synTokens,
+            synTokens: tokens,
             accSet: accSet,
             unaccSet: unaccSet,
             accPad: accPad,
             unaccPad: unaccPad
         };
+    }
+
+    function getCompiledBoqLine(block) {
+        const curVer = PL01_DICT_STATE.version;
+        if (block._compiledDictVer === curVer && block._compiledBoq) {
+            return block._compiledBoq;
+        }
+        const origTokens = tokenizeRawLineWithOffsets(block.raw);
+        const synTokens = applyPl01SynonymsToTokenObjs(origTokens);
+        const compiled = buildCompiledLineView(origTokens, synTokens);
+
+        let sameAsOrig = synTokens.length === origTokens.length;
+        if (sameAsOrig) {
+            for (let i = 0; i < origTokens.length; i++) {
+                if (synTokens[i].normAcc !== origTokens[i].normAcc) {
+                    sameAsOrig = false;
+                    break;
+                }
+            }
+        }
+        if (!sameAsOrig) {
+            const rawTokenObjs = origTokens.map((t, idx) => ({
+                normAcc: t.normAcc,
+                normUnacc: t.normUnacc,
+                hasAcc: hasVietnameseDiacritics(t.normAcc),
+                origIndices: [idx],
+                start: t.start,
+                end: t.end
+            }));
+            compiled.rawView = buildCompiledLineView(origTokens, rawTokenObjs);
+        } else {
+            compiled.rawView = null;
+        }
+
         block._compiledDictVer = curVer;
         block._compiledBoq = compiled;
         return compiled;
@@ -1466,28 +1496,43 @@
 
     function getCompiledBoqPage(page) {
         const curVer = PL01_DICT_STATE.version;
-        if (page._compiledDictVer === curVer && page._compiledPageUnaccPad) {
-            return page._compiledPageUnaccPad;
+        if (page._compiledDictVer === curVer && page._compiledPagePads) {
+            return page._compiledPagePads;
         }
-        let pad = " ";
+        let synPad = " ";
+        let rawPad = " ";
         for (let i = 0; i < page.lines.length; i++) {
             const cl = getCompiledBoqLine(page.lines[i]);
             if (cl.unaccPad.length > 2) {
-                pad += cl.unaccPad.slice(1);
+                synPad += cl.unaccPad.slice(1);
+            }
+            const rawView = cl.rawView || cl;
+            if (rawView.unaccPad.length > 2) {
+                rawPad += rawView.unaccPad.slice(1);
             }
         }
+        const pads = { synUnaccPad: synPad, rawUnaccPad: rawPad };
         page._compiledDictVer = curVer;
-        page._compiledPageUnaccPad = pad;
-        return pad;
+        page._compiledPagePads = pads;
+        return pads;
     }
 
-    function parsePl01Query(rawQuery) {
+    function parsePl01Query(rawQuery, useSynonyms = true) {
         const raw = String(rawQuery || "").trim();
+        const toTokens = (txt) => {
+            if (useSynonyms) return normalizeTextThroughSynonyms(txt);
+            return tokenizeRawLineWithOffsets(String(txt || "")).map((t) => ({
+                normAcc: t.normAcc,
+                normUnacc: t.normUnacc,
+                hasAcc: hasVietnameseDiacritics(t.normAcc)
+            }));
+        };
+
         const quotedPhrases = [];
         const quoteRe = /"([^"]+)"/g;
         let qm;
         while ((qm = quoteRe.exec(raw)) !== null) {
-            const qSyn = normalizeTextThroughSynonyms(qm[1]);
+            const qSyn = toTokens(qm[1]);
             if (qSyn.length > 0) {
                 quotedPhrases.push({
                     words: qSyn.map((t) => ({ acc: t.normAcc, unacc: t.normUnacc })),
@@ -1497,7 +1542,7 @@
         }
 
         const plainQuery = raw.replace(/"/g, " ").trim();
-        const cleanTokens = normalizeTextThroughSynonyms(plainQuery);
+        const cleanTokens = toTokens(plainQuery);
 
         const structures = [];
         const materials = [];
@@ -1996,8 +2041,8 @@
         return out.length > 0 ? out : [raw];
     }
 
-    function buildCompiledPl01QuerySpec(qStr, cfg) {
-        const parsed = parsePl01Query(qStr);
+    function buildCompiledPl01QuerySpec(qStr, cfg, useSynonyms = true) {
+        const parsed = parsePl01Query(qStr, useSynonyms);
         const { quotedPhrases, cleanTokens, buckets } = parsed;
         if (cleanTokens.length === 0) return null;
 
@@ -2038,6 +2083,7 @@
         }
 
         return {
+            isRawSpec: !useSynonyms,
             hasQuotes,
             quotedPhrases,
             cleanTokens,
@@ -2241,22 +2287,27 @@
 
         const cfg = PL01_DICT_STATE.scoring;
         const variantStrings = expandPl01QueryVariants(rawQuery);
-        const querySpecs = variantStrings.map((vs) => buildCompiledPl01QuerySpec(vs, cfg)).filter(Boolean);
+        const querySpecs = variantStrings.map((vs) => buildCompiledPl01QuerySpec(vs, cfg, true)).filter(Boolean);
+        const rawSpec = buildCompiledPl01QuerySpec(rawQuery, cfg, false);
+        if (rawSpec) {
+            querySpecs.push(rawSpec);
+        }
         if (querySpecs.length === 0) return null;
 
         const rawMatches = [];
 
         for (let pIdx = 0; pIdx < record.pages.length; pIdx++) {
             const page = record.pages[pIdx];
-            const pageUnaccPad = getCompiledBoqPage(page);
+            const pagePads = getCompiledBoqPage(page);
 
             const activeSpecsOnPage = [];
             for (let sIdx = 0; sIdx < querySpecs.length; sIdx++) {
                 const qs = querySpecs[sIdx];
+                const targetPagePad = qs.isRawSpec ? pagePads.rawUnaccPad : pagePads.synUnaccPad;
                 if (qs.hasQuotes) {
                     let quotesOk = true;
                     for (let qi = 0; qi < qs.quotedPhrases.length; qi++) {
-                        if (!pageUnaccPad.includes(qs.quotedPhrases[qi].unaccPadNeedle)) {
+                        if (!targetPagePad.includes(qs.quotedPhrases[qi].unaccPadNeedle)) {
                             quotesOk = false;
                             break;
                         }
@@ -2268,7 +2319,7 @@
                     for (let ti = 0; ti < qs.pagePreFilterTerms.length; ti++) {
                         const needle = qs.pagePreFilterTerms[ti];
                         const needlePad = needle.length >= 3 ? " " + needle : " " + needle + " ";
-                        if (pageUnaccPad.includes(needlePad)) {
+                        if (targetPagePad.includes(needlePad)) {
                             pageHasCand = true;
                             break;
                         }
@@ -2286,7 +2337,9 @@
 
                 let bestLineMatch = null;
                 for (let sIdx = 0; sIdx < activeSpecsOnPage.length; sIdx++) {
-                    const cand = evaluateBoqLineWithQuerySpec(block, cLine, page.pageNum, activeSpecsOnPage[sIdx], cfg);
+                    const qs = activeSpecsOnPage[sIdx];
+                    const targetLineView = qs.isRawSpec ? cLine.rawView || cLine : cLine;
+                    const cand = evaluateBoqLineWithQuerySpec(block, targetLineView, page.pageNum, qs, cfg);
                     if (
                         cand &&
                         (!bestLineMatch ||

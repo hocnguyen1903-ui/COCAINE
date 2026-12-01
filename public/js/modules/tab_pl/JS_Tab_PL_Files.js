@@ -99,7 +99,7 @@ function openBatchScanPanel_PL(droppedFiles) {
     const title = document.getElementById("sp-header-title");
     if (title) {
         title.innerHTML = `
-            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">BATCH UPLOAD (CONTRACT & PL):</span><br>
+            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">BATCH UPLOAD (CONTRACT & APPENDIX)</span><br>
             <span style="color: #FFBA08; font-size: 13px; font-weight: 700;">DROP & AUTO-SORT</span>
         `;
     }
@@ -866,6 +866,9 @@ function closePreviewModal_PL(isInstant = false) {
 // 7. UPLOAD LOGIC & QUEUE MANAGEMENT
 // ==========================================================================
 
+const MAX_DIGITAL_SCAN_SIZE_PL = 20 * 1024 * 1024; // > 20MB: cho phép upload nhưng không số hóa
+const MAX_UPLOAD_SCAN_SIZE_PL = 30 * 1024 * 1024; // Giới hạn trần upload 30MB
+
 function escapeHtmlAttr_PL(str) {
     return String(str || "")
         .replace(/&/g, "&amp;")
@@ -1124,6 +1127,7 @@ function evaluateBatchScanQueue_PL() {
     currentScanFiles.forEach((entry) => {
         const fileObj = entry.file;
         entry.uploadFileName = fileObj ? fileObj.name : "";
+        entry.noDigital = Boolean(fileObj && fileObj.size > MAX_DIGITAL_SCAN_SIZE_PL);
         const parsedFile = parseContractFileName_PL(fileObj.name);
         if (!parsedFile.valid) {
             entry.status = "NOT_FOUND";
@@ -1260,9 +1264,12 @@ function updateScanQueueUI() {
     }
 
     let allReady = currentScanFiles.length > 0;
+    const isFileOverDigital = (entry) => Boolean(entry && entry.file && entry.file.size > MAX_DIGITAL_SCAN_SIZE_PL);
+
     if (isBatch) {
         const notFoundCount = currentScanFiles.filter((e) => e.status === "NOT_FOUND").length;
         const dupCount = currentScanFiles.filter((e) => e.status === "DUPLICATE").length;
+        const noDigitalCount = currentScanFiles.filter((e) => e.status === "OK" && isFileOverDigital(e)).length;
         allReady = notFoundCount === 0 && dupCount === 0;
 
         if (countBadge) {
@@ -1276,13 +1283,22 @@ function updateScanQueueUI() {
             } else if (dupCount > 0) {
                 countBadge.textContent = `STATUS: ${dupCount} DUPLICATE`;
                 countBadge.classList.add("is-warn");
+            } else if (noDigitalCount > 0) {
+                countBadge.textContent = `STATUS: ${noDigitalCount} NO DIGITAL`;
+                countBadge.classList.add("is-warn");
             } else {
                 countBadge.textContent = `STATUS: OK (${currentScanFiles.length} ${currentScanFiles.length > 1 ? "FILES" : "FILE"})`;
             }
         }
     } else if (countBadge) {
+        const noDigitalCount = currentScanFiles.filter((e) => isFileOverDigital(e)).length;
         countBadge.classList.remove("is-warn", "is-error");
-        countBadge.textContent = `STATUS: OK (${currentScanFiles.length} ${currentScanFiles.length > 1 ? "FILES" : "FILE"})`;
+        if (noDigitalCount > 0) {
+            countBadge.textContent = `STATUS: ${noDigitalCount} NO DIGITAL`;
+            countBadge.classList.add("is-warn");
+        } else {
+            countBadge.textContent = `STATUS: OK (${currentScanFiles.length} ${currentScanFiles.length > 1 ? "FILES" : "FILE"})`;
+        }
     }
 
     if (sizeLabel) sizeLabel.textContent = `Total: ${formatScanBytes_PL(totalBytes)}`;
@@ -1299,6 +1315,7 @@ function updateScanQueueUI() {
                 const iconClass = isExcel ? "bi-file-earmark-excel-fill" : "bi-file-earmark-pdf-fill";
                 const typeClass = isExcel ? "is-excel" : "is-pdf";
                 const extTag = isExcel ? "EXCEL" : "PDF";
+                const isNoDigital = isFileOverDigital(entry);
                 const effectiveName = isBatch
                     ? entry.uploadFileName || f.name
                     : normalizePlUploadFileName_PL(f.name, currentScanMaHD);
@@ -1309,13 +1326,17 @@ function updateScanQueueUI() {
                     : safeName;
 
                 let rowClass = "";
-                let subInfo = `<span>${extTag}</span><span style="opacity:0.35;">•</span><span>${formatScanBytes_PL(f.size)}</span>`;
+                let subInfo = isNoDigital
+                    ? `<span>${extTag}</span><span style="opacity:0.35;">•</span><span>${formatScanBytes_PL(f.size)}</span><span style="opacity:0.35;">•</span><span class="scan-queue-sub-text" title="File > 20MB: được phép tải lên nhưng không số hóa">&gt;20MB (No digital)</span>`
+                    : `<span>${extTag}</span><span style="opacity:0.35;">•</span><span>${formatScanBytes_PL(f.size)}</span>`;
                 let rightControls = "";
 
                 if (isBatch) {
                     const subText =
                         entry.status === "OK"
-                            ? `${entry.targetMaHD}`
+                            ? isNoDigital
+                                ? `${entry.targetMaHD} — >20MB (No digital)`
+                                : `${entry.targetMaHD}`
                             : entry.status === "DUPLICATE"
                               ? `${entry.targetMaHD} — ${entry.reason}`
                               : entry.reason;
@@ -1323,7 +1344,12 @@ function updateScanQueueUI() {
                     subInfo = `<span>${formatScanBytes_PL(f.size)}</span><span style="opacity:0.35;">•</span><span class="scan-queue-sub-text" title="${safeSub}">${safeSub}</span>`;
 
                     if (entry.status === "OK") {
-                        rightControls = `<span class="scan-status-pill is-ok"><i class="bi bi-check-circle-fill"></i> OK</span>`;
+                        if (isNoDigital) {
+                            rowClass = "is-no-digital";
+                            rightControls = `<span class="scan-status-pill is-no-digital" title="File > 20MB: được phép tải lên nhưng không số hóa"><i class="bi bi-exclamation-triangle-fill"></i> NO DIGITAL</span>`;
+                        } else {
+                            rightControls = `<span class="scan-status-pill is-ok"><i class="bi bi-check-circle-fill"></i> OK</span>`;
+                        }
                     } else if (entry.status === "DUPLICATE") {
                         rowClass = "is-duplicate";
                         rightControls = `<span class="scan-status-pill is-duplicate"><i class="bi bi-exclamation-triangle-fill"></i> DUPLICATE</span>`;
@@ -1331,6 +1357,9 @@ function updateScanQueueUI() {
                         rowClass = "is-not-found";
                         rightControls = `<span class="scan-status-pill is-not-found"><i class="bi bi-x-circle-fill"></i> NOT FOUND</span>`;
                     }
+                } else if (isNoDigital) {
+                    rowClass = "is-no-digital";
+                    rightControls = `<span class="scan-status-pill is-no-digital" title="File > 20MB: được phép tải lên nhưng không số hóa"><i class="bi bi-exclamation-triangle-fill"></i> NO DIGITAL</span>`;
                 } else {
                     rightControls = `<span class="scan-status-pill is-ok"><i class="bi bi-check-circle-fill"></i> OK</span>`;
                 }
@@ -1500,6 +1529,76 @@ async function startUploadScan_PL() {
         }
     };
 
+    const getScanMimeType = (name, fallbackType) => {
+        const lower = String(name || "").toLowerCase();
+        if (lower.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        if (lower.endsWith(".xls")) return "application/vnd.ms-excel";
+        if (lower.endsWith(".pdf")) return "application/pdf";
+        return fallbackType || "application/octet-stream";
+    };
+
+    const uploadLargeScanResumable_PL = async (fileObj, targetMaHD, uploadFileName, reportLocal) => {
+        const mimeType = getScanMimeType(uploadFileName, fileObj.type);
+        reportLocal(8, "INIT UPLOAD SESSION...");
+        const session = await callBackend("getScanUploadSession_Backend", [
+            targetMaHD,
+            uploadFileName,
+            fileObj.size,
+            mimeType,
+            window.location.origin || ""
+        ]);
+        if (!session || !session.success || !session.uploadUrl) {
+            throw new Error((session && session.error) || "Không thể khởi tạo phiên tải tệp lớn.");
+        }
+
+        const chunkSize = 5 * 1024 * 1024;
+        const totalChunks = Math.ceil(fileObj.size / chunkSize);
+        let uploadedDriveId = "";
+
+        for (let c = 0; c < totalChunks; c++) {
+            const start = c * chunkSize;
+            const end = Math.min(start + chunkSize, fileObj.size);
+            const chunkBlob = fileObj.slice(start, end);
+            const pct = 12 + Math.round(((c + 1) / totalChunks) * 76);
+            reportLocal(pct, `UPLOADING (${Math.round(((c + 1) / totalChunks) * 100)}%)...`);
+
+            try {
+                const resp = await fetch(session.uploadUrl, {
+                    method: "PUT",
+                    headers: { "Content-Range": `bytes ${start}-${end - 1}/${fileObj.size}` },
+                    body: chunkBlob
+                });
+
+                if (resp.status !== 308 && resp.status !== 200 && resp.status !== 201) {
+                    throw new Error(`Drive phản hồi lỗi ${resp.status} khi tải phân mảnh ${c + 1}/${totalChunks}.`);
+                }
+                if (resp.status === 200 || resp.status === 201) {
+                    try {
+                        const json = await resp.json();
+                        if (json && json.id) uploadedDriveId = json.id;
+                    } catch (_) {}
+                }
+            } catch (fetchErr) {
+                const isLastChunk = c === totalChunks - 1;
+                const isCorsErr =
+                    fetchErr.name === "TypeError" ||
+                    (fetchErr.message && fetchErr.message.includes("Failed to fetch"));
+                if (isLastChunk && isCorsErr) {
+                    break;
+                }
+                throw fetchErr;
+            }
+        }
+
+        reportLocal(92, "SAVING TO SHEET...");
+        return await callBackend("finalizeScanUpload_Backend", [
+            targetMaHD,
+            uploadedDriveId,
+            uploadFileName,
+            session.targetFolderId
+        ]);
+    };
+
     let digitizedCount = 0;
     let uploadedCount = 0;
     const uploadedContracts = new Set();
@@ -1510,53 +1609,63 @@ async function startUploadScan_PL() {
             const file = entry.file;
             const targetMaHD = isBatch ? entry.targetMaHD : currentScanMaHD;
             const uploadFileName = normalizePlUploadFileName_PL(file.name, targetMaHD);
+            const isOverDigitalLimit = file.size > MAX_DIGITAL_SCAN_SIZE_PL;
 
-            const shouldDigitize = Boolean(
-                window.BconsViewer &&
-                typeof window.BconsViewer.shouldDigitizeFile === "function" &&
-                window.BconsViewer.shouldDigitizeFile(uploadFileName, targetMaHD)
-            );
-
-            setStepProgress(i, 5, "READING FILE...");
-            const rawBuffer = await readFileBufferSafe(file);
-            const uploadFileObj =
-                uploadFileName === file.name
-                    ? file
-                    : new File([rawBuffer], uploadFileName, {
-                          type: file.type || "application/pdf",
-                          lastModified: file.lastModified
-                      });
-
-            let base64Data = "";
+            let res = null;
             let digitizedPack = null;
 
-            if (shouldDigitize) {
-                try {
-                    digitizedPack = await window.BconsViewer.prepareDigitizedUploadPdf(
-                        uploadFileObj,
-                        (localPct, stageLabel) => {
-                            setStepProgress(i, Math.round(localPct * 0.6), stageLabel);
-                        },
-                        rawBuffer,
-                        targetMaHD
-                    );
-                    base64Data = digitizedPack.base64Data;
-                } catch (digErr) {
-                    console.warn(
-                        `[Upload Digitize] Số hóa thất bại cho "${uploadFileName}", chuyển sang upload file gốc:`,
-                        digErr
-                    );
-                    digitizedPack = null;
-                    setStepProgress(i, 35, "PREPARING ORIGINAL FILE...");
+            if (isOverDigitalLimit) {
+                // File > 20MB: cho phép upload trực tiếp lên Drive (Resumable), không số hóa
+                res = await uploadLargeScanResumable_PL(file, targetMaHD, uploadFileName, (localPct, label) => {
+                    setStepProgress(i, localPct, label);
+                });
+            } else {
+                const shouldDigitize = Boolean(
+                    window.BconsViewer &&
+                    typeof window.BconsViewer.shouldDigitizeFile === "function" &&
+                    window.BconsViewer.shouldDigitizeFile(uploadFileName, targetMaHD)
+                );
+
+                setStepProgress(i, 5, "READING FILE...");
+                const rawBuffer = await readFileBufferSafe(file);
+                const uploadFileObj =
+                    uploadFileName === file.name
+                        ? file
+                        : new File([rawBuffer], uploadFileName, {
+                              type: file.type || "application/pdf",
+                              lastModified: file.lastModified
+                          });
+
+                let base64Data = "";
+
+                if (shouldDigitize) {
+                    try {
+                        digitizedPack = await window.BconsViewer.prepareDigitizedUploadPdf(
+                            uploadFileObj,
+                            (localPct, stageLabel) => {
+                                setStepProgress(i, Math.round(localPct * 0.6), stageLabel);
+                            },
+                            rawBuffer,
+                            targetMaHD
+                        );
+                        base64Data = digitizedPack.base64Data;
+                    } catch (digErr) {
+                        console.warn(
+                            `[Upload Digitize] Số hóa thất bại cho "${uploadFileName}", chuyển sang upload file gốc:`,
+                            digErr
+                        );
+                        digitizedPack = null;
+                        setStepProgress(i, 35, "PREPARING ORIGINAL FILE...");
+                        base64Data = bufferToBase64(rawBuffer);
+                    }
+                } else {
+                    setStepProgress(i, 40, "PREPARING FILE...");
                     base64Data = bufferToBase64(rawBuffer);
                 }
-            } else {
-                setStepProgress(i, 40, "PREPARING FILE...");
-                base64Data = bufferToBase64(rawBuffer);
-            }
 
-            setStepProgress(i, digitizedPack ? 72 : 60, "UPLOADING TO DRIVE...");
-            const res = await callBackend("uploadScanToDrive", [base64Data, targetMaHD, uploadFileName]);
+                setStepProgress(i, digitizedPack ? 72 : 60, "UPLOADING TO DRIVE...");
+                res = await callBackend("uploadScanToDrive", [base64Data, targetMaHD, uploadFileName]);
+            }
 
             if (res && res.success) {
                 const item = SYSTEM_DATA.pl.field0.find(
@@ -2105,11 +2214,10 @@ document.addEventListener("DOMContentLoaded", function () {
 function handleFilesSelected(files) {
     if (!files || !files.length) return;
 
-    const MAX_SIZE = 20 * 1024 * 1024; // Giới hạn trần 20MB
     let oversizedFiles = [];
     let unreadableFiles = [];
 
-    // Chấp nhận PDF và Excel vào hàng chờ (riêng chế độ Batch Dashboard Drop sẽ đánh dấu NOT FOUND cho non-PDF / PL / PDG)
+    // Chấp nhận PDF và Excel vào hàng chờ (20-30MB: cho phép up nhưng đánh dấu NO DIGITAL; > 30MB: chặn)
     const incomingFiles = Array.from(files).filter((f) => {
         const name = f.name.toLowerCase();
         return f.type === "application/pdf" || name.endsWith(".pdf") || name.endsWith(".xls") || name.endsWith(".xlsx");
@@ -2131,7 +2239,7 @@ function handleFilesSelected(files) {
             return;
         }
 
-        if (newFile.size > MAX_SIZE) {
+        if (newFile.size > MAX_UPLOAD_SCAN_SIZE_PL) {
             const sizeMB = (newFile.size / (1024 * 1024)).toFixed(1);
             oversizedFiles.push(`${newFile.name} (${sizeMB}MB)`);
             return;
@@ -2144,6 +2252,7 @@ function handleFilesSelected(files) {
             currentScanFiles.push({
                 file: newFile,
                 status: "OK",
+                noDigital: newFile.size > MAX_DIGITAL_SCAN_SIZE_PL,
                 targetMaHD: currentScanMaHD || "",
                 matchKey: "",
                 existingFiles: [],
@@ -2160,7 +2269,7 @@ function handleFilesSelected(files) {
     }
 
     if (oversizedFiles.length > 0) {
-        showToast_PL("⚠️ File vượt quá dung lượng tối đa. Vui lòng nén file < 20MB trước khi tải lên.", "error");
+        showToast_PL("⚠️ File vượt quá dung lượng tối đa. Vui lòng nén file ≤ 30MB trước khi tải lên.", "error");
     }
 
     updateScanQueueUI();

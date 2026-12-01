@@ -8,10 +8,24 @@ let ablyChannel = null;
 const ABLY_TAB_CLIENT_ID = "tab_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
 let deferredSilentReloadTimer = null;
 
+const DEV_CACHE_TTL_MS = 10 * 60 * 1000;
+
+function isLocalDevHost_Core() {
+    const h = window.location.hostname;
+    return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
+}
+
+function hasFreshDevSystemCache_Core() {
+    if (!isLocalDevHost_Core()) return false;
+    const ts = parseInt(localStorage.getItem("bcons_cached_system_data_ts") || "0", 10);
+    return ts > 0 && Date.now() - ts < DEV_CACHE_TTL_MS && !!localStorage.getItem("bcons_cached_system_data");
+}
+
 function persistSystemDataCache_Core() {
     try {
         if (typeof SYSTEM_DATA !== "undefined" && SYSTEM_DATA) {
             localStorage.setItem("bcons_cached_system_data", JSON.stringify(SYSTEM_DATA));
+            localStorage.setItem("bcons_cached_system_data_ts", String(Date.now()));
         }
     } catch (_) {}
 }
@@ -56,21 +70,24 @@ async function openTab(tabId, triggerIntro = true) {
 
     // 🚀 XIN SẴN DRIVE TOKEN NGẦM KHI MỞ TAB PL (TRỊ KHỰNG 0% / 15%)
     if (tabId === "tab-plhd") {
-        const warmDelay = isInitialLoad ? 600 : 250;
-        setTimeout(() => {
-            if (localStorage.getItem("bcons_session_token") && window.BconsViewer) {
-                if (typeof window.BconsViewer.warmToken === "function") {
-                    window.BconsViewer.warmToken();
+        const skipWarmOnDevCache = isInitialLoad && hasFreshDevSystemCache_Core();
+        if (!skipWarmOnDevCache) {
+            const warmDelay = isInitialLoad ? 600 : 250;
+            setTimeout(() => {
+                if (localStorage.getItem("bcons_session_token") && window.BconsViewer) {
+                    if (typeof window.BconsViewer.warmToken === "function") {
+                        window.BconsViewer.warmToken();
+                    }
+                    if (
+                        window.BconsViewer.pl01Index &&
+                        !window.BconsViewer.pl01Index.state.ready &&
+                        !window.BconsViewer.pl01Index.state.syncing
+                    ) {
+                        window.BconsViewer.pl01Index.sync(false);
+                    }
                 }
-                if (
-                    window.BconsViewer.pl01Index &&
-                    !window.BconsViewer.pl01Index.state.ready &&
-                    !window.BconsViewer.pl01Index.state.syncing
-                ) {
-                    window.BconsViewer.pl01Index.sync(false);
-                }
-            }
-        }, warmDelay);
+            }, warmDelay);
+        }
     }
 
     // 🚀 KHỞI TẠO ĐỒNG BỘ TỨC THÌ CHO TAB DRAWING
@@ -83,7 +100,16 @@ async function openTab(tabId, triggerIntro = true) {
 
         // Chỉ kích hoạt cập nhật ngầm danh sách dự án khi đã có phiên đăng nhập hợp lệ
         const sessionTok = localStorage.getItem("bcons_session_token");
-        if (sessionTok && sessionTok.startsWith("BCONS2.") && typeof fetchActiveProjectsForDrawing === "function") {
+        const skipDrawingFetchOnDevCache =
+            isInitialLoad &&
+            hasFreshDevSystemCache_Core() &&
+            !!localStorage.getItem("bcons_cached_drawing_projects");
+        if (
+            !skipDrawingFetchOnDevCache &&
+            sessionTok &&
+            sessionTok.startsWith("BCONS2.") &&
+            typeof fetchActiveProjectsForDrawing === "function"
+        ) {
             fetchActiveProjectsForDrawing();
         }
 
@@ -438,6 +464,12 @@ async function loadSystemData(isSilent = false) {
         runSystemStartupLoader(loading, 2500);
     }
 
+    // Tiết kiệm API trên localhost: dùng cache nếu mới tải trong vòng DEV_CACHE_TTL_MS
+    if (!isSilent && hasFreshDevSystemCache_Core() && typeof SYSTEM_DATA !== "undefined" && SYSTEM_DATA) {
+        if (name) initAblyRealtimeConnection();
+        return;
+    }
+
     // Nếu đang ở Tab Drawing (ví dụ vừa đăng nhập xong tại tab này), kích hoạt tải dự án Drawing
     if (activeTabId === "tab-drawing" && typeof fetchActiveProjectsForDrawing === "function") {
         fetchActiveProjectsForDrawing();
@@ -452,6 +484,7 @@ async function loadSystemData(isSilent = false) {
             pendingUsersList_PL = sysData.pendingUsers || [];
 
             localStorage.setItem("bcons_cached_system_data", JSON.stringify(sysData));
+            localStorage.setItem("bcons_cached_system_data_ts", String(Date.now()));
 
             if (sysData.currentUserRole) {
                 localStorage.setItem("bcons_staff_role", sysData.currentUserRole);
@@ -490,6 +523,7 @@ async function loadSystemData(isSilent = false) {
 function showFieldSmoothly(id) {
     const el = document.getElementById(id);
     if (el) {
+        clearTimeout(el._closeTimer);
         el.style.display = el.classList.contains("radio-container") ? "flex" : "block";
         el.classList.remove("field-closing");
         el.classList.add("field-opening");
@@ -502,11 +536,23 @@ function closeSmoothly(id) {
         if (el.classList.contains("smooth-dropdown")) {
             el.style.display = "none";
         } else {
+            clearTimeout(el._closeTimer);
             el.classList.remove("field-opening");
             el.classList.add("field-closing");
-            setTimeout(() => {
-                if (el.classList.contains("field-closing")) el.style.display = "none";
-            }, 500);
+            const finishClose = () => {
+                clearTimeout(el._closeTimer);
+                if (el.classList.contains("field-closing")) {
+                    el.style.display = "none";
+                }
+            };
+            el.addEventListener(
+                "animationend",
+                (e) => {
+                    if (e.target === el) finishClose();
+                },
+                { once: true }
+            );
+            el._closeTimer = setTimeout(finishClose, 550);
         }
     }
 }
@@ -614,7 +660,13 @@ const GAS_API_URL =
 async function callBackend(action, data = {}, retries = 1) {
     const token = localStorage.getItem("bcons_session_token");
 
-    const publicActions = ["loginUser", "registerUser", "forgotPassword"];
+    const publicActions = [
+        "loginUser",
+        "registerUser",
+        "requestPasswordResetOtp",
+        "resetPasswordWithOtp",
+        "resetPasswordByCredentials"
+    ];
 
     // Chỉ chặn ở Client nếu là hành động GHI mà chưa đăng nhập
     if (!token && !publicActions.includes(action)) {
@@ -628,6 +680,8 @@ async function callBackend(action, data = {}, retries = 1) {
         "writeToSheetAndExportDoc_PL",
         "exportToNewSpreadsheet_PL",
         "uploadScanToDrive",
+        "getScanUploadSession_Backend",
+        "finalizeScanUpload_Backend",
         "updateContractData_PL",
         "updateTransferStatus_PL",
         "deleteContractRow_Backend",
@@ -641,7 +695,10 @@ async function callBackend(action, data = {}, retries = 1) {
         "getDrawingUploadSession_Backend",
         "extractDataOnly",
         "extractDataFromImages",
-        "forgotPassword",
+        "requestPasswordResetOtp",
+        "resetPasswordWithOtp",
+        "resetPasswordByCredentials",
+        "changePassword",
         "callCloudVisionApiBatch",
         "saveDriveCacheFast",
         "overwritePdfFile_Backend",
@@ -739,7 +796,7 @@ async function performLogin() {
     const loginBtn = document.getElementById("loginSubmitBtn");
     if (loginBtn) {
         loginBtn.disabled = true;
-        loginBtn.textContent = "VERIFYING...";
+        startButtonLoadingDots(loginBtn, "VERIFYING");
     }
 
     try {
@@ -755,6 +812,7 @@ async function performLogin() {
             document.getElementById("loginOverlay").style.setProperty("display", "none", "important");
             showToast_PL(`Chào sếp ${res.name}, đăng nhập thành công!`, "success");
 
+            localStorage.removeItem("bcons_cached_system_data_ts");
             loadSystemData();
         }
     } catch (err) {
@@ -767,6 +825,7 @@ async function performLogin() {
             alert(err.message || "Xác thực thất bại!");
         }
     } finally {
+        stopButtonLoadingDots();
         if (loginBtn) {
             loginBtn.disabled = false;
             if (!isRegisterMode && !isForgotPasswordMode) {
@@ -802,57 +861,238 @@ function performLogout() {
     localStorage.removeItem("bcons_staff_identity");
     localStorage.removeItem("bcons_staff_role");
     localStorage.removeItem("bcons_cached_system_data");
+    localStorage.removeItem("bcons_cached_system_data_ts");
     localStorage.removeItem("bcons_cached_drawing_projects");
     window.location.reload();
 }
 
 // Biến trạng thái đăng ký của giao diện
 let isRegisterMode = false;
-
 let isForgotPasswordMode = false;
+let isForgotFromLoggedIn = false;
+let forgotPasswordStep = 1;
+let resetOtpCooldownTimer = null;
+let resetOtpCooldownSeconds = 0;
+let buttonDotsTimer = null;
+
+function startButtonLoadingDots(btn, baseLabel) {
+    stopButtonLoadingDots();
+    if (!btn) return;
+    let dots = 1;
+    btn.textContent = `${baseLabel}.`;
+    buttonDotsTimer = setInterval(() => {
+        dots = (dots % 3) + 1;
+        btn.textContent = `${baseLabel}${".".repeat(dots)}`;
+    }, 350);
+}
+
+function stopButtonLoadingDots() {
+    if (buttonDotsTimer) {
+        clearInterval(buttonDotsTimer);
+        buttonDotsTimer = null;
+    }
+}
+
+function stopResetOtpCooldown() {
+    if (resetOtpCooldownTimer) {
+        clearInterval(resetOtpCooldownTimer);
+        resetOtpCooldownTimer = null;
+    }
+    resetOtpCooldownSeconds = 0;
+    const resendLink = document.getElementById("resendResetOtpLink");
+    if (resendLink) {
+        resendLink.textContent = "Resend";
+        resendLink.style.pointerEvents = "auto";
+        resendLink.style.opacity = "0.85";
+    }
+}
+
+function startResetOtpCooldown(seconds = 60) {
+    stopResetOtpCooldown();
+    resetOtpCooldownSeconds = seconds;
+    const resendLink = document.getElementById("resendResetOtpLink");
+    if (!resendLink) return;
+
+    const updateText = () => {
+        if (resetOtpCooldownSeconds > 0) {
+            resendLink.textContent = `Resend (${resetOtpCooldownSeconds}s)`;
+            resendLink.style.pointerEvents = "none";
+            resendLink.style.opacity = "0.5";
+        } else {
+            stopResetOtpCooldown();
+        }
+    };
+
+    updateText();
+    resetOtpCooldownTimer = setInterval(() => {
+        resetOtpCooldownSeconds--;
+        updateText();
+    }, 1000);
+}
+
+function setLoginEmailEditable(editable) {
+    const emailEl = document.getElementById("loginEmail");
+    const changeEmailLink = document.getElementById("changeResetEmailLink");
+    if (emailEl) {
+        emailEl.readOnly = !editable;
+        emailEl.classList.toggle("readonly-dark", !editable);
+    }
+    if (changeEmailLink) {
+        changeEmailLink.style.display = editable ? "none" : "inline";
+    }
+}
+
+function resetPasswordVisibility(inputId = "loginPassword", eyeId = "togglePasswordEye") {
+    const passEl = document.getElementById(inputId);
+    const eyeEl = document.getElementById(eyeId);
+    if (passEl) passEl.type = "password";
+    if (eyeEl) {
+        eyeEl.classList.remove("bi-eye-slash");
+        eyeEl.classList.add("bi-eye");
+        eyeEl.style.color = "#95a1af";
+    }
+}
+
+function togglePasswordVisibility(inputId = "loginPassword", eyeEl = null) {
+    const passEl = document.getElementById(inputId);
+    const targetEye = eyeEl || document.getElementById("togglePasswordEye");
+    if (!passEl || !targetEye) return;
+
+    const willShow = passEl.type === "password";
+    passEl.type = willShow ? "text" : "password";
+    targetEye.classList.toggle("bi-eye", !willShow);
+    targetEye.classList.toggle("bi-eye-slash", willShow);
+    targetEye.style.color = willShow ? "#ffba08" : "#95a1af";
+}
+
+function getSessionEmailFromToken() {
+    try {
+        const token = localStorage.getItem("bcons_session_token") || "";
+        if (!token.startsWith("BCONS2.")) return "";
+        const b64Url = token.split(".")[1] || "";
+        let b64 = b64Url.replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4 !== 0) b64 += "=";
+        const payload = JSON.parse(atob(b64));
+        return (payload.m || "").toLowerCase().trim();
+    } catch (_) {
+        return "";
+    }
+}
+
+function setLoginSubNote(text = "") {
+    const subNote = document.getElementById("loginSubNote");
+    if (!subNote) return;
+    if (text) {
+        subNote.textContent = text;
+        subNote.style.display = "block";
+    } else {
+        subNote.textContent = "";
+        subNote.style.display = "none";
+    }
+}
+
+function formatAuthToggleHtml(prefix, actionText) {
+    return `${prefix} <span style="color: #ffba08; font-style: italic; font-weight: 400">${actionText}</span>`;
+}
 
 function backToSignInMode() {
+    const returnToApp = isForgotFromLoggedIn && Boolean(localStorage.getItem("bcons_session_token"));
     isRegisterMode = false;
     isForgotPasswordMode = false;
+    isForgotFromLoggedIn = false;
+    forgotPasswordStep = 1;
+    stopResetOtpCooldown();
+    setLoginEmailEditable(true);
+    resetPasswordVisibility();
     clearNameWarning();
     clearUnregisteredNotice();
 
     document.getElementById("loginTitle").textContent = "MEMBER SIGN IN";
+    setLoginSubNote("");
+    document.getElementById("passwordLabelText").textContent = "Password";
+    document.getElementById("resetOtpContainer").style.setProperty("display", "none", "important");
     document.getElementById("passwordFieldContainer").style.setProperty("display", "flex", "important");
     document.getElementById("forgotPasswordLink").style.display = "inline";
     document.getElementById("passwordHintText").style.display = "none";
     document.getElementById("nameFieldContainer").style.setProperty("display", "none", "important");
-    document.getElementById("forgotPasswordNote").style.display = "none";
+
+    const otpInput = document.getElementById("resetOtpCode");
+    if (otpInput) otpInput.value = "";
 
     const submitBtn = document.getElementById("loginSubmitBtn");
     submitBtn.textContent = "SIGN IN";
     submitBtn.setAttribute("onclick", "performLogin()");
 
     const toggleLink = document.getElementById("toggleLoginView");
-    toggleLink.textContent = "Chưa có tài khoản? Đăng ký ngay";
+    toggleLink.innerHTML = formatAuthToggleHtml("Chưa có tài khoản?", "Đăng ký ngay");
     toggleLink.setAttribute("onclick", "toggleLoginMode()");
+
+    if (returnToApp) {
+        document.getElementById("loginOverlay")?.style.setProperty("display", "none", "important");
+    }
 }
 
 function openForgotPasswordMode() {
     isRegisterMode = false;
     isForgotPasswordMode = true;
+    forgotPasswordStep = 1;
+    stopResetOtpCooldown();
+    setLoginEmailEditable(true);
+    resetPasswordVisibility();
     clearNameWarning();
     clearUnregisteredNotice();
 
     document.getElementById("loginTitle").textContent = "RESET PASSWORD";
+    setLoginSubNote("Nhập Email đã đăng ký để nhận mã xác thực OTP (6 chữ số).");
+    document.getElementById("resetOtpContainer").style.setProperty("display", "none", "important");
     document.getElementById("passwordFieldContainer").style.setProperty("display", "none", "important");
     document.getElementById("nameFieldContainer").style.setProperty("display", "none", "important");
-    document.getElementById("forgotPasswordNote").style.display = "block";
+
+    const otpInput = document.getElementById("resetOtpCode");
+    if (otpInput) otpInput.value = "";
+    const passInput = document.getElementById("loginPassword");
+    if (passInput) passInput.value = "";
 
     const submitBtn = document.getElementById("loginSubmitBtn");
-    submitBtn.textContent = "SEND NEW PASSWORD";
-    submitBtn.setAttribute("onclick", "performForgotPassword()");
+    submitBtn.textContent = "SEND CODE";
+    submitBtn.setAttribute("onclick", "performRequestResetOtp()");
 
     const toggleLink = document.getElementById("toggleLoginView");
-    toggleLink.textContent = "Quay lại đăng nhập";
+    toggleLink.textContent = isForgotFromLoggedIn ? "Hủy & quay lại" : "Quay lại đăng nhập";
     toggleLink.setAttribute("onclick", "backToSignInMode()");
 
     document.getElementById("loginEmail")?.focus();
+}
+
+function openResetPasswordStep2() {
+    isRegisterMode = false;
+    isForgotPasswordMode = true;
+    forgotPasswordStep = 2;
+    setLoginEmailEditable(false);
+    resetPasswordVisibility();
+    clearNameWarning();
+    clearUnregisteredNotice();
+
+    document.getElementById("loginTitle").textContent = "RESET PASSWORD";
+    setLoginSubNote("Mã OTP (hiệu lực 10 phút) đã được gửi về Email.");
+    document.getElementById("resetOtpContainer").style.setProperty("display", "flex", "important");
+    document.getElementById("passwordLabelText").textContent = "New Password";
+    document.getElementById("passwordFieldContainer").style.setProperty("display", "flex", "important");
+    document.getElementById("forgotPasswordLink").style.display = "none";
+    document.getElementById("passwordHintText").style.display = "block";
+    document.getElementById("nameFieldContainer").style.setProperty("display", "none", "important");
+
+    const otpInput = document.getElementById("resetOtpCode");
+    if (otpInput) otpInput.value = "";
+    const passInput = document.getElementById("loginPassword");
+    if (passInput) passInput.value = "";
+
+    const submitBtn = document.getElementById("loginSubmitBtn");
+    submitBtn.textContent = "UPDATE PASSWORD";
+    submitBtn.setAttribute("onclick", "performResetPassword()");
+
+    startResetOtpCooldown(60);
+    otpInput?.focus();
 }
 
 function toggleLoginMode() {
@@ -863,22 +1103,28 @@ function toggleLoginMode() {
 
     isRegisterMode = true;
     isForgotPasswordMode = false;
+    forgotPasswordStep = 1;
+    stopResetOtpCooldown();
+    setLoginEmailEditable(true);
+    resetPasswordVisibility();
     clearNameWarning();
     clearUnregisteredNotice();
 
     document.getElementById("loginTitle").textContent = "CREATE AN ACCOUNT";
+    setLoginSubNote("");
+    document.getElementById("passwordLabelText").textContent = "Password";
+    document.getElementById("resetOtpContainer").style.setProperty("display", "none", "important");
     document.getElementById("passwordFieldContainer").style.setProperty("display", "flex", "important");
     document.getElementById("forgotPasswordLink").style.display = "none";
     document.getElementById("passwordHintText").style.display = "block";
     document.getElementById("nameFieldContainer").style.setProperty("display", "flex", "important");
-    document.getElementById("forgotPasswordNote").style.display = "none";
 
     const submitBtn = document.getElementById("loginSubmitBtn");
     submitBtn.textContent = "REGISTER";
     submitBtn.setAttribute("onclick", "performRegister()");
 
     const toggleLink = document.getElementById("toggleLoginView");
-    toggleLink.textContent = "Đã có tài khoản? Đăng nhập ngay";
+    toggleLink.innerHTML = formatAuthToggleHtml("Đã có tài khoản?", "Đăng nhập ngay");
 }
 
 async function performRegister() {
@@ -898,15 +1144,15 @@ async function performRegister() {
 
     const registerBtn = document.getElementById("loginSubmitBtn");
     registerBtn.disabled = true;
-    registerBtn.textContent = "REGISTERING...";
+    startButtonLoadingDots(registerBtn, "REGISTERING");
 
     try {
         const res = await callBackend("registerUser", { mail, name, password });
         if (res) {
             showToast_PL("🚀 Gửi yêu cầu đăng ký thành công! Hãy liên hệ với Admin để được duyệt!", "success");
             document.getElementById("registerName").value = "";
-            document.getElementById("loginPassword").value = "";
             backToSignInMode();
+            document.getElementById("loginPassword").value = password;
         }
     } catch (err) {
         if (err.message && err.message.includes("đã tồn tại")) {
@@ -915,6 +1161,7 @@ async function performRegister() {
             alert(err.message || "Đăng ký thất bại!");
         }
     } finally {
+        stopButtonLoadingDots();
         registerBtn.disabled = false;
         if (isRegisterMode) {
             registerBtn.textContent = "REGISTER";
@@ -922,29 +1169,230 @@ async function performRegister() {
     }
 }
 
-async function performForgotPassword() {
+async function performRequestResetOtp() {
     const mail = document.getElementById("loginEmail").value.trim();
     if (!mail) {
         alert("Vui lòng nhập Email đã đăng ký!");
+        document.getElementById("loginEmail")?.focus();
         return;
     }
 
     const btn = document.getElementById("loginSubmitBtn");
     btn.disabled = true;
-    btn.textContent = "SENDING...";
+    startButtonLoadingDots(btn, "SENDING");
 
     try {
-        await callBackend("forgotPassword", { mail });
-        showToast_PL("📧 Mật khẩu mới đã được gửi về Email của bạn!", "success");
+        await callBackend("requestPasswordResetOtp", { mail });
+        showToast_PL("📧 Mã xác thực 6 chữ số đã được gửi về Email của bạn!", "success");
+        openResetPasswordStep2();
+    } catch (err) {
+        alert(err.message || "Không thể gửi mã xác thực!");
+    } finally {
+        stopButtonLoadingDots();
+        btn.disabled = false;
+        if (isForgotPasswordMode && forgotPasswordStep === 1) {
+            btn.textContent = "SEND CODE";
+        }
+    }
+}
+
+async function resendResetOtp() {
+    if (resetOtpCooldownSeconds > 0) return;
+    const mail = document.getElementById("loginEmail").value.trim();
+    if (!mail) return;
+
+    const resendLink = document.getElementById("resendResetOtpLink");
+    if (resendLink) {
+        resendLink.textContent = "Sending...";
+        resendLink.style.pointerEvents = "none";
+    }
+
+    try {
+        await callBackend("requestPasswordResetOtp", { mail });
+        showToast_PL("📧 Đã gửi lại mã xác thực mới về Email!", "success");
+        startResetOtpCooldown(60);
+    } catch (err) {
+        alert(err.message || "Không thể gửi lại mã xác thực!");
+        stopResetOtpCooldown();
+    }
+}
+
+async function performChangePasswordOnLogin() {
+    const mail = document.getElementById("loginEmail").value.trim();
+    const currentPassword = document.getElementById("loginOldPassword")?.value || "";
+    const newPassword = document.getElementById("loginPassword")?.value || "";
+
+    if (!mail) {
+        alert("Vui lòng nhập Email đã đăng ký!");
+        document.getElementById("loginEmail")?.focus();
+        return;
+    }
+    if (!currentPassword) {
+        alert("Vui lòng nhập mật khẩu hiện tại!");
+        document.getElementById("loginOldPassword")?.focus();
+        return;
+    }
+    if (newPassword.length < 4) {
+        alert("Mật khẩu mới phải chứa tối thiểu 4 ký tự!");
+        document.getElementById("loginPassword")?.focus();
+        return;
+    }
+    if (newPassword === currentPassword) {
+        alert("Mật khẩu mới phải khác mật khẩu hiện tại!");
+        document.getElementById("loginPassword")?.focus();
+        return;
+    }
+
+    const btn = document.getElementById("loginSubmitBtn");
+    btn.disabled = true;
+    startButtonLoadingDots(btn, "UPDATING");
+
+    try {
+        await callBackend("resetPasswordByCredentials", { mail, currentPassword, newPassword });
+        isForgotFromLoggedIn = false;
+        showToast_PL("✅ Đổi mật khẩu thành công! Vui lòng đăng nhập.", "success");
         document.getElementById("loginPassword").value = "";
         backToSignInMode();
         document.getElementById("loginPassword")?.focus();
     } catch (err) {
-        alert(err.message || "Không thể gửi yêu cầu cấp lại mật khẩu!");
+        alert(err.message || "Không thể đổi mật khẩu!");
     } finally {
+        stopButtonLoadingDots();
         btn.disabled = false;
-        if (isForgotPasswordMode) {
-            btn.textContent = "SEND NEW PASSWORD";
+        if (isChangePasswordOnLoginMode) {
+            btn.textContent = "RESET PASSWORD";
+        }
+    }
+}
+
+async function performResetPassword() {
+    const mail = document.getElementById("loginEmail").value.trim();
+    const otp = document.getElementById("resetOtpCode").value.trim();
+    const newPassword = document.getElementById("loginPassword").value;
+
+    if (!/^\d{6}$/.test(otp)) {
+        alert("Vui lòng nhập đủ 6 chữ số mã xác thực!");
+        document.getElementById("resetOtpCode")?.focus();
+        return;
+    }
+
+    if (newPassword.length < 4) {
+        alert("Mật khẩu mới phải chứa tối thiểu 4 ký tự!");
+        document.getElementById("loginPassword")?.focus();
+        return;
+    }
+
+    const btn = document.getElementById("loginSubmitBtn");
+    btn.disabled = true;
+    startButtonLoadingDots(btn, "UPDATING");
+
+    try {
+        await callBackend("resetPasswordWithOtp", { mail, otp, newPassword });
+        isForgotFromLoggedIn = false;
+        showToast_PL("✅ Đặt lại mật khẩu mới thành công! Vui lòng đăng nhập.", "success");
+        backToSignInMode();
+        document.getElementById("loginPassword").value = newPassword;
+        document.getElementById("loginPassword")?.focus();
+    } catch (err) {
+        alert(err.message || "Không thể cập nhật mật khẩu mới!");
+    } finally {
+        stopButtonLoadingDots();
+        btn.disabled = false;
+        if (isForgotPasswordMode && forgotPasswordStep === 2) {
+            btn.textContent = "UPDATE PASSWORD";
+        }
+    }
+}
+
+function openChangePasswordModal() {
+    const modal = document.getElementById("changePasswordModal");
+    if (!modal) return;
+
+    const emailDisplay = document.getElementById("cpUserEmailDisplay");
+    const sessionMail = getSessionEmailFromToken();
+    if (emailDisplay) {
+        emailDisplay.textContent = sessionMail || localStorage.getItem("bcons_staff_identity") || "";
+    }
+
+    ["cpCurrentPassword", "cpNewPassword", "cpConfirmPassword"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+    });
+    resetPasswordVisibility("cpCurrentPassword", "cpCurrentEye");
+    resetPasswordVisibility("cpNewPassword", "cpNewEye");
+    resetPasswordVisibility("cpConfirmPassword", "cpConfirmEye");
+
+    modal.style.display = "flex";
+    setTimeout(() => {
+        modal.style.opacity = "1";
+        document.getElementById("cpCurrentPassword")?.focus();
+    }, 10);
+}
+
+function closeChangePasswordModal() {
+    const modal = document.getElementById("changePasswordModal");
+    if (!modal) return;
+    modal.style.opacity = "0";
+    setTimeout(() => {
+        modal.style.display = "none";
+    }, 220);
+}
+
+function openForgotFromChangePassword() {
+    const sessionMail = getSessionEmailFromToken();
+    closeChangePasswordModal();
+    isForgotFromLoggedIn = true;
+    const emailEl = document.getElementById("loginEmail");
+    if (emailEl && sessionMail) {
+        emailEl.value = sessionMail;
+    }
+    showLoginUI();
+    openForgotPasswordMode();
+}
+
+async function submitChangePassword() {
+    const currentPassword = document.getElementById("cpCurrentPassword")?.value || "";
+    const newPassword = document.getElementById("cpNewPassword")?.value || "";
+    const confirmPassword = document.getElementById("cpConfirmPassword")?.value || "";
+
+    if (!currentPassword) {
+        alert("Vui lòng nhập mật khẩu hiện tại!");
+        document.getElementById("cpCurrentPassword")?.focus();
+        return;
+    }
+    if (newPassword.length < 4) {
+        alert("Mật khẩu mới phải chứa tối thiểu 4 ký tự!");
+        document.getElementById("cpNewPassword")?.focus();
+        return;
+    }
+    if (newPassword === currentPassword) {
+        alert("Mật khẩu mới phải khác mật khẩu hiện tại!");
+        document.getElementById("cpNewPassword")?.focus();
+        return;
+    }
+    if (newPassword !== confirmPassword) {
+        alert("Mật khẩu xác nhận không khớp!");
+        document.getElementById("cpConfirmPassword")?.focus();
+        return;
+    }
+
+    const btn = document.getElementById("cpSubmitBtn");
+    if (btn) {
+        btn.disabled = true;
+        startButtonLoadingDots(btn, "UPDATING");
+    }
+
+    try {
+        await callBackend("changePassword", { currentPassword, newPassword });
+        closeChangePasswordModal();
+        showToast_PL("✅ Đổi mật khẩu thành công!", "success");
+    } catch (err) {
+        alert(err.message || "Không thể đổi mật khẩu!");
+    } finally {
+        stopButtonLoadingDots();
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = "UPDATE PASSWORD";
         }
     }
 }
@@ -1428,7 +1876,8 @@ function hasBlockingOverlayOpen() {
         "drawing-edit-confirm-overlay",
         "data-delete-confirm-overlay",
         "scan-delete-confirm-overlay",
-        "cancel-transfer-confirm-overlay"
+        "cancel-transfer-confirm-overlay",
+        "changePasswordModal"
     ];
     return overlayIds.some((id) => {
         const el = document.getElementById(id);
