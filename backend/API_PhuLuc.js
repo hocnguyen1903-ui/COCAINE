@@ -209,7 +209,6 @@ function numberToVndWords_PL_(num) {
   const n = Math.round(Number(num) || 0);
   if (n === 0) return "Bằng chữ: Không đồng chẵn./.";
 
-  const isNegative = n < 0;
   let remaining = Math.abs(n);
   const digits = ["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"];
   const units = ["", "nghìn", "triệu", "tỷ", "nghìn tỷ", "triệu tỷ"];
@@ -259,7 +258,6 @@ function numberToVndWords_PL_(num) {
   }
 
   let result = groupTexts.join(", ");
-  if (isNegative) result = "âm " + result;
   result = result.charAt(0).toUpperCase() + result.slice(1);
   return "Bằng chữ: " + result + " đồng chẵn./.";
 }
