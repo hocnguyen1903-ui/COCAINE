@@ -47,17 +47,25 @@ async function main() {
         process.exit(0);
     }
 
+    const rawArgs = process.argv.slice(2);
+    const autoYes = rawArgs.includes("-y") || rawArgs.includes("--yes");
+    const customMsg = rawArgs
+        .filter((a) => a !== "-y" && a !== "--yes")
+        .join(" ")
+        .trim();
+
     console.log("📦 Các thay đổi sẽ đưa lên Production (main):\n" + diffStat + "\n");
 
-    const confirmed = await askConfirm(
-        "Xác nhận merge dev -> main, deploy GAS (MAIN) và push GitHub (origin/main)? (y/N): "
-    );
+    const confirmed =
+        autoYes ||
+        (await askConfirm(
+            "Xác nhận merge dev -> main, deploy GAS (MAIN) và push GitHub (origin/main)? (y/N): "
+        ));
     if (!confirmed) {
         console.log("⏭️ Đã hủy release.");
         process.exit(0);
     }
 
-    const customMsg = process.argv.slice(2).join(" ").trim();
     const commitMsg = customMsg || "release: cập nhật từ nhánh dev";
 
     try {
