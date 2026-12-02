@@ -1,7 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const MAX_BACKUPS_PER_FILE = 20;
+const MAX_BACKUPS_PER_FILE = 3;
 
 function pad2(n) {
   return String(n).padStart(2, "0");
@@ -24,6 +24,20 @@ function isSubPath(parent, child) {
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
+function pruneEmptyDirsUp(startDir, stopDir) {
+  let dir = path.resolve(startDir);
+  const stop = path.resolve(stopDir);
+  while (dir !== stop && isSubPath(stop, dir)) {
+    try {
+      if (fs.readdirSync(dir).length > 0) break;
+      fs.rmdirSync(dir);
+    } catch (_) {
+      break;
+    }
+    dir = path.dirname(dir);
+  }
+}
+
 function findLatestBackupForRel(backupRoot, relPath) {
   if (!fs.existsSync(backupRoot)) return [];
   const matches = [];
@@ -33,7 +47,8 @@ function findLatestBackupForRel(backupRoot, relPath) {
 
   let dateDirs = [];
   try {
-    dateDirs = fs.readdirSync(backupRoot, { withFileTypes: true })
+    dateDirs = fs
+      .readdirSync(backupRoot, { withFileTypes: true })
       .filter((e) => e.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(e.name))
       .map((e) => e.name)
       .sort();
@@ -45,7 +60,8 @@ function findLatestBackupForRel(backupRoot, relPath) {
     const targetDir = path.join(backupRoot, dateDir, relDir);
     if (!fs.existsSync(targetDir)) continue;
     try {
-      const files = fs.readdirSync(targetDir)
+      const files = fs
+        .readdirSync(targetDir)
         .filter((f) => f.startsWith(prefix) && f.endsWith(".bak"))
         .sort();
       for (const f of files) {
@@ -63,9 +79,7 @@ function backupTargetFile(payload) {
   if (!rawTarget || typeof rawTarget !== "string") return;
 
   const workspaceRoot = path.resolve(
-    (Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]) ||
-    payload.cwd ||
-    path.resolve(__dirname, "..")
+    (Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]) || payload.cwd || path.resolve(__dirname, "..")
   );
   const resolvedTarget = path.resolve(workspaceRoot, rawTarget);
 
@@ -91,11 +105,7 @@ function backupTargetFile(payload) {
   }
 
   const now = new Date();
-  const destPath = path.join(
-    backupRoot,
-    getDateFolder(now),
-    `${relPath}.${getTimeStamp(now)}.bak`
-  );
+  const destPath = path.join(backupRoot, getDateFolder(now), `${relPath}.${getTimeStamp(now)}.bak`);
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   fs.writeFileSync(destPath, currentBuf);
 
@@ -103,6 +113,7 @@ function backupTargetFile(payload) {
   for (let i = 0; i < excessCount; i++) {
     try {
       fs.unlinkSync(existingBackups[i]);
+      pruneEmptyDirsUp(path.dirname(existingBackups[i]), backupRoot);
     } catch (_) {}
   }
 }
