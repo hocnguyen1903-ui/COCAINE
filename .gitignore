@@ -29,3 +29,4 @@ dump_du_lieu.txt
 *.zip
 *.sql
 *.sqlite
+.DS_Store
