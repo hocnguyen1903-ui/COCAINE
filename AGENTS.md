@@ -24,8 +24,8 @@
   - `drawing/JS_Drawing_{State,Mindmap,Upload,Tasks}.js` (`DRAWING`)
   - `viewer/JS_Viewer_{State,Search,Pipeline,UI}.js`: PDF reader, invisible text layer, AI search, PL01 page jump.
 - `public/css/`: `core/` (`CSS_Base`, `CSS_Forms`, `CSS_Components`), `modules/` (`CSS_Tab_PL`, `CSS_Viewer`, `CSS_Drawing`).
-- `gdp.js`, `watch-gas.js`, `release.js`: clasp push/deploy & release scripts (`npm run release`).
-- `.agents/`: Antigravity lifecycle hooks (`hooks.json`, `format-hook.js`, `post-edit-hook.js`, `backup-hook.js`, `safety-hook.js`, `session-start-hook.js`, `stop-verify-hook.js`, `hook-utils.js`) & workspace skills (`skills/release/SKILL.md`, `skills/sync/SKILL.md`).
+- `gdp.js`, `release.js`, `sync.js`: clasp push/deploy, release (`npm run release`), và sync (`npm run sync`).
+- `.agents/`: Antigravity lifecycle hooks (`hooks.json`, `format-hook.js`, `post-edit-hook.js`, `backup-hook.js`, `safety-hook.js`, `session-start-hook.js`, `stop-verify-hook.js`, `hook-utils.js`).
 - `.githooks/`: Git hooks (`pre-commit`, `pre-commit.js`) + `.prettierrc.json`, `.prettierignore`.
 
 ## 3. Token-Saving Rules (MANDATORY)
@@ -52,9 +52,8 @@
 
 - **Frontend:** open `index.html` with VS Code Live Server (or GitHub Pages).
 - **Deploy backend (DEV):** `node gdp.js` (runs `npx clasp push`; updates the fixed DEV deployment only if code changed). Khi dev có sửa `backend/`, tự động chạy `node gdp.js` lên GAS DEV để test, không cần hỏi.
-- **Release `dev` → `main`:** `npm run release` (hoặc `/release` trong chat; xác nhận merge `dev` sang `main`, giữ cấu hình Prod, deploy GAS `MAIN`, push GitHub `origin/main` và quay lại `dev`).
-- **Sync giữa các máy:** `/sync` trong chat (tự đẩy `origin/dev` khi rời máy hoặc kéo `origin/dev` + fast-forward `main` khi sang máy khác).
-- **Auto-push on save:** `node watch-gas.js`.
+- **Release `dev` → `main`:** `npm run release` (tự chạy trong Terminal; merge `dev` sang `main`, giữ cấu hình Prod, deploy GAS `MAIN`, push GitHub `origin/main` và quay lại `dev`).
+- **Sync giữa các máy:** `npm run sync` (tự chạy trong Terminal; đẩy `origin/dev` khi rời máy hoặc kéo `origin/dev` + fast-forward `main` khi sang máy khác; dùng `npm run sync -- -y` để tự commit nhanh).
 - **Format code:** `npm run format` / `npm run format:check` (cần `npm install` để cài Prettier; tự chạy qua `PostToolUse` và Git `pre-commit`).
 - **Tests:** none; verify manually in the relevant tab after reload.
 

@@ -8,6 +8,7 @@
   "scripts": {
     "gdp": "node gdp.js",
     "release": "node release.js",
+    "sync": "node sync.js",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "prepare": "git config core.hooksPath .githooks"
