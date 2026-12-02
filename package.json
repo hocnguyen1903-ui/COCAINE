@@ -7,6 +7,7 @@
   },
   "scripts": {
     "gdp": "node gdp.js",
+    "release": "node release.js",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "prepare": "git config core.hooksPath .githooks"
