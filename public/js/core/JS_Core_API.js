@@ -651,8 +651,12 @@ function updateAppScrollState() {
 /* --- public/JS_Core_API.js --- */
 
 // --- CẤU HÌNH LIÊN KẾT BACKEND API ---
-const GAS_API_URL =
+const GAS_API_URL_PROD =
     "https://script.google.com/macros/s/AKfycbxaJkfAEWLuPfw8n3J0kGCpcGHAX2WgC9qQ6Mdh6eCXA4hwzbHCfhkmphOf-uxYKg0/exec";
+const GAS_API_URL_DEV =
+    "https://script.google.com/macros/s/AKfycbzMmNisco-nc38nk9cDn80TJBhakJEMVf6g2NiEiq-JxsdFVFQD6ilsgIPf8gqk-LCR/exec";
+const IS_LOCAL_DEV = ["localhost", "127.0.0.1", "::1", ""].includes(window.location.hostname);
+const GAS_API_URL = IS_LOCAL_DEV ? GAS_API_URL_DEV : GAS_API_URL_PROD;
 
 /**
  * Thực thi gọi API đính kèm bảo mật Token

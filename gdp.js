@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 const { execSync } = require("child_process");
 
-const DEPLOYMENT_ID = "AKfycbxaJkfAEWLuPfw8n3J0kGCpcGHAX2WgC9qQ6Mdh6eCXA4hwzbHCfhkmphOf-uxYKg0";
+const DEPLOYMENT_ID = "AKfycbzMmNisco-nc38nk9cDn80TJBhakJEMVf6g2NiEiq-JxsdFVFQD6ilsgIPf8gqk-LCR";
 
 const pushOut = execSync("npx clasp push", { encoding: "utf8" });
 process.stdout.write(pushOut);
