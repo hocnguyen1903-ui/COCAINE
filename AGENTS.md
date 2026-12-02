@@ -25,7 +25,7 @@
   - `viewer/JS_Viewer_{State,Search,Pipeline,UI}.js`: PDF reader, invisible text layer, AI search, PL01 page jump.
 - `public/css/`: `core/` (`CSS_Base`, `CSS_Forms`, `CSS_Components`), `modules/` (`CSS_Tab_PL`, `CSS_Viewer`, `CSS_Drawing`).
 - `gdp.js`, `watch-gas.js`, `release.js`: clasp push/deploy & release scripts (`npm run release`).
-- `.agents/`: Antigravity lifecycle hooks (`hooks.json`, `format-hook.js`, `post-edit-hook.js`, `backup-hook.js`, `safety-hook.js`, `session-start-hook.js`, `stop-verify-hook.js`, `hook-utils.js`) & workspace skills (`skills/release/SKILL.md`).
+- `.agents/`: Antigravity lifecycle hooks (`hooks.json`, `format-hook.js`, `post-edit-hook.js`, `backup-hook.js`, `safety-hook.js`, `session-start-hook.js`, `stop-verify-hook.js`, `hook-utils.js`) & workspace skills (`skills/release/SKILL.md`, `skills/sync/SKILL.md`).
 - `.githooks/`: Git hooks (`pre-commit`, `pre-commit.js`) + `.prettierrc.json`, `.prettierignore`.
 
 ## 3. Token-Saving Rules (MANDATORY)
@@ -52,7 +52,8 @@
 
 - **Frontend:** open `index.html` with VS Code Live Server (or GitHub Pages).
 - **Deploy backend:** `node gdp.js` (runs `npx clasp push`; updates the fixed deployment only if code changed).
-- **Release `dev` → `main`:** `npm run release` (xác nhận merge `dev` sang `main`, giữ cấu hình Prod, deploy GAS `MAIN`, push GitHub `origin/main` và quay lại `dev`).
+- **Release `dev` → `main`:** `npm run release` (hoặc `/release` trong chat; xác nhận merge `dev` sang `main`, giữ cấu hình Prod, deploy GAS `MAIN`, push GitHub `origin/main` và quay lại `dev`).
+- **Sync giữa các máy:** `/sync` trong chat (tự đẩy `origin/dev` khi rời máy hoặc kéo `origin/dev` + fast-forward `main` khi sang máy khác).
 - **Auto-push on save:** `node watch-gas.js`.
 - **Format code:** `npm run format` / `npm run format:check` (cần `npm install` để cài Prettier; tự chạy qua `PostToolUse` và Git `pre-commit`).
 - **Tests:** none; verify manually in the relevant tab after reload.
