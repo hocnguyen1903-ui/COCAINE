@@ -236,7 +236,9 @@ function callCloudVisionApiBatch(imagesBase64Array) {
 
     return allResponses.map(function (resp) {
       if (resp && resp.error) {
-        throw new Error("Vision API lỗi (" + (resp.error.code || "") + "): " + (resp.error.message || JSON.stringify(resp.error)));
+        throw new Error(
+          "Vision API lỗi (" + (resp.error.code || "") + "): " + (resp.error.message || JSON.stringify(resp.error))
+        );
       }
       if (!resp || !resp.fullTextAnnotation || !resp.fullTextAnnotation.pages) {
         return { words: [], rotation: 0 };
@@ -261,12 +263,11 @@ function callCloudVisionApiBatch(imagesBase64Array) {
               })
               .join("");
             const trimmedStr = str.trim();
-            if (
-              trimmedStr.length === 1 &&
-              /^[A-Za-zÀ-ỹ]$/.test(trimmedStr) &&
-              typeof w.confidence === "number" &&
-              w.confidence < 0.6
-            ) {
+            if (!trimmedStr) return;
+            const conf = typeof w.confidence === "number" ? w.confidence : 1;
+            const isSingleLetter = trimmedStr.length === 1 && /^[A-Za-zÀ-ỹ]$/.test(trimmedStr);
+            const hasAccent = isSingleLetter && removeDiacriticsLower_Viewer_(trimmedStr) !== trimmedStr.toLowerCase();
+            if (isSingleLetter && conf < (hasAccent ? 0.2 : 0.25)) {
               return;
             }
             const v = w.boundingBox.vertices || [];
@@ -300,7 +301,8 @@ function callCloudVisionApiBatch(imagesBase64Array) {
               x: minX || 0,
               y: minY || 0,
               w: Math.max(1, (maxX || 0) - (minX || 0)),
-              h: Math.max(1, (maxY || 0) - (minY || 0))
+              h: Math.max(1, (maxY || 0) - (minY || 0)),
+              conf: conf
             });
           });
         });
@@ -340,24 +342,10 @@ function callCloudVisionApiBatch(imagesBase64Array) {
           ny = Math.max(0, imgH - (w.y + w.h));
         }
 
-        return { str: w.str, x: nx, y: ny, w: nw, h: nh };
+        return { str: w.str, x: nx, y: ny, w: nw, h: nh, conf: w.conf };
       });
 
-      const cleanWords = correctedWords.filter(function (cw) {
-        const s = (cw.str || "").trim();
-        if (s.length !== 1 || !/^[A-Za-zÀ-ỹ]$/.test(s)) return true;
-        const area = Math.max(1, cw.w * cw.h);
-        for (let j = 0; j < correctedWords.length; j++) {
-          const other = correctedWords[j];
-          if (other === cw || (other.str || "").trim().length < 2) continue;
-          const ix = Math.min(cw.x + cw.w, other.x + other.w) - Math.max(cw.x, other.x);
-          if (ix <= 0) continue;
-          const iy = Math.min(cw.y + cw.h, other.y + other.h) - Math.max(cw.y, other.y);
-          if (iy <= 0) continue;
-          if ((ix * iy) / area >= 0.4) return false;
-        }
-        return true;
-      });
+      const cleanWords = filterVisionSingleCharWords_Viewer_(correctedWords);
 
       return { words: cleanWords, rotation: pdfRotation };
     });
@@ -565,34 +553,270 @@ function isCrossColumnBoundary_Viewer_(items, leftIt, rightIt) {
   return false;
 }
 
-function filterOcrNoiseTokens_Viewer_(items) {
-  if (!items || items.length < 3) return items;
+function normalizeSingleCharNeighbor_Viewer_(rawStr) {
+  return removeDiacriticsLower_Viewer_(rawStr).replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+}
 
-  const hs = items.map((it) => it.h || 10).sort((a, b) => a - b);
-  const medH = hs[Math.floor(hs.length / 2)] || 10;
-  const ys = items.map((it) => it.y || 0).sort((a, b) => a - b);
-  const medY = ys[Math.floor(ys.length / 2)] || 0;
+function isPurePunctuationToken_Viewer_(rawStr) {
+  const s = String(rawStr || "").trim();
+  return !s || /^[.,;:–—\-/\\()[\]"'“”‘’|]+$/.test(s);
+}
+
+function hasVietnameseAccentChar_Viewer_(rawChar) {
+  const s = String(rawChar || "").trim();
+  return Boolean(s && removeDiacriticsLower_Viewer_(s) !== s.toLowerCase());
+}
+
+/**
+ * Bảo vệ ký tự đơn hợp lệ theo ngữ cảnh BOQ (vd: "Ô Văng", "Ô thoáng", "Khu O", "Block A").
+ */
+function isProtectedSingleCharContext_Viewer_(rawChar, prevRaw, nextRaw) {
+  const s = String(rawChar || "").trim();
+  if (s.length !== 1 || !/^[A-Za-zÀ-ỹ]$/.test(s)) return false;
+
+  const norm = removeDiacriticsLower_Viewer_(s);
+  const prev = normalizeSingleCharNeighbor_Viewer_(prevRaw);
+  const next = normalizeSingleCharNeighbor_Viewer_(nextRaw);
+
+  if (norm === "o") {
+    if (
+      /^(vang|san|thoang|cho|cua|kinh|lay|thang|gieng|luoi|gach|da|co|trong|dat|luong|vuong|tron|chu|ep|cot|dam|mai|tuong|vach|khung|nep|phang|hoc)$/.test(
+        next
+      )
+    ) {
+      return true;
+    }
+    if (
+      /^(khu|lo|truc|block|thap|can|loai|mat|so|dam|cot|vach|tang|ham|o|trong|tai|giua|cac|nhung|mot|tung|moi|theo|cho|bang|va|hay|hoac)$/.test(
+        prev
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  if (
+    /^(block|thap|khu|lo|truc|mat|tang|can|loai|nhom|phan|muc|hang|cap|bac|he|pha|mac|thep|be|cua|cot|dam|vach|san|mai|nha|so|phu|luc|hinh|bang|diem|doan|tuyen|tram|buong|phong|cum|kenh|nhanh|a|b|c|d)$/.test(
+      prev
+    )
+  ) {
+    return true;
+  }
+  if (/^(va|hoac|den|toi)$/.test(next) || /^\d/.test(next) || /^\d/.test(prev)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Nhận diện ký hiệu bullet tròn (○/•) ở đầu dòng bị OCR đọc nhầm thành "o"/"O".
+ */
+function isLeadingCircleBulletNoise_Viewer_(rawChar, curW, curH, medH, gapToNext, nextRaw, rawNextTok) {
+  const s = String(rawChar || "").trim();
+  if (!/^[oO]$/.test(s) || hasVietnameseAccentChar_Viewer_(s)) return false;
+  if (/^[.)]$/.test(String(rawNextTok || "").trim())) return false;
+
+  const nextTrim = String(nextRaw || "").trim();
+  if (!nextTrim) return false;
+  const nextStartsUpper = /^[A-ZÀ-Ỹ]/.test(nextTrim) && nextTrim[0] !== nextTrim[0].toLowerCase();
+  const nextNorm = normalizeSingleCharNeighbor_Viewer_(nextTrim);
+  const isBoqActionNext =
+    /^(do|dao|dap|xay|trat|lat|op|son|ba|lap|san|sxld|cung|ccld|gia|thi|van|thao|khoan|ep|can|chong|lam|hoan|kiem|thu|ve|don|cat|han|uon|rai|boc|quet|phun|bom|nen|lu|dam)$/.test(
+      nextNorm
+    );
+
+  if (s === "o" && (nextStartsUpper || isBoqActionNext)) return true;
+  if (curH < medH * 0.78 && (nextStartsUpper || isBoqActionNext || gapToNext > medH * 0.45)) return true;
+  if (isBoqActionNext && gapToNext > medH * 0.75 && curW < medH * 0.9) return true;
+  return false;
+}
+
+function has2dOverlapRatio_Viewer_(a, b, minRatio) {
+  const aw = Math.max(1, a.w || 1);
+  const ah = Math.max(1, a.h || 1);
+  const bw = Math.max(1, b.w || 1);
+  const bh = Math.max(1, b.h || 1);
+  const ix = Math.min(a.x + aw, b.x + bw) - Math.max(a.x, b.x);
+  if (ix <= 0) return false;
+  const iy = Math.min(a.y + ah, b.y + bh) - Math.max(a.y, b.y);
+  if (iy <= 0) return false;
+  return (ix * iy) / (aw * ah) >= minRatio;
+}
+
+function getLineVerticalBand_Viewer_(items) {
+  const multi = items.filter((it) => (it.str || "").trim().length >= 2);
+  const ref = multi.length >= 2 ? multi : items;
+  const hs = ref.map((it) => it.h || 10).sort((a, b) => a - b);
+  const tops = ref.map((it) => it.y || 0).sort((a, b) => a - b);
+  const bots = ref.map((it) => (it.y || 0) + (it.h || 10)).sort((a, b) => a - b);
+  const mid = Math.floor(ref.length / 2);
+  return {
+    medH: hs[mid] || 10,
+    medTop: tops[mid] || 0,
+    medBot: bots[mid] || 10
+  };
+}
+
+function findNeighborWordsAroundIndex_Viewer_(items, idx, maxGap) {
+  const cur = items[idx];
+  const curEnd = cur.x + Math.max(1, cur.w || 1);
+  let prevWord = null;
+  for (let i = idx - 1; i >= 0; i--) {
+    const it = items[i];
+    if (isPurePunctuationToken_Viewer_(it.str)) continue;
+    if (maxGap > 0 && cur.x - (it.x + Math.max(1, it.w || 1)) > maxGap) break;
+    prevWord = it;
+    break;
+  }
+  let nextWord = null;
+  for (let i = idx + 1; i < items.length; i++) {
+    const it = items[i];
+    if (isPurePunctuationToken_Viewer_(it.str)) continue;
+    if (maxGap > 0 && it.x - curEnd > maxGap) break;
+    nextWord = it;
+    break;
+  }
+  return { prevWord, nextWord };
+}
+
+/**
+ * Lọc token 1 chữ cái sau khi Cloud Vision trả tọa độ đã xoay chuẩn hướng đọc.
+ * Giữ lại "Ô"/"O" có dấu hoặc nằm trong ngữ cảnh BOQ, chỉ loại nhiễu chồng nét/đốm nhỏ/bullet.
+ */
+function filterVisionSingleCharWords_Viewer_(correctedWords) {
+  const out = [];
+  for (let idx = 0; idx < correctedWords.length; idx++) {
+    const cw = correctedWords[idx];
+    const s = (cw.str || "").trim();
+    if (s.length !== 1 || !/^[A-Za-zÀ-ỹ]$/.test(s)) {
+      out.push({ str: cw.str, x: cw.x, y: cw.y, w: cw.w, h: cw.h });
+      continue;
+    }
+
+    let overlapped = false;
+    for (let j = 0; j < correctedWords.length; j++) {
+      const other = correctedWords[j];
+      if (other === cw || (other.str || "").trim().length < 2) continue;
+      if (has2dOverlapRatio_Viewer_(cw, other, 0.4)) {
+        overlapped = true;
+        break;
+      }
+    }
+    if (overlapped) continue;
+
+    const lineTokens = correctedWords
+      .filter(function (o) {
+        if (!o || !(o.str || "").trim()) return false;
+        const cy1 = cw.y + cw.h / 2;
+        const cy2 = o.y + o.h / 2;
+        if (Math.abs(cy1 - cy2) > Math.max(12, Math.max(cw.h, o.h) * 0.85)) return false;
+        return Math.abs(o.x - cw.x) <= Math.max(180, Math.max(cw.h, o.h) * 14);
+      })
+      .sort(function (a, b) {
+        return a.x - b.x;
+      });
+
+    const cwPos = lineTokens.indexOf(cw);
+    const band = getLineVerticalBand_Viewer_(lineTokens.length > 0 ? lineTokens : [cw]);
+    const maxGap = Math.max(36, band.medH * 3.2);
+    const neighbors =
+      cwPos !== -1
+        ? findNeighborWordsAroundIndex_Viewer_(lineTokens, cwPos, maxGap)
+        : { prevWord: null, nextWord: null };
+    const prevWord = neighbors.prevWord;
+    const nextWord = neighbors.nextWord;
+
+    const hasAccent = hasVietnameseAccentChar_Viewer_(s);
+    const isProtected = isProtectedSingleCharContext_Viewer_(
+      s,
+      prevWord ? prevWord.str : "",
+      nextWord ? nextWord.str : ""
+    );
+
+    if (!isProtected && !prevWord && nextWord && cwPos !== -1) {
+      const rawNextTok = cwPos + 1 < lineTokens.length ? lineTokens[cwPos + 1].str : "";
+      const gapToNext = nextWord.x - (cw.x + cw.w);
+      if (isLeadingCircleBulletNoise_Viewer_(s, cw.w, cw.h, band.medH, gapToNext, nextWord.str, rawNextTok)) {
+        continue;
+      }
+    }
+
+    const conf = typeof cw.conf === "number" ? cw.conf : 1;
+    if (!isProtected && !hasAccent) {
+      if (conf < 0.38) continue;
+      if (conf < 0.58) {
+        if (lineTokens.length >= 2) {
+          if (cw.h < band.medH * 0.52) continue;
+          const vOverlap = Math.min(cw.y + cw.h, band.medBot) - Math.max(cw.y, band.medTop);
+          if (vOverlap < Math.min(cw.h, band.medH) * 0.4) continue;
+        } else {
+          const hasSameRowWord = correctedWords.some(function (o) {
+            if (!o || o === cw || (o.str || "").trim().length < 2) return false;
+            const vOv = Math.min(cw.y + cw.h, o.y + o.h) - Math.max(cw.y, o.y);
+            return vOv >= Math.min(cw.h, o.h) * 0.25;
+          });
+          if (!hasSameRowWord) continue;
+        }
+      }
+    }
+
+    out.push({ str: cw.str, x: cw.x, y: cw.y, w: cw.w, h: cw.h });
+  }
+  return out;
+}
+
+function filterOcrNoiseTokens_Viewer_(items) {
+  if (!items || items.length < 2) return items;
+
+  const band = getLineVerticalBand_Viewer_(items);
 
   return items.filter((cur, idx) => {
     const s = (cur.str || "").trim();
-    if (s.length !== 1 || idx === 0 || idx === items.length - 1) return true;
-    if (!/^[A-Za-zÀ-ỹ]$/.test(s)) return true;
+    if (s.length !== 1 || !/^[A-Za-zÀ-ỹ]$/.test(s)) return true;
 
-    const prev = items[idx - 1];
-    const next = items[idx + 1];
     const curW = Math.max(1, cur.w || 1);
     const curH = Math.max(1, cur.h || 1);
+    const { prevWord, nextWord } = findNeighborWordsAroundIndex_Viewer_(items, idx, 0);
+    const hasAccent = hasVietnameseAccentChar_Viewer_(s);
+    const isProtected = isProtectedSingleCharContext_Viewer_(
+      s,
+      prevWord ? prevWord.str : "",
+      nextWord ? nextWord.str : ""
+    );
 
-    // 1. Bị từ liền trước hoặc liền sau chồng lấn hộp tọa độ >= 35% bề rộng (OCR đọc lặp nét)
-    const overlapPrev = prev.x + prev.w - cur.x;
-    const overlapNext = cur.x + curW - next.x;
-    if (overlapPrev >= curW * 0.35 || overlapNext >= curW * 0.35) return false;
+    // 1. Chồng lấn 2D >= 35% với từ lân cận -> OCR đọc lặp nét/nhiễu đè chữ
+    for (let j = Math.max(0, idx - 2); j <= Math.min(items.length - 1, idx + 2); j++) {
+      if (j === idx) continue;
+      const other = items[j];
+      const minRatio = (other.str || "").trim().length >= 2 ? 0.35 : 0.45;
+      if (has2dOverlapRatio_Viewer_(cur, other, minRatio)) return false;
+    }
 
-    // 2. Chiều cao nhỏ bất thường (< 55% chuẩn dòng) -> vết mực/bụi scan
-    if (curH < medH * 0.55) return false;
+    // 2. Loại bullet tròn "o"/"O" ở đầu ô (trước chữ hoa/động từ BOQ)
+    if (!isProtected && !prevWord && nextWord) {
+      const rawNextStr = idx + 1 < items.length ? items[idx + 1].str : "";
+      const gapToNext = nextWord.x - (cur.x + curW);
+      if (isLeadingCircleBulletNoise_Viewer_(s, curW, curH, band.medH, gapToNext, nextWord.str, rawNextStr)) {
+        return false;
+      }
+    }
 
-    // 3. Lệch hẳn đường đáy chữ so với dòng (> 45% chiều cao chuẩn) -> nhiễu dấu mộc/nền
-    if (Math.abs((cur.y || 0) - medY) > Math.max(4, medH * 0.45)) return false;
+    const vOverlap = Math.min(cur.y + curH, band.medBot) - Math.max(cur.y, band.medTop);
+
+    // 3. Từ thuộc ngữ cảnh BOQ ("Ô Văng", "Khu O"...): chỉ loại nếu là đốm cực nhỏ hoặc lệch hẳn dòng
+    if (isProtected) {
+      if (curH < band.medH * 0.4 || vOverlap <= 0) return false;
+      return true;
+    }
+
+    if (idx === 0 || idx === items.length - 1) {
+      return curH >= band.medH * 0.48;
+    }
+
+    // 4. Từ 1 ký tự nằm giữa dòng không rõ ngữ cảnh: kiểm tra chiều cao & dải giao theo trục Y
+    if (curH < band.medH * (hasAccent ? 0.45 : 0.55)) return false;
+    if (vOverlap < Math.min(curH, band.medH) * (hasAccent ? 0.25 : 0.4)) return false;
 
     return true;
   });
@@ -974,6 +1198,69 @@ function extractBlocksForColumn_Viewer_(col, pageW) {
   return itemBlocks;
 }
 
+/**
+ * Gom token thành từng dòng ngang theo trục trung tâm dọc (midY) từ trái sang phải.
+ * Theo dõi độ trôi midY cục bộ để trang scan hơi nghiêng hoặc chữ in hoa/dấu cao không bị xé đôi dòng.
+ */
+function groupItemsIntoHorizontalLines_Viewer_(normItems) {
+  if (!normItems || normItems.length === 0) return [];
+
+  const sorted = normItems.slice().sort((a, b) => a.x - b.x || a.midY - b.midY);
+  const lineGroups = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const item = sorted[i];
+    const itemH = item.h || 10;
+    const itemEnd = item.x + Math.max(1, item.w || 1);
+
+    let bestLine = null;
+    let bestScore = Infinity;
+
+    for (let li = 0; li < lineGroups.length; li++) {
+      const line = lineGroups[li];
+      const dx = Math.max(0, item.x - line.lastXEnd);
+      const refH = Math.max(6, Math.min(line.anchorH, itemH));
+      const tol = Math.max(4.5, refH * 0.58) + Math.min(5, dx * 0.015);
+      const diff = Math.abs(item.midY - line.lastMidY);
+      if (diff > tol) continue;
+
+      // Ưu tiên dòng nối tiếp theo chiều ngang; tránh gộp nhầm từ chồng lấn khi đã có dòng khác khớp hơn
+      const overlapPenalty = item.x < line.lastXEnd - Math.max(2, (item.w || 1) * 0.45) ? 3 : 0;
+      const score = diff + overlapPenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        bestLine = line;
+      }
+    }
+
+    if (bestLine) {
+      bestLine.items.push(item);
+      bestLine.lastXEnd = Math.max(bestLine.lastXEnd, itemEnd);
+      if (bestLine.anchorH < 7 && itemH >= 7) {
+        bestLine.anchorH = itemH;
+        bestLine.lastMidY = item.midY;
+      } else if (itemH >= bestLine.anchorH * 0.65) {
+        bestLine.lastMidY = bestLine.lastMidY * 0.35 + item.midY * 0.65;
+      }
+    } else {
+      lineGroups.push({
+        items: [item],
+        lastMidY: item.midY,
+        anchorH: itemH,
+        lastXEnd: itemEnd
+      });
+    }
+  }
+
+  lineGroups.sort((a, b) => {
+    const midA = a.items.reduce((s, it) => s + it.midY, 0) / a.items.length;
+    const midB = b.items.reduce((s, it) => s + it.midY, 0) / b.items.length;
+    return midA - midB || a.items[0].x - b.items[0].x;
+  });
+
+  return lineGroups.map((g) => g.items);
+}
+
 function extractCleanPl01PagesFromManifest_(manifest) {
   if (!manifest || !Array.isArray(manifest.pages) || manifest.pages.length === 0) return [];
   const total = manifest.numPages || manifest.pages.length;
@@ -1006,31 +1293,14 @@ function extractCleanPl01PagesFromManifest_(manifest) {
       const w = Number(Array.isArray(it) ? it[3] : it.w) || 0;
       const h = Number(Array.isArray(it) ? it[4] : it.h) || 10;
       const topY = pageH - (y + h);
-      normItems.push({ str, x, y, w, h, topY });
+      const midY = topY + h / 2;
+      normItems.push({ str, x, y, w, h, topY, midY });
     }
 
     if (normItems.length === 0) continue;
-    normItems.sort((a, b) => a.topY - b.topY || a.x - b.x);
 
-    // 1. Gom các từ nằm trên cùng 1 dòng ngang
-    const lines = [];
-    let curLine = [normItems[0]];
-    let anchorTopY = normItems[0].topY;
-    let anchorH = normItems[0].h || 10;
-
-    for (let i = 1; i < normItems.length; i++) {
-      const item = normItems[i];
-      const tol = Math.max(4, Math.min(anchorH, item.h || 10) * 0.55);
-      if (Math.abs(item.topY - anchorTopY) <= tol) {
-        curLine.push(item);
-      } else {
-        lines.push(curLine);
-        curLine = [item];
-        anchorTopY = item.topY;
-        anchorH = item.h || 10;
-      }
-    }
-    lines.push(curLine);
+    // 1. Gom các từ nằm trên cùng 1 dòng ngang (theo midY + trượt theo độ nghiêng dòng)
+    const lines = groupItemsIntoHorizontalLines_Viewer_(normItems);
 
     // 2. Tách từng dòng thành các cell theo vách ngăn cột (isCrossColumnBoundary_Viewer_)
     const parsedLineCells = [];

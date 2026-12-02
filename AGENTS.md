@@ -40,7 +40,7 @@
 ## 4. Response Style (MANDATORY)
 
 - Reply to the user in Vietnamese; keep code identifiers in English.
-- Sửa code/báo kết quả: tối đa 1–4 dòng, không preamble, không recap, không closing fluff. Sau khi sửa chỉ nêu kết quả (1 dòng) + link file tương đối (`path/file.js`).
+- Sửa code/báo kết quả: tối đa 1–4 dòng, không preamble, không recap, không closing fluff. Không trích dẫn deployment ID hay link dẫn file/dòng code; sau khi sửa chỉ nêu ngắn gọn đã khắc phục/làm được gì (hoặc lỗi gì nếu thất bại).
 - Không liệt kê chi tiết CSS/pixel/code từng dòng/internals của function, trừ khi user yêu cầu.
 - User hỏi giải thích ("tại sao/như thế nào"): trả lời đủ ý nhưng vẫn súc tích, không lan man.
 - Nhiều phương án: ghi phương án đề xuất trước, đánh dấu "(Recommended)"; mỗi phương án 1 dòng + trade-off ngắn.
@@ -51,7 +51,7 @@
 ## 5. Commands
 
 - **Frontend:** open `index.html` with VS Code Live Server (or GitHub Pages).
-- **Deploy backend:** `node gdp.js` (runs `npx clasp push`; updates the fixed deployment only if code changed).
+- **Deploy backend (DEV):** `node gdp.js` (runs `npx clasp push`; updates the fixed DEV deployment only if code changed). Khi dev có sửa `backend/`, tự động chạy `node gdp.js` lên GAS DEV để test, không cần hỏi.
 - **Release `dev` → `main`:** `npm run release` (hoặc `/release` trong chat; xác nhận merge `dev` sang `main`, giữ cấu hình Prod, deploy GAS `MAIN`, push GitHub `origin/main` và quay lại `dev`).
 - **Sync giữa các máy:** `/sync` trong chat (tự đẩy `origin/dev` khi rời máy hoặc kéo `origin/dev` + fast-forward `main` khi sang máy khác).
 - **Auto-push on save:** `node watch-gas.js`.
