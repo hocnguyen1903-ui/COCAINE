@@ -2,11 +2,11 @@
   "last_updated": "2026-12-01T06:37:00.000Z",
   "scoring_config": {
     "weights": {
-      "structures": 40,
-      "materials": 30,
-      "locations": 30,
-      "actions": 20,
-      "specs": 20
+      "structures": 25,
+      "materials": 20,
+      "locations": 20,
+      "actions": 15,
+      "specs": 10
     },
     "multi_structure_primary_ratio": 0.6,
     "tiers": {
@@ -218,6 +218,7 @@
       "tầng điển hình",
       "tầng kỹ thuật",
       "phòng kỹ thuật",
+      "phòng đệm rác",
       "nhà vệ sinh",
       "nhà bảo vệ",
       "buồng thang",

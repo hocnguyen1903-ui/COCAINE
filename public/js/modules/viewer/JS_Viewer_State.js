@@ -1812,6 +1812,7 @@
             isContiguous,
             usedPrefix,
             posLists: posLists,
+            chosenTi: chosen.map((p) => p.ti),
             origIndices: Array.from(matchedOrigIdxSet),
             unaccWords: Array.from(matchedUnaccSet)
         };
@@ -1887,6 +1888,7 @@
         let bestMaxGap = Infinity;
         let bestGap3HasNum = false;
         let bestSpan = Infinity;
+        let bestInOrder = false;
         let bestChosen = null;
 
         const evaluatePick = (picked) => {
@@ -1896,6 +1898,13 @@
                       return st && Array.isArray(st.origIndices) && st.origIndices.length > 0 ? st.origIndices[0] : ti;
                   })
                 : picked.slice();
+            let isInOrder = true;
+            for (let i = 0; i < posArr.length - 1; i++) {
+                if (posArr[i] > posArr[i + 1]) {
+                    isInOrder = false;
+                    break;
+                }
+            }
             const sorted = posArr.sort((a, b) => a - b);
             let maxGap = 0;
             let gap3AllHaveNum = true;
@@ -1920,11 +1929,17 @@
             const isBetter =
                 maxGap < bestMaxGap ||
                 (maxGap === bestMaxGap && gap3HasNum && !bestGap3HasNum) ||
-                (maxGap === bestMaxGap && gap3HasNum === bestGap3HasNum && span < bestSpan);
+                (maxGap === bestMaxGap && gap3HasNum === bestGap3HasNum && span < bestSpan) ||
+                (maxGap === bestMaxGap &&
+                    gap3HasNum === bestGap3HasNum &&
+                    span === bestSpan &&
+                    isInOrder &&
+                    !bestInOrder);
             if (isBetter) {
                 bestMaxGap = maxGap;
                 bestGap3HasNum = gap3HasNum;
                 bestSpan = span;
+                bestInOrder = isInOrder;
                 bestChosen = picked.slice();
             }
         };
@@ -1940,7 +1955,7 @@
                 for (let j = 0; j < opts.length; j++) {
                     cur[idx] = opts[j];
                     dfs(idx + 1);
-                    if (bestMaxGap === 0 && bestSpan === kCount - 1) return;
+                    if (bestMaxGap === 0 && bestSpan === kCount - 1 && bestInOrder) return;
                 }
             };
             dfs(0);
@@ -1962,7 +1977,7 @@
                 lastPos[c.wi] = c.pos;
                 if (seen === kCount) {
                     evaluatePick(lastPos);
-                    if (bestMaxGap === 0 && bestSpan === kCount - 1) break;
+                    if (bestMaxGap === 0 && bestSpan === kCount - 1 && bestInOrder) break;
                 }
             }
         }
@@ -2067,12 +2082,14 @@
         }
 
         const W = cfg.weights;
-        let activeWeight = 0;
-        if (nS > 0) activeWeight += W.structures;
-        if (nM > 0) activeWeight += W.materials;
-        if (nL > 0) activeWeight += W.locations;
-        if (nA > 0) activeWeight += W.actions;
-        if (nP > 0) activeWeight += W.specs;
+        const sumItemWords = (arr) =>
+            arr.reduce((acc, it) => acc + Math.max(1, it && Array.isArray(it.words) ? it.words.length : 1), 0);
+        const wS = nS > 0 ? W.structures * sumItemWords(structures) : 0;
+        const wM = nM > 0 ? W.materials * sumItemWords(materials) : 0;
+        const wL = nL > 0 ? W.locations * sumItemWords(locations) : 0;
+        const wA = nA > 0 ? W.actions * sumItemWords(actions) : 0;
+        const wP = nP > 0 ? W.specs * sumItemWords(specs) : 0;
+        const activeWeight = wS + wM + wL + wA + wP;
         if (activeWeight <= 0) return null;
 
         const pagePreFilterTerms = [];
@@ -2097,10 +2114,23 @@
             nL,
             nA,
             nP,
+            wS,
+            wM,
+            wL,
+            wA,
+            wP,
             activeWeight,
             pagePreFilterTerms,
             minTrailingPrefixLen: cleanTokens.length >= 2 ? 1 : 3
         };
+    }
+
+    function applyClusterGapCap(scorePct, maxGap, gap3HasNumber, tiers) {
+        if (maxGap > 3) return Math.min(scorePct, tiers.medium);
+        if (maxGap === 3) return Math.min(scorePct, gap3HasNumber ? 65 : 60);
+        if (maxGap === 2) return Math.min(scorePct, Math.min(tiers.exact - 1, Math.max(tiers.high, 75)));
+        if (maxGap === 1) return Math.min(scorePct, Math.min(tiers.exact - 1, Math.max(tiers.high, 85)));
+        return scorePct;
     }
 
     function evaluateBoqLineWithQuerySpec(block, cLine, pageNum, qSpec, cfg) {
@@ -2117,6 +2147,11 @@
             nL,
             nA,
             nP,
+            wS,
+            wM,
+            wL,
+            wA,
+            wP,
             activeWeight,
             minTrailingPrefixLen
         } = qSpec;
@@ -2136,16 +2171,24 @@
         let contiguousBonus = 0;
         let prefixPenalty = 0;
         const allWordPosLists = [];
+        const allWordWeights = [];
+        const allChosenTiFallback = [];
         const allOrigIdxSet = new Set();
         const allMatchedUnaccSet = new Set();
 
-        const collectMatch = (mRes) => {
+        const collectMatch = (mRes, wordWeight = 0) => {
             accExactBonus += mRes.accExactCount;
             if (mRes.isContiguous) contiguousBonus += 1;
             if (mRes.usedPrefix) prefixPenalty += 1;
             if (Array.isArray(mRes.posLists)) {
                 for (let pi2 = 0; pi2 < mRes.posLists.length; pi2++) {
                     allWordPosLists.push(mRes.posLists[pi2]);
+                    allWordWeights.push(wordWeight);
+                }
+            }
+            if (Array.isArray(mRes.chosenTi)) {
+                for (let ci2 = 0; ci2 < mRes.chosenTi.length; ci2++) {
+                    allChosenTiFallback.push(mRes.chosenTi[ci2]);
                 }
             }
             mRes.origIndices.forEach((idx) => allOrigIdxSet.add(idx));
@@ -2163,35 +2206,31 @@
                     minTrailingPrefixLen
                 );
                 structResults.push(sRes);
-                if (sRes) {
-                    matchedStructCount++;
-                    collectMatch(sRes);
-                }
+                if (sRes) matchedStructCount++;
             }
             if (matchedStructCount === 0) return null;
 
-            if (nS === 1) {
-                earnedPoints += W.structures;
-            } else {
-                const primaryW = W.structures * primaryRatio;
-                const secondaryW = (W.structures * (1 - primaryRatio)) / (nS - 1);
-                if (structResults[0]) earnedPoints += primaryW;
-                for (let si = 1; si < nS; si++) {
-                    if (structResults[si]) earnedPoints += secondaryW;
-                }
+            const primaryW = nS === 1 ? wS : wS * primaryRatio;
+            const secondaryW = nS > 1 ? (wS * (1 - primaryRatio)) / (nS - 1) : 0;
+            for (let si = 0; si < nS; si++) {
+                const sRes = structResults[si];
+                if (!sRes) continue;
+                const itemW = si === 0 ? primaryW : secondaryW;
+                const sWordCount = Math.max(1, structures[si].words ? structures[si].words.length : 1);
+                earnedPoints += itemW;
+                collectMatch(sRes, itemW / sWordCount);
             }
         }
 
         const secondaryCategories = [
-            { items: materials, weight: W.materials },
-            { items: locations, weight: W.locations },
-            { items: actions, weight: W.actions },
-            { items: specs, weight: W.specs }
+            { items: materials, unitWeight: W.materials },
+            { items: locations, unitWeight: W.locations },
+            { items: actions, unitWeight: W.actions },
+            { items: specs, unitWeight: W.specs }
         ];
         for (let ci = 0; ci < secondaryCategories.length; ci++) {
-            const { items, weight } = secondaryCategories[ci];
+            const { items, unitWeight } = secondaryCategories[ci];
             if (items.length === 0) continue;
-            let matchedCount = 0;
             for (let ii = 0; ii < items.length; ii++) {
                 const res = matchWordsInCompiledLine(
                     items[ii].words,
@@ -2200,37 +2239,82 @@
                     minTrailingPrefixLen
                 );
                 if (res) {
-                    matchedCount++;
-                    collectMatch(res);
+                    const itemWords = Math.max(1, items[ii].words ? items[ii].words.length : 1);
+                    earnedPoints += unitWeight * itemWords;
+                    collectMatch(res, unitWeight);
                 }
             }
-            earnedPoints += weight * (matchedCount / items.length);
         }
 
         const rawPct = (earnedPoints / activeWeight) * 100;
         let scorePct = Math.round(rawPct);
         if (scorePct < tiers.medium) return null;
 
-        const clusterInfo = findTightestMatchedCluster(allWordPosLists, cLine.synTokens, cLine.origTokens);
+        const origToks = cLine.origTokens;
+        const clusterInfo = findTightestMatchedCluster(allWordPosLists, cLine.synTokens, origToks);
+        let overrideChosenTi = null;
+
         if (allWordPosLists.length >= 2) {
             if (clusterInfo.minMaxGap > MAX_MATCH_GAP_WORDS) {
-                scorePct = Math.min(scorePct, tiers.medium);
-            } else if (clusterInfo.minMaxGap === 3) {
-                scorePct = Math.min(scorePct, clusterInfo.gap3HasNumber ? 65 : 60);
-            } else if (clusterInfo.minMaxGap === 2) {
-                scorePct = Math.min(scorePct, Math.min(tiers.exact - 1, Math.max(tiers.high, 75)));
+                let cappedFull = Math.min(scorePct, tiers.medium);
+                if (Array.isArray(clusterInfo.chosenTi) && clusterInfo.chosenTi.length >= 2) {
+                    const slotEntries = clusterInfo.chosenTi
+                        .map((ti, slotIdx) => {
+                            const st = cLine.synTokens[ti];
+                            const oi =
+                                st && Array.isArray(st.origIndices) && st.origIndices.length > 0
+                                    ? st.origIndices[0]
+                                    : ti;
+                            return { ti, oi, w: allWordWeights[slotIdx] || 0 };
+                        })
+                        .sort((a, b) => a.oi - b.oi);
+
+                    const subClusters = [];
+                    let curSub = [slotEntries[0]];
+                    for (let si = 1; si < slotEntries.length; si++) {
+                        if (slotEntries[si].oi - slotEntries[si - 1].oi - 1 <= MAX_MATCH_GAP_WORDS) {
+                            curSub.push(slotEntries[si]);
+                        } else {
+                            subClusters.push(curSub);
+                            curSub = [slotEntries[si]];
+                        }
+                    }
+                    subClusters.push(curSub);
+
+                    let bestSubPct = cappedFull;
+                    for (let sci = 0; sci < subClusters.length; sci++) {
+                        const sub = subClusters[sci];
+                        const subEarned = sub.reduce((acc, e) => acc + e.w, 0);
+                        let subPct = Math.min(tiers.exact - 1, Math.round((subEarned / activeWeight) * 100));
+                        let subMaxGap = 0;
+                        for (let k = 1; k < sub.length; k++) {
+                            const g = Math.max(0, sub[k].oi - sub[k - 1].oi - 1);
+                            if (g > subMaxGap) subMaxGap = g;
+                        }
+                        subPct = applyClusterGapCap(subPct, subMaxGap, true, tiers);
+                        if (subPct > bestSubPct) {
+                            bestSubPct = subPct;
+                            overrideChosenTi = sub.map((e) => e.ti);
+                        }
+                    }
+                    cappedFull = bestSubPct;
+                }
+                scorePct = cappedFull;
+            } else {
+                scorePct = applyClusterGapCap(scorePct, clusterInfo.minMaxGap, clusterInfo.gap3HasNumber, tiers);
             }
         }
 
-        const tierPct = scorePct >= tiers.exact ? 100 : scorePct >= tiers.high ? 75 : 50;
+        const effectiveChosenTi = overrideChosenTi || clusterInfo.chosenTi;
+        if (scorePct < tiers.medium) return null;
 
-        const origToks = cLine.origTokens;
+        const tierPct = scorePct >= tiers.exact ? 100 : scorePct >= tiers.high ? 75 : 50;
         let sortedOrigIdx = [];
         const tightMatchedUnaccSet = new Set();
-        if (clusterInfo.chosenTi && clusterInfo.chosenTi.length > 0) {
+        if (effectiveChosenTi && effectiveChosenTi.length > 0) {
             const tightOrigSet = new Set();
-            for (let ci = 0; ci < clusterInfo.chosenTi.length; ci++) {
-                const st = cLine.synTokens[clusterInfo.chosenTi[ci]];
+            for (let ci = 0; ci < effectiveChosenTi.length; ci++) {
+                const st = cLine.synTokens[effectiveChosenTi[ci]];
                 if (st && st.origIndices) {
                     st.origIndices.forEach((oi) => {
                         tightOrigSet.add(oi);
@@ -2255,9 +2339,12 @@
             sliceEnd = runEnd;
         }
 
+        const keptOrigIdx = sortedOrigIdx.filter((oi) => oi >= sliceStart && oi <= sliceEnd);
         const keyText = block.raw.slice(origToks[sliceStart].start, origToks[sliceEnd].end);
-        const spanPenalty = Math.max(0, sliceEnd - sliceStart + 1 - sortedOrigIdx.length);
+        const matchedRanges = keptOrigIdx.map((oi) => [origToks[oi].start, origToks[oi].end]);
+        const spanPenalty = Math.max(0, sliceEnd - sliceStart + 1 - keptOrigIdx.length);
         const lineScore = scorePct * 1000 + accExactBonus * 2 + contiguousBonus * 5 - spanPenalty - prefixPenalty * 2;
+        const usedSynTi = effectiveChosenTi && effectiveChosenTi.length > 0 ? effectiveChosenTi : allChosenTiFallback;
 
         return {
             pct: tierPct,
@@ -2268,8 +2355,206 @@
             contextLine: block.raw,
             matchedWords:
                 tightMatchedUnaccSet.size > 0 ? Array.from(tightMatchedUnaccSet) : Array.from(allMatchedUnaccSet),
+            matchedRanges: matchedRanges,
+            usedSynTi: usedSynTi,
             score: lineScore
         };
+    }
+
+    function evaluateSecondaryClustersOnLine(block, cLine, pageNum, qSpec, cfg, initialBlockedTiSet) {
+        const { structures, materials, locations, actions, specs, nS, wS, activeWeight, cleanTokens } = qSpec;
+        const W = cfg.weights;
+        const primaryRatio = cfg.multi_structure_primary_ratio;
+        const tiers = cfg.tiers;
+        const origToks = cLine.origTokens;
+        const MAX_MATCH_GAP_WORDS = 3;
+
+        const queryItems = [];
+        if (nS > 0) {
+            const primaryW = nS === 1 ? wS : wS * primaryRatio;
+            const secondaryW = nS > 1 ? (wS * (1 - primaryRatio)) / (nS - 1) : 0;
+            for (let si = 0; si < nS; si++) {
+                const words = structures[si].words || [];
+                const itemW = si === 0 ? primaryW : secondaryW;
+                queryItems.push({
+                    cat: "structures",
+                    words: words,
+                    unitWeight: itemW / Math.max(1, words.length)
+                });
+            }
+        }
+        [
+            { cat: "materials", items: materials, uw: W.materials },
+            { cat: "locations", items: locations, uw: W.locations },
+            { cat: "actions", items: actions, uw: W.actions },
+            { cat: "specs", items: specs, uw: W.specs }
+        ].forEach(({ cat, items, uw }) => {
+            for (let i = 0; i < items.length; i++) {
+                queryItems.push({ cat, words: items[i].words || [], unitWeight: uw });
+            }
+        });
+
+        const blocked = new Set(initialBlockedTiSet);
+        const results = [];
+
+        for (let iter = 0; iter < 4; iter++) {
+            const wordSlots = [];
+            let maxPossible = 0;
+
+            for (let qi = 0; qi < queryItems.length; qi++) {
+                const qItem = queryItems[qi];
+                const words = qItem.words;
+                for (let wi = 0; wi < words.length; wi++) {
+                    const w = words[wi];
+                    const positions = [];
+                    for (let ti = 0; ti < cLine.synTokens.length; ti++) {
+                        if (blocked.has(ti)) continue;
+                        const bt = cLine.synTokens[ti];
+                        if (bt.abbrGroupId > 0 && words.length < 2) continue;
+                        const blockUnaccOnProtected = bt.lockedAcc && hasVietnameseDiacritics(w.acc);
+                        if (bt.normAcc === w.acc) {
+                            positions.push({ ti, exactAcc: true });
+                        } else if (!blockUnaccOnProtected && bt.normUnacc === w.unacc) {
+                            positions.push({ ti, exactAcc: false });
+                        }
+                    }
+                    if (positions.length > 0) {
+                        maxPossible += qItem.unitWeight;
+                        wordSlots.push({
+                            cat: qItem.cat,
+                            itemIdx: qi,
+                            itemWordCount: words.length,
+                            unitWeight: qItem.unitWeight,
+                            positions: positions
+                        });
+                    }
+                }
+            }
+
+            if (wordSlots.length === 0) break;
+            if (Math.round((maxPossible / activeWeight) * 100) < tiers.medium) break;
+
+            const clusterInfo = findTightestMatchedCluster(
+                wordSlots.map((ws) => ws.positions),
+                cLine.synTokens,
+                origToks
+            );
+            const pickedTis = wordSlots.length === 1 ? [wordSlots[0].positions[0].ti] : clusterInfo.chosenTi || [];
+            if (pickedTis.length === 0) break;
+
+            const pickedOrigSet = new Set();
+            for (let i = 0; i < pickedTis.length; i++) {
+                const st = cLine.synTokens[pickedTis[i]];
+                if (st && st.origIndices) st.origIndices.forEach((oi) => pickedOrigSet.add(oi));
+            }
+            const allSortedOrig = Array.from(pickedOrigSet).sort((a, b) => a - b);
+            if (allSortedOrig.length === 0) break;
+
+            let sliceStart = allSortedOrig[0];
+            let sliceEnd = allSortedOrig[allSortedOrig.length - 1];
+            if (sliceEnd - sliceStart > 12) {
+                const [runStart, runEnd] = findLongestContiguousRun(allSortedOrig);
+                sliceStart = runStart;
+                sliceEnd = runEnd;
+            }
+
+            const survivingOrig = allSortedOrig.filter((oi) => oi >= sliceStart && oi <= sliceEnd);
+            const usedSynTi = [];
+            const survivingSlots = [];
+            const matchedUnaccSet = new Set();
+            let accExactBonus = 0;
+
+            for (let i = 0; i < wordSlots.length; i++) {
+                const ti = pickedTis[i];
+                const st = cLine.synTokens[ti];
+                if (!st || !st.origIndices || !st.origIndices.some((oi) => oi >= sliceStart && oi <= sliceEnd)) {
+                    continue;
+                }
+                usedSynTi.push(ti);
+                survivingSlots.push(wordSlots[i]);
+                const pObj = wordSlots[i].positions.find((p) => p.ti === ti);
+                if (pObj && pObj.exactAcc) accExactBonus++;
+                st.origIndices.forEach((oi) => {
+                    if (origToks[oi] && origToks[oi].normUnacc) matchedUnaccSet.add(origToks[oi].normUnacc);
+                });
+            }
+
+            if (usedSynTi.length === 0) break;
+            usedSynTi.forEach((ti) => blocked.add(ti));
+
+            const structHitsByItem = new Map();
+            const hitsByItem = new Map();
+            let earnedPoints = 0;
+            for (let i = 0; i < survivingSlots.length; i++) {
+                const sl = survivingSlots[i];
+                earnedPoints += sl.unitWeight;
+                hitsByItem.set(sl.itemIdx, (hitsByItem.get(sl.itemIdx) || 0) + 1);
+                if (sl.cat === "structures") {
+                    structHitsByItem.set(sl.itemIdx, (structHitsByItem.get(sl.itemIdx) || 0) + 1);
+                }
+            }
+
+            let hasStructMatch = nS === 0;
+            if (nS > 0) {
+                for (const [itemIdx, hits] of structHitsByItem.entries()) {
+                    const req = Math.ceil(queryItems[itemIdx].words.length / 2);
+                    if (hits >= req) {
+                        hasStructMatch = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasStructMatch) continue;
+            if (cleanTokens.length >= 2 && nS === 0 && survivingSlots.length < 2) continue;
+
+            let hasPartialPhrase = survivingSlots.length < cleanTokens.length;
+            if (!hasPartialPhrase) {
+                for (const [itemIdx, hits] of hitsByItem.entries()) {
+                    if (hits < queryItems[itemIdx].words.length) {
+                        hasPartialPhrase = true;
+                        break;
+                    }
+                }
+            }
+
+            let scorePct = Math.round((earnedPoints / activeWeight) * 100);
+            if (scorePct < tiers.medium) continue;
+
+            if (survivingSlots.length >= 2) {
+                scorePct = applyClusterGapCap(scorePct, clusterInfo.minMaxGap, clusterInfo.gap3HasNumber, tiers);
+            }
+            if (hasPartialPhrase) {
+                scorePct = Math.min(scorePct, tiers.exact - 1);
+            }
+            if (scorePct < tiers.medium) continue;
+
+            const tierPct = scorePct >= tiers.exact ? 100 : scorePct >= tiers.high ? 75 : 50;
+            const keyText = block.raw.slice(origToks[sliceStart].start, origToks[sliceEnd].end);
+            const matchedRanges = survivingOrig.map((oi) => [origToks[oi].start, origToks[oi].end]);
+            const spanPenalty = Math.max(0, sliceEnd - sliceStart + 1 - survivingOrig.length);
+            const lineScore = scorePct * 1000 + accExactBonus * 2 - spanPenalty;
+
+            results.push({
+                pct: tierPct,
+                scorePct: scorePct,
+                keyText: keyText,
+                normKey: normalizePl01SearchStr(keyText),
+                pageNum: pageNum,
+                contextLine: block.raw,
+                matchedWords: Array.from(matchedUnaccSet),
+                matchedRanges: matchedRanges,
+                score: lineScore
+            });
+        }
+
+        return results;
+    }
+
+    function evaluateBoqLineClustersWithQuerySpec(block, cLine, pageNum, qSpec, cfg) {
+        const primary = evaluateBoqLineWithQuerySpec(block, cLine, pageNum, qSpec, cfg);
+        const blocked = new Set(primary && Array.isArray(primary.usedSynTi) ? primary.usedSynTi : []);
+        const secondaryList = evaluateSecondaryClustersOnLine(block, cLine, pageNum, qSpec, cfg, blocked);
+        return primary ? [primary, ...secondaryList] : secondaryList;
     }
 
     function matchSinglePl01Record(record, rawQuery) {
@@ -2335,21 +2620,24 @@
                 const cLine = getCompiledBoqLine(block);
                 if (cLine.synTokens.length === 0) continue;
 
-                let bestLineMatch = null;
+                const bestByRange = new Map();
                 for (let sIdx = 0; sIdx < activeSpecsOnPage.length; sIdx++) {
                     const qs = activeSpecsOnPage[sIdx];
                     const targetLineView = qs.isRawSpec ? cLine.rawView || cLine : cLine;
-                    const cand = evaluateBoqLineWithQuerySpec(block, targetLineView, page.pageNum, qs, cfg);
-                    if (
-                        cand &&
-                        (!bestLineMatch ||
-                            cand.pct > bestLineMatch.pct ||
-                            (cand.pct === bestLineMatch.pct && cand.score > bestLineMatch.score))
-                    ) {
-                        bestLineMatch = cand;
+                    const cands = evaluateBoqLineClustersWithQuerySpec(block, targetLineView, page.pageNum, qs, cfg);
+                    for (let cIdx = 0; cIdx < cands.length; cIdx++) {
+                        const cand = cands[cIdx];
+                        const rSig =
+                            Array.isArray(cand.matchedRanges) && cand.matchedRanges.length > 0
+                                ? cand.matchedRanges.map((r) => `${r[0]}:${r[1]}`).join(",")
+                                : cand.normKey;
+                        const prev = bestByRange.get(rSig);
+                        if (!prev || cand.pct > prev.pct || (cand.pct === prev.pct && cand.score > prev.score)) {
+                            bestByRange.set(rSig, cand);
+                        }
                     }
                 }
-                if (bestLineMatch) rawMatches.push(bestLineMatch);
+                bestByRange.forEach((m) => rawMatches.push(m));
             }
         }
 
@@ -2379,6 +2667,7 @@
                     bestContextLine: m.contextLine,
                     bestContextScore: m.score,
                     matchedWords: m.matchedWords,
+                    matchedRanges: m.matchedRanges,
                     distinctContexts: new Set([m.contextLine]),
                     distinctAccKeys: new Map([[mAccKey, m.keyText]])
                 });
@@ -2398,6 +2687,7 @@
                     g.bestPage = m.pageNum;
                     g.bestContextLine = m.contextLine;
                     g.matchedWords = m.matchedWords;
+                    g.matchedRanges = m.matchedRanges;
                 }
             }
         });
@@ -2427,6 +2717,7 @@
                 bestContextLine: g.bestContextLine,
                 displayContextLine: fixPl01OcrDisplayText(g.bestContextLine),
                 matchedWords: g.matchedWords,
+                matchedRanges: g.matchedRanges,
                 extraLocations: Math.max(0, g.distinctContexts.size - 1)
             };
         });

@@ -1268,7 +1268,7 @@
             .replace(/"/g, "&quot;");
     }
 
-    function highlightPl01ContextHtml(line, matchedWords, rawQuery) {
+    function highlightPl01ContextHtml(line, matchedWords, rawQuery, matchedRanges) {
         const matchedArr = Array.isArray(matchedWords) ? matchedWords.filter(Boolean) : [];
         const cleanQ = BV.pl01Index ? BV.pl01Index.normalize(rawQuery) : "";
         const qWords = cleanQ ? cleanQ.split(" ").filter(Boolean) : [];
@@ -1276,12 +1276,23 @@
         if (targetWords.length === 0) return escapePl01Html(line);
 
         const isSingleWord = qWords.length <= 1;
-        const parts = String(line || "").split(/((?:[A-Za-z0-9\u00C0-\u024F\u1E00-\u1EFF]|(?<=\d)[.,](?=\d))+)/);
+        const useExactRanges = !isSingleWord && Array.isArray(matchedRanges) && matchedRanges.length > 0;
+        const rawLine = String(line || "");
+        const parts = rawLine.split(/((?:[A-Za-z0-9\u00C0-\u024F\u1E00-\u1EFF]|(?<=\d)[.,](?=\d))+)/);
+        let cursor = 0;
         return parts
             .map((part) => {
+                const start = cursor;
+                const end = cursor + part.length;
+                cursor = end;
                 if (!/[A-Za-z0-9\u00C0-\u024F\u1E00-\u1EFF]/.test(part)) return escapePl01Html(part);
-                const normPart = BV.pl01Index ? BV.pl01Index.normalize(part) : part.toLowerCase();
-                const hit = targetWords.some((tw) => (isSingleWord ? normPart.startsWith(tw) : normPart === tw));
+                let hit = false;
+                if (useExactRanges) {
+                    hit = matchedRanges.some((r) => Array.isArray(r) && start < r[1] && end > r[0]);
+                } else {
+                    const normPart = BV.pl01Index ? BV.pl01Index.normalize(part) : part.toLowerCase();
+                    hit = targetWords.some((tw) => (isSingleWord ? normPart.startsWith(tw) : normPart === tw));
+                }
                 return hit ? `<mark class="pl01-ctx-hl">${escapePl01Html(part)}</mark>` : escapePl01Html(part);
             })
             .join("");
@@ -1449,7 +1460,8 @@
                 const ctxHtml = highlightPl01ContextHtml(
                     g.displayContextLine || g.bestContextLine,
                     g.matchedWords,
-                    sec.query || ctx.rawQuery
+                    sec.query || ctx.rawQuery,
+                    g.matchedRanges
                 );
 
                 htmlParts.push(`
