@@ -2394,6 +2394,14 @@
             }
         });
 
+        const initialBlockedOrigSet = new Set();
+        initialBlockedTiSet.forEach((ti) => {
+            const st = cLine.synTokens[ti];
+            if (st && Array.isArray(st.origIndices)) {
+                st.origIndices.forEach((oi) => initialBlockedOrigSet.add(oi));
+            }
+        });
+
         const blocked = new Set(initialBlockedTiSet);
         const results = [];
 
@@ -2505,7 +2513,9 @@
                 }
             }
             if (!hasStructMatch) continue;
-            if (cleanTokens.length >= 2 && nS === 0 && survivingSlots.length < 2) continue;
+            if (cleanTokens.length >= 2 && (nS === 0 || initialBlockedTiSet.size > 0) && survivingSlots.length < 2) {
+                continue;
+            }
 
             let hasPartialPhrase = survivingSlots.length < cleanTokens.length;
             if (!hasPartialPhrase) {
@@ -2515,6 +2525,28 @@
                         break;
                     }
                 }
+            }
+
+            // Tránh tạo match phụ khi phần dư chỉ là từ lặp/cụm dở dang dính liền ngay cạnh cụm chính
+            if (initialBlockedOrigSet.size > 0 && hasPartialPhrase) {
+                let touchesPrimaryPhrase = false;
+                for (let si = 0; si < survivingOrig.length && !touchesPrimaryPhrase; si++) {
+                    const oi = survivingOrig[si];
+                    for (const bOi of initialBlockedOrigSet) {
+                        if (Math.abs(oi - bOi) <= 1) {
+                            const leftOi = Math.min(oi, bOi);
+                            const rightOi = Math.max(oi, bOi);
+                            if (
+                                leftOi === rightOi ||
+                                /^\s*$/.test(block.raw.slice(origToks[leftOi].end, origToks[rightOi].start))
+                            ) {
+                                touchesPrimaryPhrase = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (touchesPrimaryPhrase) continue;
             }
 
             let scorePct = Math.round((earnedPoints / activeWeight) * 100);
@@ -2552,6 +2584,7 @@
 
     function evaluateBoqLineClustersWithQuerySpec(block, cLine, pageNum, qSpec, cfg) {
         const primary = evaluateBoqLineWithQuerySpec(block, cLine, pageNum, qSpec, cfg);
+        if (qSpec.hasQuotes && !primary) return [];
         const blocked = new Set(primary && Array.isArray(primary.usedSynTi) ? primary.usedSynTi : []);
         const secondaryList = evaluateSecondaryClustersOnLine(block, cLine, pageNum, qSpec, cfg, blocked);
         return primary ? [primary, ...secondaryList] : secondaryList;
@@ -2573,9 +2606,23 @@
         const cfg = PL01_DICT_STATE.scoring;
         const variantStrings = expandPl01QueryVariants(rawQuery);
         const querySpecs = variantStrings.map((vs) => buildCompiledPl01QuerySpec(vs, cfg, true)).filter(Boolean);
+        const anySynHasStruct = querySpecs.some((qs) => qs.nS > 0);
+        const synUnaccSet = new Set();
+        for (let i = 0; i < querySpecs.length; i++) {
+            const toks = querySpecs[i].cleanTokens || [];
+            for (let j = 0; j < toks.length; j++) {
+                if (toks[j] && toks[j].normUnacc) synUnaccSet.add(toks[j].normUnacc);
+            }
+        }
         const rawSpec = buildCompiledPl01QuerySpec(rawQuery, cfg, false);
         if (rawSpec) {
-            querySpecs.push(rawSpec);
+            rawSpec.requireRawOnlyTokens =
+                anySynHasStruct && rawSpec.nS === 0
+                    ? rawSpec.cleanTokens.map((t) => t.normUnacc).filter((u) => !synUnaccSet.has(u))
+                    : [];
+            if (!(anySynHasStruct && rawSpec.nS === 0 && rawSpec.requireRawOnlyTokens.length === 0)) {
+                querySpecs.push(rawSpec);
+            }
         }
         if (querySpecs.length === 0) return null;
 
@@ -2627,6 +2674,16 @@
                     const cands = evaluateBoqLineClustersWithQuerySpec(block, targetLineView, page.pageNum, qs, cfg);
                     for (let cIdx = 0; cIdx < cands.length; cIdx++) {
                         const cand = cands[cIdx];
+                        if (
+                            qs.isRawSpec &&
+                            Array.isArray(qs.requireRawOnlyTokens) &&
+                            qs.requireRawOnlyTokens.length > 0
+                        ) {
+                            const mw = Array.isArray(cand.matchedWords) ? cand.matchedWords : [];
+                            if (!qs.requireRawOnlyTokens.some((u) => mw.includes(u))) {
+                                continue;
+                            }
+                        }
                         const rSig =
                             Array.isArray(cand.matchedRanges) && cand.matchedRanges.length > 0
                                 ? cand.matchedRanges.map((r) => `${r[0]}:${r[1]}`).join(",")
@@ -2637,7 +2694,29 @@
                         }
                     }
                 }
-                bestByRange.forEach((m) => rawMatches.push(m));
+                const lineCands = Array.from(bestByRange.values());
+                lineCands.sort(
+                    (a, b) =>
+                        b.pct - a.pct ||
+                        b.score - a.score ||
+                        (b.matchedRanges ? b.matchedRanges.length : 0) - (a.matchedRanges ? a.matchedRanges.length : 0)
+                );
+                const keptLineCands = [];
+                for (let li = 0; li < lineCands.length; li++) {
+                    const cand = lineCands[li];
+                    const cRanges = Array.isArray(cand.matchedRanges) ? cand.matchedRanges : [];
+                    const overlaps =
+                        cRanges.length > 0 &&
+                        keptLineCands.some(
+                            (k) =>
+                                Array.isArray(k.matchedRanges) &&
+                                k.matchedRanges.some(([s2, e2]) => cRanges.some(([s1, e1]) => s1 < e2 && e1 > s2))
+                        );
+                    if (!overlaps) {
+                        keptLineCands.push(cand);
+                        rawMatches.push(cand);
+                    }
+                }
             }
         }
 
