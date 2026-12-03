@@ -254,56 +254,161 @@ function callCloudVisionApiBatch(imagesBase64Array) {
         angle270 = 0;
       const rawWords = [];
 
+      const getVerticesBBox_ = function (vertices) {
+        if (!vertices || vertices.length === 0) return null;
+        let minX = null,
+          minY = null,
+          maxX = null,
+          maxY = null;
+        for (let i = 0; i < vertices.length; i++) {
+          const vx = vertices[i].x || 0;
+          const vy = vertices[i].y || 0;
+          if (minX === null || vx < minX) minX = vx;
+          if (minY === null || vy < minY) minY = vy;
+          if (maxX === null || vx > maxX) maxX = vx;
+          if (maxY === null || vy > maxY) maxY = vy;
+        }
+        return minX === null ? null : { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
+      };
+
+      const shouldDropLowConfSingleLetter_ = function (trimmedText, wordConf) {
+        const isSingleLetter = trimmedText.length === 1 && /^[A-Za-zÀ-ỹ]$/.test(trimmedText);
+        if (!isSingleLetter) return false;
+        const hasAccent = removeDiacriticsLower_Viewer_(trimmedText) !== trimmedText.toLowerCase();
+        return wordConf < (hasAccent ? 0.2 : 0.25);
+      };
+
       pObj.blocks.forEach(function (b) {
         b.paragraphs.forEach(function (p) {
           p.words.forEach(function (w) {
-            const str = w.symbols
-              .map(function (s) {
-                return s.text;
-              })
-              .join("");
-            const trimmedStr = str.trim();
-            if (!trimmedStr) return;
-            const conf = typeof w.confidence === "number" ? w.confidence : 1;
-            const isSingleLetter = trimmedStr.length === 1 && /^[A-Za-zÀ-ỹ]$/.test(trimmedStr);
-            const hasAccent = isSingleLetter && removeDiacriticsLower_Viewer_(trimmedStr) !== trimmedStr.toLowerCase();
-            if (isSingleLetter && conf < (hasAccent ? 0.2 : 0.25)) {
-              return;
-            }
-            const v = w.boundingBox.vertices || [];
+            const syms = w.symbols || [];
+            if (syms.length === 0) return;
+
+            const v = (w.boundingBox && w.boundingBox.vertices) || [];
+            let isHoriz = true;
+            let votedDir = 0;
             if (v.length >= 2 && v[0] && v[1]) {
               const dx = (v[1].x || 0) - (v[0].x || 0);
               const dy = (v[1].y || 0) - (v[0].y || 0);
-              if (Math.abs(dx) >= Math.abs(dy)) {
-                if (dx >= 0) angle0++;
-                else angle180++;
+              isHoriz = Math.abs(dx) >= Math.abs(dy);
+              if (isHoriz) {
+                votedDir = dx >= 0 ? 0 : 180;
               } else {
-                if (dy > 0) angle90++;
-                else angle270++;
+                votedDir = dy > 0 ? 90 : 270;
               }
             }
 
-            let minX = null,
-              minY = null,
-              maxX = null,
-              maxY = null;
-            for (let i = 0; i < v.length; i++) {
-              const vx = v[i].x || 0;
-              const vy = v[i].y || 0;
-              if (minX === null || vx < minX) minX = vx;
-              if (minY === null || vy < minY) minY = vy;
-              if (maxX === null || vx > maxX) maxX = vx;
-              if (maxY === null || vy > maxY) maxY = vy;
+            // Tách word khi Vision gom nhầm 2 ký tự/từ cách nhau qua vách cột (vd: "V" + "VÁCH" -> "VVÁCH")
+            const symbolGroups = [];
+            let curGroup = [];
+            for (let si = 0; si < syms.length; si++) {
+              const s = syms[si];
+              const sBox = s.boundingBox && s.boundingBox.vertices ? getVerticesBBox_(s.boundingBox.vertices) : null;
+              if (curGroup.length > 0) {
+                const prevBox = curGroup[curGroup.length - 1].box;
+                if (prevBox && sBox) {
+                  let gap = 0;
+                  let charH = 4;
+                  if (isHoriz) {
+                    gap = Math.max(sBox.minX - prevBox.maxX, prevBox.minX - sBox.maxX);
+                    charH = Math.max(4, (prevBox.maxY - prevBox.minY + (sBox.maxY - sBox.minY)) / 2);
+                  } else {
+                    gap = Math.max(sBox.minY - prevBox.maxY, prevBox.minY - sBox.maxY);
+                    charH = Math.max(4, (prevBox.maxX - prevBox.minX + (sBox.maxX - sBox.minX)) / 2);
+                  }
+                  if (gap > Math.max(6, charH * 0.6)) {
+                    symbolGroups.push(curGroup);
+                    curGroup = [];
+                  }
+                }
+              }
+              curGroup.push({ sym: s, box: sBox });
+            }
+            if (curGroup.length > 0) symbolGroups.push(curGroup);
+
+            const wordConf = typeof w.confidence === "number" ? w.confidence : 1;
+            const voteAngle_ = function () {
+              if (v.length >= 2 && v[0] && v[1]) {
+                if (votedDir === 0) angle0++;
+                else if (votedDir === 90) angle90++;
+                else if (votedDir === 180) angle180++;
+                else angle270++;
+              }
+            };
+
+            if (symbolGroups.length <= 1) {
+              const str = syms
+                .map(function (s) {
+                  return s.text;
+                })
+                .join("");
+              const trimmedStr = str.trim();
+              if (!trimmedStr || shouldDropLowConfSingleLetter_(trimmedStr, wordConf)) return;
+              voteAngle_();
+              const wBox = getVerticesBBox_(v) || { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+              rawWords.push({
+                str: str,
+                x: wBox.minX,
+                y: wBox.minY,
+                w: Math.max(1, wBox.maxX - wBox.minX),
+                h: Math.max(1, wBox.maxY - wBox.minY),
+                conf: wordConf
+              });
+              return;
             }
 
-            rawWords.push({
-              str: str,
-              x: minX || 0,
-              y: minY || 0,
-              w: Math.max(1, (maxX || 0) - (minX || 0)),
-              h: Math.max(1, (maxY || 0) - (minY || 0)),
-              conf: conf
-            });
+            let anyGroupKept = false;
+            for (let gi = 0; gi < symbolGroups.length; gi++) {
+              const grp = symbolGroups[gi];
+              const grpStr = grp
+                .map(function (g) {
+                  return g.sym.text;
+                })
+                .join("");
+              const grpTrimmed = grpStr.trim();
+              if (!grpTrimmed) continue;
+
+              let confSum = 0;
+              let confCnt = 0;
+              let minX = null,
+                minY = null,
+                maxX = null,
+                maxY = null;
+              for (let k = 0; k < grp.length; k++) {
+                const sConf = grp[k].sym.confidence;
+                if (typeof sConf === "number") {
+                  confSum += sConf;
+                  confCnt++;
+                }
+                const gb = grp[k].box;
+                if (gb) {
+                  if (minX === null || gb.minX < minX) minX = gb.minX;
+                  if (minY === null || gb.minY < minY) minY = gb.minY;
+                  if (maxX === null || gb.maxX > maxX) maxX = gb.maxX;
+                  if (maxY === null || gb.maxY > maxY) maxY = gb.maxY;
+                }
+              }
+
+              const grpConf = confCnt > 0 ? confSum / confCnt : wordConf;
+              if (shouldDropLowConfSingleLetter_(grpTrimmed, grpConf)) continue;
+
+              anyGroupKept = true;
+              const fallbackBox = minX === null ? getVerticesBBox_(v) : null;
+              const fx0 = minX !== null ? minX : fallbackBox ? fallbackBox.minX : 0;
+              const fy0 = minY !== null ? minY : fallbackBox ? fallbackBox.minY : 0;
+              const fx1 = maxX !== null ? maxX : fallbackBox ? fallbackBox.maxX : fx0;
+              const fy1 = maxY !== null ? maxY : fallbackBox ? fallbackBox.maxY : fy0;
+
+              rawWords.push({
+                str: grpStr,
+                x: fx0,
+                y: fy0,
+                w: Math.max(1, fx1 - fx0),
+                h: Math.max(1, fy1 - fy0),
+                conf: grpConf
+              });
+            }
+            if (anyGroupKept) voteAngle_();
           });
         });
       });
@@ -826,14 +931,39 @@ function isDimensionOrNumericCell_Viewer_(rawText) {
   if (!rawText) return true;
   const trimmed = String(rawText).trim();
   if (!trimmed || isStandaloneNumberOrMoney_Viewer_(trimmed)) return true;
+  const dimRe =
+    /^(?:(?:[øφdwhlr]|phi)\s*)?-?\d+(?:[.,]\d+)?(?:\s*(?:mm|cm|dm|m|m2|m3|md|kg|tan|lit|%))?(?:\s*(?:[x×*\/\-–—±+]|(?:\+-))\s*(?:(?:[øφdwhlr]|phi)\s*)?-?\d+(?:[.,]\d+)?(?:\s*(?:mm|cm|dm|m|m2|m3|md|kg|tan|lit|%))?)*$/;
   const norm = removeDiacriticsLower_Viewer_(trimmed)
     .replace(/[()[\]{}]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (!norm) return true;
-  return /^(?:(?:[øφdwhlr]|phi)\s*)?-?\d+(?:[.,]\d+)?(?:\s*(?:mm|cm|dm|m|m2|m3|md|kg|tan|lit|%))?(?:\s*(?:[x×*\/\-–—±+]|(?:\+-))\s*(?:(?:[øφdwhlr]|phi)\s*)?-?\d+(?:[.,]\d+)?(?:\s*(?:mm|cm|dm|m|m2|m3|md|kg|tan|lit|%))?)*$/.test(
-    norm
-  );
+  if (dimRe.test(norm)) return true;
+
+  // Chặn chuỗi gồm toàn số/tiền/đơn vị đo tách rời (khi nhiều cột KL/ĐG/Thành tiền bị gộp trên 1 hàng)
+  const parts = trimmed.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    let hasDigit = false;
+    const allNumericOrMeasure = parts.every(function (part) {
+      if (/\d/.test(part)) hasDigit = true;
+      if (isStandaloneNumberOrMoney_Viewer_(part)) return true;
+      const pNorm = removeDiacriticsLower_Viewer_(part)
+        .replace(/[()[\]{}]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!pNorm) return true;
+      if (
+        /^(?:m|m2|m3|md|mm|cm|dm|km|kg|tan|lit|l|cai|chiec|bo|tam|vien|cuon|thung|bao|cap|doi|goi|set|pcs|ea|lot|unit|vnd|dong|%|m2\/lop|m2\/mat|m\/lop)$/.test(
+          pNorm
+        )
+      ) {
+        return true;
+      }
+      return dimRe.test(pNorm);
+    });
+    if (hasDigit && allNumericOrMeasure) return true;
+  }
+  return false;
 }
 
 function isUnitCell_Viewer_(rawText) {
@@ -1268,7 +1398,7 @@ function extractCleanPl01PagesFromManifest_(manifest) {
   if (!apStart || apStart > total) return [];
 
   const INLINE_UNIT_NEXT_RE =
-    /^(canh|lop|lot|phu|tang|phut|gio|ngay|thang|nam|bo|chiec|cai|mat|ben|loai|phan|dot|mm|cm|m|m2|m3|md|kg|tan|lit|ong|vien|tam|thanh|cay|soi|cuon|thung|bao|cap|doi|he|bac|buoc)$/;
+    /^(canh|lop|lot|phu|tang|phut|gio|ngay|thang|nam|bo|chiec|cai|mat|ben|loai|phan|dot|mm|cm|m|m2|m3|md|kg|tan|lit|ong|vien|tam|thanh|cay|soi|cuon|thung|bao|cap|doi|he|bac|buoc|nguoi)$/;
   const STT_CELL_RE = /^(?:\d{1,4}(?:\.\d{1,2}){0,2}|[IVX]{1,4}|[A-Z]\d{0,2}|[a-z])[.)]?$/i;
 
   const resultPages = [];
@@ -1394,9 +1524,13 @@ function extractCleanPl01PagesFromManifest_(manifest) {
     if (parsedLineCells.length === 0) continue;
 
     // 4. Bóc sạch hoàn toàn cột STT trước khi dựng Histogram cột (kể cả số STT đứng lẻ giữa 2 dòng)
+    let hasSttHeader = false;
+    let sttHeaderMaxX = 0;
     if (headerCells && headerCells.length > 1) {
       const h0Norm = removeDiacriticsLower_Viewer_(headerCells[0].text).replace(/[^a-z0-9]/g, "");
       if (headerCells[0].x < pageW * 0.16 && (h0Norm === "stt" || h0Norm === "tt")) {
+        hasSttHeader = true;
+        sttHeaderMaxX = Math.max(headerCells[0].xEnd, headerCells[1].x - 2);
         headerCells = headerCells.slice(1);
       }
     }
@@ -1411,11 +1545,12 @@ function extractCleanPl01PagesFromManifest_(manifest) {
         }
       }
     }
-    let sttColMaxX = pageW * 0.16;
+    let sttColMaxX = hasSttHeader && sttHeaderMaxX > 0 ? Math.min(pageW * 0.16, sttHeaderMaxX) : pageW * 0.16;
     if (col1StartXs.length >= 2) {
       col1StartXs.sort((a, b) => a - b);
       sttColMaxX = Math.min(pageW * 0.16, col1StartXs[Math.floor(col1StartXs.length * 0.4)] - 2);
     }
+    const hasConfirmedSttCol = hasSttHeader || col1StartXs.length >= 3;
 
     const strippedLines = [];
     for (let l = 0; l < parsedLineCells.length; l++) {
@@ -1428,9 +1563,24 @@ function extractCleanPl01PagesFromManifest_(manifest) {
         const c0 = lc[0];
         const c0Compact = c0.text.replace(/\s+/g, "");
         const inSttZone = c0.x < sttColMaxX && (c0.xEnd <= sttColMaxX + 8 || lc.length > 1);
-        if (inSttZone && (STT_CELL_RE.test(c0Compact) || /^[.)]$/.test(c0Compact))) {
+        const isSttStd = STT_CELL_RE.test(c0Compact) || /^[.)]$/.test(c0Compact);
+        const isOcrDistortedStt =
+          !isSttStd &&
+          hasConfirmedSttCol &&
+          lc.length >= 2 &&
+          c0.xEnd <= sttColMaxX &&
+          c0Compact.length >= 1 &&
+          c0Compact.length <= 5 &&
+          removeDiacriticsLower_Viewer_(c0Compact) === c0Compact.toLowerCase() &&
+          /^[A-Za-z0-9.()\/-]+$/.test(c0Compact);
+        if ((inSttZone && isSttStd) || isOcrDistortedStt) {
           lineHasStt = true;
-          if (/^(?:[IVX]{1,4}|[A-Z])[.)]?$/.test(c0Compact)) lineIsGroupStt = true;
+          if (
+            /^(?:[IVX]{1,4}|[A-Z])[.)]?$/.test(c0Compact) ||
+            (isOcrDistortedStt && /^[A-Z]{1,4}[.)]?$/.test(c0Compact))
+          ) {
+            lineIsGroupStt = true;
+          }
           lc.shift();
         } else {
           break;
@@ -1450,8 +1600,23 @@ function extractCleanPl01PagesFromManifest_(manifest) {
         const gap0 = t1.x - (t0.x + t0.w);
         const avgH0 = Math.max(6, (t0.h + t1.h) / 2);
         const t1Norm = removeDiacriticsLower_Viewer_(t1.str);
+        const t1Trim = t1.str.trim();
+        const t1First = t1Trim.charAt(0);
+        const t1StartsUpper = t1First !== "" && t1First === t1First.toUpperCase() && t1First !== t1First.toLowerCase();
         if (/^\d{1,4}$/.test(s0) && gap0 <= avgH0 * 0.75 && INLINE_UNIT_NEXT_RE.test(t1Norm)) break;
-        if (t0.x < sttColMaxX || /[.)]$/.test(s0) || (t0.x < pageW * 0.16 && gap0 > Math.max(6, avgH0 * 0.85))) {
+        const isConfirmedInlineNumStt =
+          hasConfirmedSttCol &&
+          /^\d{1,4}$/.test(s0) &&
+          t1StartsUpper &&
+          !INLINE_UNIT_NEXT_RE.test(t1Norm) &&
+          t0.x < pageW * 0.18 &&
+          (t0.x <= sttColMaxX + 12 || gap0 > Math.max(4, avgH0 * 0.55));
+        if (
+          t0.x < sttColMaxX ||
+          /[.)]$/.test(s0) ||
+          (t0.x < pageW * 0.16 && gap0 > Math.max(6, avgH0 * 0.85)) ||
+          isConfirmedInlineNumStt
+        ) {
           if (/^(?:[IVX]{1,4}|[A-Z])[.)]?$/.test(s0)) lineIsGroupStt = true;
           firstItems.shift();
           sttStripped++;

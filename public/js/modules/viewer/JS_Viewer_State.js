@@ -2848,6 +2848,326 @@
         return [bestStart, bestEnd];
     }
 
+    /**
+     * Kiểm toán nhanh chất lượng dữ liệu đã index trong Index_PL01 và kết quả search #.
+     */
+    function auditPl01IndexQuality(options = {}) {
+        if (!PL01_INDEX_STATE.ready) {
+            console.warn("Index_PL01 chưa sẵn sàng. Đang đồng bộ hoặc chưa tải xong.");
+            return null;
+        }
+        if (!PL01_DICT_STATE.ready) hydratePl01DictionaryFromCache();
+
+        const allRecords = Array.from(PL01_INDEX_STATE.byFileId.values());
+        const sampleSize = Number(options.sampleSize) || 0;
+        let records = allRecords;
+        if (sampleSize > 0 && sampleSize < allRecords.length) {
+            const step = allRecords.length / sampleSize;
+            records = [];
+            for (let i = 0; i < sampleSize; i++) {
+                records.push(allRecords[Math.floor(i * step)]);
+            }
+        }
+
+        const testQueries = Array.isArray(options.queries)
+            ? options.queries
+            : [
+                  "vach thang may",
+                  "phong dem ctb",
+                  "cua chong chay",
+                  "be tong cot thep",
+                  "son lot",
+                  "tran thach cao",
+                  "vach kinh",
+                  "lat gach",
+                  "lan can",
+                  "ong thoat nuoc"
+              ];
+
+        const VALID_BOQ_PREFIXES = new Set([
+            "bt",
+            "btct",
+            "sxld",
+            "ccld",
+            "ccd",
+            "cld",
+            "pccc",
+            "mba",
+            "xlnt",
+            "wc",
+            "led",
+            "mdf",
+            "hdf",
+            "pvc",
+            "upvc",
+            "hdpe",
+            "ppr",
+            "sus",
+            "ram",
+            "dvt",
+            "stt",
+            "cnc",
+            "alu",
+            "acm",
+            "acp",
+            "mep",
+            "hvac",
+            "lam",
+            "son",
+            "op",
+            "bo",
+            "cua",
+            "cot",
+            "dam",
+            "san",
+            "mai",
+            "ham",
+            "khu",
+            "lo",
+            "be",
+            "go",
+            "tu",
+            "ke",
+            "xe",
+            "nha",
+            "pha",
+            "ba",
+            "da",
+            "do",
+            "ve",
+            "ca",
+            "co",
+            "la",
+            "ra",
+            "an",
+            "at",
+            "am",
+            "ao",
+            "ep",
+            "ke",
+            "ha",
+            "hi",
+            "so",
+            "tp",
+            "kt",
+            "kl",
+            "vl",
+            "nc",
+            "dg",
+            "tt",
+            "qc",
+            "tc",
+            "ht",
+            "td",
+            "cs",
+            "ms",
+            "dt",
+            "dv",
+            "vp",
+            "ph",
+            "va"
+        ]);
+        const NEXT_COUNTED_UNIT_RE =
+            /^(tang|lop|cua|bo|cai|mat|ben|loai|he|lan|buoc|chiec|cay|tam|truc|khoi|thang|nam|ngay|gio|phut|mm|cm|dm|m|m2|m3|md|kg|tan|lit|o|vi|diem|cum|can|phan|dot|cot|dam|vach|phong|o|lo|den|quat|van|ong|cap|soi|cuon|thung|bao|nguoi)$/;
+        const STT_LEAK_RE = /^(\d{1,3}(?:\.\d{1,2})?|[IVX]{1,4}|[A-Z]{1,2})([.)])?\s+([A-ZÀ-Ỹa-zà-ỹ]{2,})/;
+        const UNIT_ONLY_RE =
+            /^(?:m|m2|m3|md|mm|cm|dm|kg|tấn|tan|lít|lit|cái|cai|bộ|bo|chiếc|chiec|tấm|tam|viên|vien|cuộn|cuon|cây|cay|ống|ong|điểm|diem|gói|goi|\d[\d.,\s]*)$/i;
+        const TAIL_UNIT_NUM_RE =
+            /\s+(?:m2|m3|md|cái|bộ|chiếc|tấm|viên|kg|tấn)\s+\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?(?:\s+\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?){0,2}$/i;
+
+        const flaggedFiles = [];
+        const totals = {
+            totalIndexedFiles: allRecords.length,
+            auditedFiles: records.length,
+            totalLines: 0,
+            cleanFiles: 0,
+            sttLeak: 0,
+            unitOrNumLeak: 0,
+            headerLeak: 0,
+            lowLinesSuspect: 0,
+            longLineSuspect: 0,
+            searchLineDup: 0
+        };
+
+        records.forEach((rec) => {
+            const issues = { sttLeak: [], unitOrNumLeak: [], headerLeak: [], longLineSuspect: [], searchLineDup: [] };
+            let recLines = 0;
+
+            (rec.pages || []).forEach((p) => {
+                (p.lines || []).forEach((blk) => {
+                    const raw = String(blk.raw || "").trim();
+                    if (!raw) return;
+                    recLines++;
+                    totals.totalLines++;
+
+                    const mStt = raw.match(STT_LEAK_RE);
+                    if (mStt) {
+                        const tok0 = mStt[1];
+                        const punct0 = mStt[2] || "";
+                        const tok1 = mStt[3];
+                        const tok0Lower = tok0.toLowerCase();
+                        const tok1Norm = stripPl01Accents(tok1);
+                        const nextStartsUpper = tok1[0] === tok1[0].toUpperCase() && tok1[0] !== tok1[0].toLowerCase();
+                        const isNum = /^\d/.test(tok0);
+                        const isRoman = /^[IVX]{1,4}$/.test(tok0);
+                        const isOcrRomanLike =
+                            tok0.length === 2 && (/[IVXH]/.test(tok0) || Boolean(punct0)) && nextStartsUpper;
+                        const isSingleLetterStt = tok0.length === 1 && nextStartsUpper;
+                        if (
+                            !hasVietnameseDiacritics(tok0) &&
+                            !VALID_BOQ_PREFIXES.has(tok0Lower) &&
+                            !(isNum && !punct0 && NEXT_COUNTED_UNIT_RE.test(tok1Norm)) &&
+                            (isNum || isRoman || isOcrRomanLike || isSingleLetterStt)
+                        ) {
+                            issues.sttLeak.push(`Tr.${p.pageNum}: ${raw.slice(0, 70)}`);
+                        }
+                    }
+
+                    if (UNIT_ONLY_RE.test(raw) || TAIL_UNIT_NUM_RE.test(raw)) {
+                        issues.unitOrNumLeak.push(`Tr.${p.pageNum}: ${raw.slice(0, 70)}`);
+                    }
+
+                    const norm = blk.norm || normalizePl01SearchStr(raw);
+                    if (
+                        /\bstt\b/.test(norm) &&
+                        /\b(noi dung|hang muc|dien giai)\b/.test(norm) &&
+                        /\b(dvt|don vi|khoi luong|don gia|thanh tien)\b/.test(norm)
+                    ) {
+                        issues.headerLeak.push(`Tr.${p.pageNum}: ${raw.slice(0, 70)}`);
+                    }
+
+                    if (raw.length > 280) {
+                        issues.longLineSuspect.push(`Tr.${p.pageNum} (${raw.length}c): ${raw.slice(0, 70)}...`);
+                    }
+                });
+            });
+
+            const lowLines = (rec.pages || []).length >= 2 && recLines <= rec.pages.length;
+
+            testQueries.forEach((q) => {
+                const mRes = matchSinglePl01Record(rec, q);
+                if (!mRes || !Array.isArray(mRes.groups)) return;
+                const byLine = new Map();
+                mRes.groups.forEach((g) => {
+                    const lk = `${g.bestPage}|${g.bestContextLine}`;
+                    if (!byLine.has(lk)) byLine.set(lk, []);
+                    byLine.get(lk).push(g);
+                });
+                byLine.forEach((gs) => {
+                    if (gs.length >= 2) {
+                        const hasSingleLeftover = gs.some(
+                            (g) => normalizePl01SearchStr(g.keyText).split(" ").filter(Boolean).length < 2
+                        );
+                        if (hasSingleLeftover) {
+                            issues.searchLineDup.push(
+                                `"${q}" Tr.${gs[0].bestPage}: [${gs.map((x) => `${x.pct}% ${x.keyText}`).join(" | ")}]`
+                            );
+                        }
+                    }
+                });
+            });
+
+            const issueCount =
+                issues.sttLeak.length +
+                issues.unitOrNumLeak.length +
+                issues.headerLeak.length +
+                issues.longLineSuspect.length +
+                issues.searchLineDup.length +
+                (lowLines ? 1 : 0);
+
+            if (issueCount === 0) {
+                totals.cleanFiles++;
+            } else {
+                if (issues.sttLeak.length) totals.sttLeak++;
+                if (issues.unitOrNumLeak.length) totals.unitOrNumLeak++;
+                if (issues.headerLeak.length) totals.headerLeak++;
+                if (lowLines) totals.lowLinesSuspect++;
+                if (issues.longLineSuspect.length) totals.longLineSuspect++;
+                if (issues.searchLineDup.length) totals.searchLineDup++;
+
+                const sampleMsg =
+                    issues.sttLeak[0] ||
+                    issues.unitOrNumLeak[0] ||
+                    issues.headerLeak[0] ||
+                    issues.searchLineDup[0] ||
+                    issues.longLineSuspect[0] ||
+                    `Ít dòng (${recLines} dòng / ${rec.pages.length} trang)`;
+
+                flaggedFiles.push({
+                    maHD: rec.maHD,
+                    fileId: rec.fileId,
+                    pages: (rec.pages || []).length,
+                    lines: recLines,
+                    stt: issues.sttLeak.length,
+                    unitNum: issues.unitOrNumLeak.length,
+                    header: issues.headerLeak.length,
+                    longLine: issues.longLineSuspect.length,
+                    lowLines: lowLines ? 1 : 0,
+                    searchDup: issues.searchLineDup.length,
+                    issueCount: issueCount,
+                    sample: sampleMsg,
+                    details: issues
+                });
+            }
+        });
+
+        flaggedFiles.sort((a, b) => b.issueCount - a.issueCount);
+
+        if (options.verbose !== false) {
+            console.group(
+                `📊 [AUDIT PL01] Đã quét ${totals.auditedFiles}/${totals.totalIndexedFiles} file (${totals.totalLines} dòng)`
+            );
+            console.log("Tổng hợp:", {
+                "Sạch 100%": totals.cleanFiles,
+                "Dính STT": totals.sttLeak,
+                "Lọt ĐVT/Số": totals.unitOrNumLeak,
+                "Lọt Header": totals.headerLeak,
+                "Dòng quá dài (>280c)": totals.longLineSuspect,
+                "Ít dòng bất thường": totals.lowLinesSuspect,
+                "Search # tách mảnh": totals.searchLineDup
+            });
+            if (flaggedFiles.length > 0) {
+                console.table(
+                    flaggedFiles.slice(0, 20).map((f) => ({
+                        maHD: f.maHD,
+                        trang: f.pages,
+                        dong: f.lines,
+                        STT: f.stt,
+                        DVT_So: f.unitNum,
+                        Header: f.header,
+                        Dai: f.longLine,
+                        ItDong: f.lowLines,
+                        SearchDup: f.searchDup,
+                        ViDu: f.sample
+                    }))
+                );
+                const dupFiles = flaggedFiles.filter((f) => f.searchDup > 0);
+                if (dupFiles.length > 0) {
+                    console.log(
+                        "🔍 Chi tiết Search # tách mảnh:",
+                        dupFiles.map((f) => ({ maHD: f.maHD, cases: f.details.searchLineDup }))
+                    );
+                }
+                const unitFiles = flaggedFiles.filter((f) => f.unitNum > 0).slice(0, 10);
+                if (unitFiles.length > 0) {
+                    console.log(
+                        "📏 Top mẫu Lọt ĐVT/Số:",
+                        unitFiles.map((f) => ({
+                            maHD: f.maHD,
+                            count: f.unitNum,
+                            samples: f.details.unitOrNumLeak.slice(0, 3)
+                        }))
+                    );
+                }
+            } else {
+                console.log("✅ Không phát hiện lỗi cột hay lỗi tách search # trên tập kiểm tra.");
+            }
+            console.groupEnd();
+        }
+
+        return { summary: totals, flaggedFiles: flaggedFiles };
+    }
+
     BV.pl01Index = {
         state: PL01_INDEX_STATE,
         dictState: PL01_DICT_STATE,
@@ -2857,6 +3177,7 @@
         sync: syncPl01Indexes,
         clearLocal: clearLocalPl01Indexes,
         matchContract: matchSinglePl01Record,
+        audit: auditPl01IndexQuality,
         normalize: normalizePl01SearchStr,
         normalizeAccented: normalizePl01AccentedStr
     };
