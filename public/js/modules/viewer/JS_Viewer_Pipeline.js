@@ -237,11 +237,130 @@
     // =========================================================================
     // DRIVE MANIFEST CACHE & RETRY
     // =========================================================================
-    function fetchDriveCacheAdaptive(fileId, fileName) {
+    const JSON_ID_STORAGE_KEY = "bcons_viewer_json_ids_v1";
+    const MAX_STORED_JSON_IDS = 500;
+    let jsonIdMemoryCache = null;
+
+    function loadJsonIdMap() {
+        if (jsonIdMemoryCache) return jsonIdMemoryCache;
+        try {
+            const raw = localStorage.getItem(JSON_ID_STORAGE_KEY);
+            const parsed = raw ? JSON.parse(raw) : {};
+            jsonIdMemoryCache = parsed && typeof parsed === "object" ? parsed : {};
+        } catch (e) {
+            jsonIdMemoryCache = {};
+        }
+        return jsonIdMemoryCache;
+    }
+
+    function persistJsonIdMap(map) {
+        try {
+            const keys = Object.keys(map);
+            if (keys.length > MAX_STORED_JSON_IDS) {
+                const trimCount = keys.length - MAX_STORED_JSON_IDS;
+                for (let i = 0; i < trimCount; i++) {
+                    delete map[keys[i]];
+                }
+            }
+            localStorage.setItem(JSON_ID_STORAGE_KEY, JSON.stringify(map));
+        } catch (e) {}
+    }
+
+    function getKnownJsonId(fileId) {
+        if (!fileId || String(fileId).indexOf("local_") === 0) return "";
+        const rec =
+            BV.pl01Index && BV.pl01Index.state && BV.pl01Index.state.byFileId
+                ? BV.pl01Index.state.byFileId.get(fileId)
+                : null;
+        if (rec && rec.jsonId) return String(rec.jsonId).trim();
+        const map = loadJsonIdMap();
+        return map[fileId] ? String(map[fileId]).trim() : "";
+    }
+
+    function rememberKnownJsonId(fileId, jsonId) {
+        if (!fileId || !jsonId || String(fileId).indexOf("local_") === 0) return;
+        const cleanJsonId = String(jsonId).trim();
+        if (!cleanJsonId) return;
+        const rec =
+            BV.pl01Index && BV.pl01Index.state && BV.pl01Index.state.byFileId
+                ? BV.pl01Index.state.byFileId.get(fileId)
+                : null;
+        if (rec) rec.jsonId = cleanJsonId;
+        const map = loadJsonIdMap();
+        if (map[fileId] !== cleanJsonId) {
+            map[fileId] = cleanJsonId;
+            persistJsonIdMap(map);
+        }
+    }
+
+    function clearKnownJsonId(fileId) {
+        if (!fileId) return;
+        const rec =
+            BV.pl01Index && BV.pl01Index.state && BV.pl01Index.state.byFileId
+                ? BV.pl01Index.state.byFileId.get(fileId)
+                : null;
+        if (rec) rec.jsonId = "";
+        const map = loadJsonIdMap();
+        if (map[fileId]) {
+            delete map[fileId];
+            persistJsonIdMap(map);
+        }
+    }
+
+    async function fetchDriveTextDirect(driveFileId) {
+        const slashes = String.fromCharCode(47, 47);
+        const mediaUrl =
+            "https:" +
+            slashes +
+            "www.googleapis.com/drive/v3/files/" +
+            encodeURIComponent(driveFileId) +
+            "?alt=media&supportsAllDrives=true";
+        const signal = S.activeFetchAbortController ? S.activeFetchAbortController.signal : undefined;
+
+        let token = await getDriveTokenAsync();
+        let res = await fetch(mediaUrl, {
+            method: "GET",
+            headers: { Authorization: "Bearer " + token },
+            signal: signal
+        });
+        if (res.status === 401 || res.status === 403) {
+            invalidateDriveToken();
+            token = await getDriveTokenAsync();
+            res = await fetch(mediaUrl, {
+                method: "GET",
+                headers: { Authorization: "Bearer " + token },
+                signal: signal
+            });
+        }
+        if (!res.ok) {
+            throw new Error("HTTP " + res.status);
+        }
+        return await res.text();
+    }
+
+    async function fetchDriveCacheAdaptive(fileId, fileName) {
+        const knownJsonId = getKnownJsonId(fileId);
+        if (knownJsonId) {
+            try {
+                const rawText = await fetchDriveTextDirect(knownJsonId);
+                const trimmed = rawText ? rawText.trim() : "";
+                if (trimmed.startsWith("GZ:") || trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                    return { found: true, isOptimizing: false, jsonId: knownJsonId, data: rawText };
+                }
+                clearKnownJsonId(fileId);
+            } catch (directErr) {
+                if (directErr && directErr.name === "AbortError") {
+                    throw directErr;
+                }
+                clearKnownJsonId(fileId);
+            }
+        }
+
         return new Promise(function (resolve, reject) {
             googleScriptRun
                 .withSuccessHandler(function (res) {
                     if (res && res.found) {
+                        if (res.jsonId) rememberKnownJsonId(fileId, res.jsonId);
                         resolve(res);
                     } else {
                         resolve(res || { found: false, isOptimizing: false });
@@ -256,6 +375,9 @@
         return new Promise(function (resolve, reject) {
             googleScriptRun
                 .withSuccessHandler(function (res) {
+                    if (res && res.jsonId) {
+                        rememberKnownJsonId(fileId, res.jsonId);
+                    }
                     resolve(res);
                 })
                 .withFailureHandler(function (err) {
@@ -1862,6 +1984,7 @@
     BV.pipeline = {
         getDriveTokenAsync,
         invalidateDriveToken,
+        clearKnownJsonId,
         fetchPdfDirectOrFallback,
         processAndOptimizeFileJIT,
         prepareDigitizedUploadPdf,
