@@ -52,8 +52,8 @@
 
 - **Frontend:** open `index.html` with VS Code Live Server (or GitHub Pages).
 - **Deploy backend (DEV):** `node gdp.js` (runs `npx clasp push`; updates the fixed DEV deployment only if code changed). Khi dev có sửa `backend/`, tự động chạy `node gdp.js` lên GAS DEV để test, không cần hỏi.
-- **Release `dev` → `main`:** `npm run release` (tự chạy trong Terminal; merge `dev` sang `main`, giữ cấu hình Prod, deploy GAS `MAIN`, push GitHub `origin/main` và quay lại `dev`).
-- **Sync giữa các máy:** `npm run sync` (tự chạy trong Terminal; đẩy `origin/dev` khi rời máy hoặc kéo `origin/dev` + fast-forward `main` khi sang máy khác; dùng `npm run sync -- -y` để tự commit nhanh).
+- **Release `dev` → `main`:** `npm run release` / `npm run rl` (tự chạy trong Terminal; merge `dev` sang `main`, giữ cấu hình Prod, deploy GAS `MAIN`, push GitHub `origin/main` và quay lại `dev`; `rl` tự xác nhận `-y`).
+- **Sync giữa các máy:** `npm run sync` / `npm run sy` (tự chạy trong Terminal; đẩy `origin/dev` khi rời máy hoặc kéo `origin/dev` + fast-forward `main` khi sang máy khác; `sy` tự commit nhanh với `-y`).
 - **Format code:** `npm run format` / `npm run format:check` (cần `npm install` để cài Prettier; tự chạy qua `PostToolUse` và Git `pre-commit`).
 - **Tests:** none; verify manually in the relevant tab after reload.
 
