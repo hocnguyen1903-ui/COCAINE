@@ -1280,22 +1280,67 @@
         const rawLine = String(line || "");
         const parts = rawLine.split(/((?:[A-Za-z0-9\u00C0-\u024F\u1E00-\u1EFF]|(?<=\d)[.,](?=\d))+)/);
         let cursor = 0;
-        return parts
-            .map((part) => {
-                const start = cursor;
-                const end = cursor + part.length;
-                cursor = end;
-                if (!/[A-Za-z0-9\u00C0-\u024F\u1E00-\u1EFF]/.test(part)) return escapePl01Html(part);
-                let hit = false;
-                if (useExactRanges) {
-                    hit = matchedRanges.some((r) => Array.isArray(r) && start < r[1] && end > r[0]);
+        const tokens = parts.map((part) => {
+            const start = cursor;
+            const end = cursor + part.length;
+            cursor = end;
+            const isWord = /[A-Za-z0-9\u00C0-\u024F\u1E00-\u1EFF]/.test(part);
+            if (!isWord) {
+                return { text: part, isWord: false, hit: false };
+            }
+            let hit = false;
+            if (useExactRanges) {
+                hit = matchedRanges.some((r) => Array.isArray(r) && start < r[1] && end > r[0]);
+            } else {
+                const normPart = BV.pl01Index ? BV.pl01Index.normalize(part) : part.toLowerCase();
+                hit = targetWords.some((tw) => (isSingleWord ? normPart.startsWith(tw) : normPart === tw));
+            }
+            return { text: part, isWord: true, hit: hit };
+        });
+
+        // Gộp các token khớp liền kề chỉ cách nhau bởi khoảng trắng thành một thẻ <mark> liên tục
+        const htmlChunks = [];
+        let hlBuffer = "";
+        const flushHl = () => {
+            if (hlBuffer) {
+                htmlChunks.push(`<mark class="pl01-ctx-hl">${escapePl01Html(hlBuffer)}</mark>`);
+                hlBuffer = "";
+            }
+        };
+
+        for (let i = 0; i < tokens.length; i++) {
+            const tok = tokens[i];
+            if (!tok.text) continue;
+            if (tok.isWord) {
+                if (tok.hit) {
+                    hlBuffer += tok.text;
                 } else {
-                    const normPart = BV.pl01Index ? BV.pl01Index.normalize(part) : part.toLowerCase();
-                    hit = targetWords.some((tw) => (isSingleWord ? normPart.startsWith(tw) : normPart === tw));
+                    flushHl();
+                    htmlChunks.push(escapePl01Html(tok.text));
                 }
-                return hit ? `<mark class="pl01-ctx-hl">${escapePl01Html(part)}</mark>` : escapePl01Html(part);
-            })
-            .join("");
+            } else if (hlBuffer && /^\s+$/.test(tok.text)) {
+                let nextWordHit = false;
+                for (let j = i + 1; j < tokens.length; j++) {
+                    if (!tokens[j].text) continue;
+                    if (tokens[j].isWord) {
+                        nextWordHit = tokens[j].hit;
+                        break;
+                    }
+                    if (!/^\s+$/.test(tokens[j].text)) break;
+                }
+                if (nextWordHit) {
+                    hlBuffer += tok.text;
+                } else {
+                    flushHl();
+                    htmlChunks.push(escapePl01Html(tok.text));
+                }
+            } else {
+                flushHl();
+                htmlChunks.push(escapePl01Html(tok.text));
+            }
+        }
+        flushHl();
+        return htmlChunks.join("");
     }
 
     function ensurePl01DropdownElement() {
