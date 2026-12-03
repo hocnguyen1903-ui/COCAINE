@@ -59,8 +59,8 @@
     const PDF_STORE = "pdf_binaries";
     const STORE_NAME = "manifests_v13_vision";
     const PL01_INDEX_STORE = "pl01_indexes";
-    const MAX_LOCAL_FILES = 3;
-    const MAX_RAM_FILES = 5;
+    const MAX_LOCAL_FILES = 15;
+    const MAX_RAM_FILES = 10;
 
     const S = (BV.state = {
         LARGE_FILE_THRESHOLD_MB: 6.0,
@@ -1318,6 +1318,7 @@
                     maHD: String(entry.maHD).trim(),
                     year: y,
                     apStart: Number(entry.apStart) || compiledPages[0]?.pageNum || 1,
+                    jsonId: entry.jsonId ? String(entry.jsonId).trim() : "",
                     pages: compiledPages
                 };
 

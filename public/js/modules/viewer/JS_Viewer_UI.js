@@ -47,6 +47,16 @@
             renderPageToCanvas(destCanvas, destPdfPage);
         }
 
+        const nextEl = el.nextElementSibling;
+        if (nextEl && nextEl.classList.contains("page-wrapper")) {
+            buildTextLayerForWrapper(nextEl);
+            const nextCanvas = nextEl.querySelector("canvas.page-img");
+            const nextPdfPage = parseInt(nextEl.dataset.pdfPage || nextEl.dataset.page, 10);
+            if (nextCanvas && !U.scalesEqual(nextCanvas.dataset.renderedScale, S.currentScale)) {
+                renderPageToCanvas(nextCanvas, nextPdfPage);
+            }
+        }
+
         let destTop = Math.max(0, el.offsetTop);
         if (scrollToBottomEdge && targetIndex === total - 1) {
             destTop = Math.max(destTop, vp.scrollHeight - vp.clientHeight);
@@ -565,17 +575,7 @@
             if (firstCanvas && !firstCanvas.dataset.renderedScale) {
                 await renderPageToCanvas(firstCanvas, firstPdfPage);
             }
-            U.updateLoaderProgress(97);
-        }
-
-        const nextWrapper = firstWrapper ? firstWrapper.nextElementSibling : null;
-        if (nextWrapper && nextWrapper.classList.contains("page-wrapper")) {
-            const nextCanvas = nextWrapper.querySelector("canvas.page-img");
-            const nextPdfPage = parseInt(nextWrapper.dataset.pdfPage || nextWrapper.dataset.page, 10);
-            if (nextCanvas && !nextCanvas.dataset.renderedScale) {
-                await renderPageToCanvas(nextCanvas, nextPdfPage);
-            }
-            U.updateLoaderProgress(99);
+            U.updateLoaderProgress(98);
         }
 
         U.updateLoaderProgress(100);
@@ -585,58 +585,129 @@
         if (SR.focusSearchBox) SR.focusSearchBox();
         jumpToPageNumber(initialPage, false);
 
-        const pendingBgPages = [];
-        let bgPumpScheduled = false;
-        function pumpBgPages() {
-            bgPumpScheduled = false;
-            if (S.isZooming || S.scrollLock) return;
-            const item = pendingBgPages.shift();
-            if (!item) return;
-            const { wrapper, canvas, targetPdfPage } = item;
-            if (wrapper.isConnected) {
-                buildTextLayerForWrapper(wrapper);
-                if (!U.scalesEqual(canvas.dataset.renderedScale, S.currentScale)) {
-                    renderPageToCanvas(canvas, targetPdfPage);
+        const myEpoch = S.currentSessionEpoch;
+        const appendixPage = S.currentManifest.appendixStartPage || totalPages + 1;
+        const urgentBgPages = [];
+        const priorityPl01Pages = [];
+        const nearViewBgPages = [];
+        const seenInitialObserver = new WeakSet();
+        let isBgPumpRunning = false;
+        let bgPumpTimer = null;
+
+        function queueContainsWrapper(queue, wrapper) {
+            return queue.some((item) => item.wrapper === wrapper);
+        }
+
+        function removeFromQueue(queue, wrapper) {
+            const idx = queue.findIndex((item) => item.wrapper === wrapper);
+            if (idx !== -1) queue.splice(idx, 1);
+        }
+
+        function enqueueBgPage(queue, wrapper) {
+            if (!wrapper || !wrapper.isConnected) return;
+            const canvas = wrapper.querySelector("canvas.page-img");
+            if (!canvas || U.scalesEqual(canvas.dataset.renderedScale, S.currentScale)) return;
+            if (queueContainsWrapper(queue, wrapper)) return;
+            const targetPdfPage = parseInt(wrapper.dataset.pdfPage || wrapper.dataset.page, 10);
+            queue.push({ wrapper, canvas, targetPdfPage });
+        }
+
+        function scheduleBgPump(delayMs = 0) {
+            if (isBgPumpRunning || bgPumpTimer !== null) return;
+            if (myEpoch !== S.currentSessionEpoch) return;
+            if (urgentBgPages.length === 0 && priorityPl01Pages.length === 0 && nearViewBgPages.length === 0) return;
+
+            const run = async () => {
+                bgPumpTimer = null;
+                if (isBgPumpRunning || myEpoch !== S.currentSessionEpoch) return;
+                if (S.isZooming) {
+                    bgPumpTimer = setTimeout(() => scheduleBgPump(0), 150);
+                    return;
                 }
-            }
-            if (pendingBgPages.length > 0) {
-                bgPumpScheduled = true;
-                requestAnimationFrame(pumpBgPages);
+                isBgPumpRunning = true;
+                try {
+                    while (myEpoch === S.currentSessionEpoch && !S.isZooming) {
+                        let item = null;
+                        if (urgentBgPages.length > 0 && !S.scrollLock) {
+                            item = urgentBgPages.shift();
+                        } else if (priorityPl01Pages.length > 0) {
+                            item = priorityPl01Pages.shift();
+                        } else if (nearViewBgPages.length > 0 && !S.scrollLock) {
+                            item = nearViewBgPages.shift();
+                        } else {
+                            break;
+                        }
+
+                        if (!item || !item.wrapper.isConnected) continue;
+                        const { wrapper, canvas, targetPdfPage } = item;
+                        if (!U.scalesEqual(canvas.dataset.renderedScale, S.currentScale)) {
+                            buildTextLayerForWrapper(wrapper);
+                            await renderPageToCanvas(canvas, targetPdfPage);
+                        }
+                        if (myEpoch !== S.currentSessionEpoch) break;
+                        await new Promise((r) => requestAnimationFrame(r));
+                    }
+                } finally {
+                    isBgPumpRunning = false;
+                    if (
+                        myEpoch === S.currentSessionEpoch &&
+                        (urgentBgPages.length > 0 || priorityPl01Pages.length > 0 || nearViewBgPages.length > 0)
+                    ) {
+                        bgPumpTimer = setTimeout(() => scheduleBgPump(0), S.scrollLock ? 150 : 50);
+                    }
+                }
+            };
+
+            if (delayMs > 0) {
+                bgPumpTimer = setTimeout(run, delayMs);
+            } else {
+                bgPumpTimer = requestAnimationFrame(run);
             }
         }
 
         const wrappers = Array.from(container.querySelectorAll(".page-wrapper"));
+        if (appendixPage >= 1 && appendixPage <= totalPages) {
+            const headEnd = Math.min(totalPages, appendixPage + 5);
+            for (let i = appendixPage - 1; i < headEnd; i++) {
+                enqueueBgPage(priorityPl01Pages, wrappers[i]);
+            }
+            for (let i = headEnd; i < totalPages; i++) {
+                enqueueBgPage(nearViewBgPages, wrappers[i]);
+            }
+        }
+
         S.pageObserver = new IntersectionObserver(
             (entries) => {
-                if (S.isZooming) return;
+                if (S.isZooming || S.scrollLock || myEpoch !== S.currentSessionEpoch) return;
                 entries.forEach((entry) => {
                     const wrapper = entry.target;
                     const canvas = wrapper.querySelector("canvas.page-img");
                     if (!canvas) return;
-                    const targetPdfPage = parseInt(wrapper.dataset.pdfPage || wrapper.dataset.page, 10);
+                    const isFirstObserverSeen = !seenInitialObserver.has(wrapper);
+                    if (isFirstObserverSeen) seenInitialObserver.add(wrapper);
 
                     if (entry.isIntersecting) {
-                        if (
-                            wrapper === firstWrapper ||
-                            wrapper === nextWrapper ||
-                            wrapper.dataset.page === "1" ||
-                            wrapper.dataset.page === "2"
-                        ) {
+                        if (wrapper === firstWrapper || wrapper.dataset.page === "1") {
                             buildTextLayerForWrapper(wrapper);
                             if (!U.scalesEqual(canvas.dataset.renderedScale, S.currentScale)) {
+                                const targetPdfPage = parseInt(wrapper.dataset.pdfPage || wrapper.dataset.page, 10);
                                 renderPageToCanvas(canvas, targetPdfPage);
                             }
-                        } else if (!pendingBgPages.some((p) => p.wrapper === wrapper)) {
-                            pendingBgPages.push({ wrapper, canvas, targetPdfPage });
-                            if (!bgPumpScheduled) {
-                                bgPumpScheduled = true;
-                                requestAnimationFrame(pumpBgPages);
+                        } else if (isFirstObserverSeen) {
+                            if (!queueContainsWrapper(priorityPl01Pages, wrapper)) {
+                                enqueueBgPage(nearViewBgPages, wrapper);
                             }
+                        } else {
+                            removeFromQueue(priorityPl01Pages, wrapper);
+                            removeFromQueue(nearViewBgPages, wrapper);
+                            enqueueBgPage(urgentBgPages, wrapper);
                         }
                     } else {
-                        const qIdx = pendingBgPages.findIndex((p) => p.wrapper === wrapper);
-                        if (qIdx !== -1) pendingBgPages.splice(qIdx, 1);
-                        if (!S.scrollLock && wrapper.dataset.page !== "1") {
+                        removeFromQueue(urgentBgPages, wrapper);
+                        removeFromQueue(nearViewBgPages, wrapper);
+                        const pageNum = parseInt(wrapper.dataset.page, 10);
+                        const isPinnedPl01 = appendixPage > 1 && pageNum >= appendixPage && pageNum <= appendixPage + 1;
+                        if (!S.scrollLock && wrapper.dataset.page !== "1" && !isPinnedPl01) {
                             removeTextLayerFromWrapper(wrapper);
                             if (canvas.dataset.renderedScale) {
                                 canvas.width = 1;
@@ -646,11 +717,13 @@
                         }
                     }
                 });
+                scheduleBgPump(0);
             },
             { root: container, rootMargin: "1600px 0px" }
         );
 
         wrappers.forEach((el) => S.pageObserver.observe(el));
+        scheduleBgPump(0);
         container.removeEventListener("scroll", updateCurrentPageOnScroll);
         container.addEventListener("scroll", updateCurrentPageOnScroll, { passive: true });
     }
@@ -774,7 +847,15 @@
                     jobs.push({ canvas: canvas, targetPdfPage: targetPdfPage, dist: Math.abs(mid - viewMid) });
                 }
             } else if (r.bottom < vpRect.top - 1800 || r.top > vpRect.bottom + 1800) {
-                if (wrapper.dataset.page !== "1") {
+                const pageNum = parseInt(wrapper.dataset.page, 10);
+                const total = S.currentManifest.pages.length;
+                const appendixPage = S.currentManifest.appendixStartPage || total + 1;
+                const isPinnedPl01 =
+                    appendixPage > 1 &&
+                    pageNum >= appendixPage &&
+                    pageNum <= appendixPage + 1 &&
+                    U.scalesEqual(canvas.dataset.renderedScale, S.currentScale);
+                if (wrapper.dataset.page !== "1" && !isPinnedPl01) {
                     removeTextLayerFromWrapper(wrapper);
                     if (canvas.dataset.renderedScale) {
                         canvas.width = 1;
@@ -943,12 +1024,12 @@
                     const rawDpr = window.devicePixelRatio || 1;
 
                     const displayScale = renderScale * pageFit * panelZoom;
-                    const sharpBoost = Math.max(rawDpr * 1.35, 1.85);
+                    const sharpBoost = Math.min(Math.max(rawDpr, 1.4), 2.2);
                     let effectiveScale = displayScale * sharpBoost;
 
                     const vp1 = page.getViewport({ scale: 1.0, rotation: effectiveRot });
                     const maxPageDim = Math.max(vp1.width, vp1.height) || 842;
-                    const MAX_CANVAS_PX = 4800;
+                    const MAX_CANVAS_PX = 3200;
                     if (maxPageDim * effectiveScale > MAX_CANVAS_PX) {
                         effectiveScale = MAX_CANVAS_PX / maxPageDim;
                     }
@@ -1883,6 +1964,9 @@
             const lruIdx = S.SESSION_LRU_KEYS.indexOf(fileId);
             if (lruIdx !== -1) S.SESSION_LRU_KEYS.splice(lruIdx, 1);
             S.AUTO_REPAIR_ATTEMPTED.delete(fileId);
+            if (BV.pipeline && typeof BV.pipeline.clearKnownJsonId === "function") {
+                BV.pipeline.clearKnownJsonId(fileId);
+            }
             if (BV.pl01Index && BV.pl01Index.state) {
                 const rec = BV.pl01Index.state.byFileId.get(fileId);
                 if (rec && rec.maHD) BV.pl01Index.state.byMaHD.delete(rec.maHD.toUpperCase());

@@ -64,7 +64,12 @@ function getDriveCacheFast(fileId, fileName) {
 
     if (targetFile) {
       scriptCache.remove("LOCK_OPT_" + fileId);
-      return { found: true, isOptimizing: false, data: targetFile.getBlob().getDataAsString() };
+      return {
+        found: true,
+        isOptimizing: false,
+        jsonId: targetFile.getId(),
+        data: targetFile.getBlob().getDataAsString()
+      };
     }
 
     if (scriptCache.get("LOCK_OPT_" + fileId)) {
@@ -112,7 +117,7 @@ function saveDriveCacheFast(fileId, fileName, jsonDataString) {
 
     if (!isPdgFile_Viewer_(fileName)) {
       try {
-        updatePl01IndexInternal_(fileId, jsonDataString, null);
+        updatePl01IndexInternal_(fileId, jsonDataString, null, targetFile.getId());
       } catch (idxErr) {
         console.warn("Bỏ qua lỗi cập nhật Index_PL01:", idxErr.message);
       }
@@ -1916,7 +1921,7 @@ function savePl01IndexObj_(year, indexObj, existingFile) {
   return rootFolder.createFile(fileName, compressed, MimeType.PLAIN_TEXT);
 }
 
-function updatePl01IndexInternal_(fileId, manifestOrJsonString, optMeta) {
+function updatePl01IndexInternal_(fileId, manifestOrJsonString, optMeta, optJsonId) {
   if (!fileId) return false;
   const meta = optMeta || resolveContractMetaForFileId_(fileId);
   if (!meta.maHD) return false;
@@ -1929,13 +1934,16 @@ function updatePl01IndexInternal_(fileId, manifestOrJsonString, optMeta) {
   const pages = extractCleanPl01PagesFromManifest_(manifest);
   const loaded = loadPl01IndexObj_(meta.year);
   const indexObj = loaded.indexObj;
+  const jsonId = String(optJsonId || (optMeta && optMeta.jsonId) || "").trim();
 
-  if (pages.length > 0) {
-    indexObj.files[fileId] = {
+  if (pages.length > 0 || jsonId) {
+    const entryObj = {
       maHD: meta.maHD,
-      apStart: Number(manifest.appendixStartPage) || pages[0][0],
+      apStart: Number(manifest.appendixStartPage) || (pages.length > 0 ? pages[0][0] : 0),
       pages: pages
     };
+    if (jsonId) entryObj.jsonId = jsonId;
+    indexObj.files[fileId] = entryObj;
   } else {
     delete indexObj.files[fileId];
   }
@@ -2071,7 +2079,8 @@ function backfillPl01IndexFromDrive(options) {
       }
 
       const item = items[k];
-      if (!forceRebuild && workingFiles[item.fileId]) {
+      const existingEntry = !forceRebuild ? workingFiles[item.fileId] : null;
+      if (existingEntry && existingEntry.jsonId) {
         skipped++;
         continue;
       }
@@ -2097,6 +2106,15 @@ function backfillPl01IndexFromDrive(options) {
           continue;
         }
 
+        if (existingEntry) {
+          const patchedEntry = Object.assign({}, existingEntry, { jsonId: jsonFile.getId() });
+          workingFiles[item.fileId] = patchedEntry;
+          touchedIds[item.fileId] = patchedEntry;
+          changed = true;
+          processed++;
+          continue;
+        }
+
         const rawContent = jsonFile.getBlob().getDataAsString("UTF-8");
         const manifest = JSON.parse(decompressGzipString_Viewer_(rawContent));
         const pages = extractCleanPl01PagesFromManifest_(manifest);
@@ -2104,7 +2122,8 @@ function backfillPl01IndexFromDrive(options) {
         const entryObj = {
           maHD: item.maHD,
           apStart: Number(manifest.appendixStartPage) || (pages.length > 0 ? pages[0][0] : 0),
-          pages: pages
+          pages: pages,
+          jsonId: jsonFile.getId()
         };
         workingFiles[item.fileId] = entryObj;
         touchedIds[item.fileId] = entryObj;
