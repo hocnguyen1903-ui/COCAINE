@@ -1747,7 +1747,11 @@ async function startUploadScan_PL() {
     scanPillState_PL = "uploading";
     scanPillPct_PL = 0;
     scanPillStageText_PL = "Starting upload...";
-    updateScanFloatingPill_PL();
+    if (!isScanPanelMinimized_PL) {
+        minimizeScanPanel_PL();
+    } else {
+        updateScanFloatingPill_PL();
+    }
     btn.disabled = true;
 
     progressBar.classList.remove("finished");
