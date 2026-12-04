@@ -320,10 +320,16 @@ function mergePl01Matches_PL(branchMatches, allHashTermsOrder, idxApi) {
     if (!primaryMatch) return null;
 
     let bestCount = 0;
+    let count100 = 0;
+    let count75 = 0;
+    let count50 = 0;
     let hasLower75 = false;
     let hasLower50 = false;
     branchMatches.forEach((m) => {
         if (!m) return;
+        count100 += Number(m.count100) || (m.bestPct === 100 ? Number(m.bestCount) || 0 : 0);
+        count75 += Number(m.count75) || (m.bestPct === 75 ? Number(m.bestCount) || 0 : 0);
+        count50 += Number(m.count50) || (m.bestPct === 50 ? Number(m.bestCount) || 0 : 0);
         if (m.bestPct === bestPct) bestCount += m.bestCount;
         if (
             bestPct > 75 &&
@@ -414,6 +420,9 @@ function mergePl01Matches_PL(branchMatches, allHashTermsOrder, idxApi) {
         bestPct: bestPct,
         bestScorePct: bestScorePct,
         bestCount: bestCount,
+        count100: count100,
+        count75: count75,
+        count50: count50,
         hasLowerTier: hasLowerTier,
         hasLower75: hasLower75,
         hasLower50: hasLower50,
@@ -572,16 +581,20 @@ function filterAndSortData_PL(query) {
             const mA = itemA._pl01Match;
             const mB = itemB._pl01Match;
             if (mA && mB) {
-                const secDiff = (mB.matchedSectionCount || 0) - (mA.matchedSectionCount || 0);
-                if (secDiff !== 0) return secDiff;
                 const tierDiff = mB.bestPct - mA.bestPct;
                 if (tierDiff !== 0) return tierDiff;
+                const c100Diff = (mB.count100 || 0) - (mA.count100 || 0);
+                if (c100Diff !== 0) return c100Diff;
+                const c75Diff = (mB.count75 || 0) - (mA.count75 || 0);
+                if (c75Diff !== 0) return c75Diff;
+                const c50Diff = (mB.count50 || 0) - (mA.count50 || 0);
+                if (c50Diff !== 0) return c50Diff;
+                const secDiff = (mB.matchedSectionCount || 0) - (mA.matchedSectionCount || 0);
+                if (secDiff !== 0) return secDiff;
                 const rawPctDiff = (mB.bestScorePct || 0) - (mA.bestScorePct || 0);
                 if (rawPctDiff !== 0) return rawPctDiff;
                 const scoreDiff = mB.totalScore - mA.totalScore;
                 if (scoreDiff !== 0) return scoreDiff;
-                const cntDiff = mB.bestCount - mA.bestCount;
-                if (cntDiff !== 0) return cntDiff;
             } else if (mB && !mA) {
                 return 1;
             } else if (mA && !mB) {
@@ -591,9 +604,7 @@ function filterAndSortData_PL(query) {
         return itemB.originalIndex - itemA.originalIndex;
     };
 
-    const sortedParents = Array.from(parentMap.values()).sort((a, b) =>
-        compareHashOrOriginal_PL(a.parent, b.parent)
-    );
+    const sortedParents = Array.from(parentMap.values()).sort((a, b) => compareHashOrOriginal_PL(a.parent, b.parent));
 
     sortedParents.forEach((group) => {
         finalData.push(group.parent);
@@ -885,13 +896,12 @@ function buildSingleItemHTML_PL(i, index, currentInputVal, allowAnim) {
         const badgeClick = targetMatchFileId
             ? `onmousedown="openDirectFile_PL('${escapeStr(targetMatchFileId)}', event);"`
             : "";
-        const scoreTitle = m.bestScorePct ? `title="Độ khớp: ${m.bestScorePct}%"` : "";
         let plusHTML = "";
         if (m.hasLowerTier) {
             const plusColor = m.hasLower75 ? "#FFBA08" : "#FF4D4D";
             plusHTML = `<span style="color: ${plusColor}; font-weight: 800; margin-left: 2px;">+</span>`;
         }
-        matchBadgeHTML = `<span class="pl01-match-badge" ${scoreTitle} ${badgeClick} style="color: ${badgeColor}; background: ${badgeBg};">${m.bestPct}% ×${m.bestCount}${plusHTML}</span>`;
+        matchBadgeHTML = `<span class="pl01-match-badge" ${badgeClick} style="color: ${badgeColor}; background: ${badgeBg};">${m.bestPct}% ×${m.bestCount}${plusHTML}</span>`;
     }
 
     return `<div class="${isTransferredClass} ${animationClass} ${selectedClass} ${previewClass} ${plRowClass} hoc-tooltip" 

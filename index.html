@@ -1089,7 +1089,6 @@
                                         id="btn-minimize-scan-pl"
                                         class="btn-icon-minimize"
                                         onclick="minimizeScanPanel_PL()"
-                                        title="Minimize to inspect contracts"
                                     >
                                         <i class="bi bi-dash-lg"></i>
                                     </button>
@@ -1098,7 +1097,6 @@
                                         id="btn-close-scan-pl"
                                         class="btn-close-x"
                                         onclick="closeScanPanel_PL()"
-                                        title="Đóng (ESC)"
                                     >
                                         <i class="bi bi-x-lg"></i>
                                     </button>
@@ -1388,7 +1386,7 @@
                             <path class="pl-drop-chev-bot" d="M6 18l6-6 6 6" />
                         </svg>
                     </button>
-                    <div class="scan-pill-info" title="Click to restore upload panel">
+                    <div class="scan-pill-info">
                         <div id="scan-pill-title" class="scan-pill-title">0 FILES QUEUED</div>
                         <div id="scan-pill-sub" class="scan-pill-sub">Click to restore</div>
                     </div>
@@ -1400,7 +1398,6 @@
                             event.stopPropagation();
                             closeScanPanel_PL();
                         "
-                        title="Cancel upload queue"
                     >
                         <i class="bi bi-x-lg"></i>
                     </button>
@@ -3244,18 +3241,18 @@
 
         <!-- Modules -->
         <script src="public/js/modules/tab_hd/JS_Tab_HD.js"></script>
-        <script src="public/js/modules/tab_pl/JS_Tab_PL_Core.js"></script>
+        <script src="public/js/modules/tab_pl/JS_Tab_PL_Core.js?v=20261204c"></script>
         <script src="public/js/modules/tab_pl/JS_Tab_PL_Actions.js"></script>
-        <script src="public/js/modules/tab_pl/JS_Tab_PL_Files.js?v=20261204b"></script>
+        <script src="public/js/modules/tab_pl/JS_Tab_PL_Files.js?v=20261204c"></script>
         <script src="public/js/modules/tab_tb/JS_Tab_TB.js"></script>
         <script src="public/js/modules/drawing/JS_Drawing_State.js"></script>
         <script src="public/js/modules/drawing/JS_Drawing_Mindmap.js"></script>
         <script src="public/js/modules/drawing/JS_Drawing_Upload.js"></script>
         <script src="public/js/modules/drawing/JS_Drawing_Tasks.js?v=20261204"></script>
-        <script src="public/js/modules/viewer/JS_Viewer_State.js"></script>
+        <script src="public/js/modules/viewer/JS_Viewer_State.js?v=20261204b"></script>
         <script src="public/js/modules/viewer/JS_Viewer_Search.js"></script>
         <script src="public/js/modules/viewer/JS_Viewer_Pipeline.js?v=20261204"></script>
-        <script src="public/js/modules/viewer/JS_Viewer_UI.js?v=20261204"></script>
+        <script src="public/js/modules/viewer/JS_Viewer_UI.js?v=20261204c"></script>
 
         <!-- DEV AUTO-RELOAD (Chỉ chạy trên localhost / 127.0.0.1, tự tắt khi deploy GitHub Pages) -->
         <script>
@@ -3463,7 +3460,6 @@
                         class="pl01-variants-btn"
                         onclick="togglePl01VariantsDropdown(event)"
                         style="display: none"
-                        title="Xem các cụm khớp trong PL01"
                     >
                         <i class="bi bi-caret-down-fill"></i>
                     </button>
