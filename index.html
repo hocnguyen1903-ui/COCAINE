@@ -25,7 +25,7 @@
         <link rel="stylesheet" href="public/css/core/CSS_Components.css" />
 
         <!-- 2. MODULES CSS (Giao diện chuyên biệt từng Tab) -->
-        <link rel="stylesheet" href="public/css/modules/CSS_Tab_PL.css?v=20261204" />
+        <link rel="stylesheet" href="public/css/modules/CSS_Tab_PL.css?v=20261204e" />
         <link rel="stylesheet" href="public/css/modules/CSS_Viewer.css" />
         <link rel="stylesheet" href="public/css/modules/CSS_Drawing.css" />
 
@@ -812,19 +812,22 @@
                         class="dropdown-container"
                         style="position: relative; z-index: 1000"
                     >
-                        <input
-                            type="text"
-                            name="field0-pl"
-                            id="field0-pl"
-                            placeholder="-- Search Contract Number --"
-                            onkeydown="
-                                masterKeyboardNav(event, 'dropdown-field0-pl', '.hoc-tooltip', 'field5-pl', (el) =>
-                                    selectField0_PL(el.getAttribute('data-display'))
-                                )
-                            "
-                            style="border-radius: 35px"
-                            autocomplete="off"
-                        />
+                        <div class="field0-highlight-wrap">
+                            <div id="field0-pl-backdrop" class="field0-highlight-backdrop" aria-hidden="true"></div>
+                            <input
+                                type="text"
+                                name="field0-pl"
+                                id="field0-pl"
+                                placeholder="-- Search Contract Number --"
+                                onkeydown="
+                                    masterKeyboardNav(event, 'dropdown-field0-pl', '.hoc-tooltip', 'field5-pl', (el) =>
+                                        selectField0_PL(el.getAttribute('data-display'))
+                                    )
+                                "
+                                style="border-radius: 35px"
+                                autocomplete="off"
+                            />
+                        </div>
 
                         <h1>SOẠN THẢO PHỤ LỤC HỢP ĐỒNG</h1>
 
@@ -3241,15 +3244,15 @@
 
         <!-- Modules -->
         <script src="public/js/modules/tab_hd/JS_Tab_HD.js"></script>
-        <script src="public/js/modules/tab_pl/JS_Tab_PL_Core.js?v=20261204c"></script>
+        <script src="public/js/modules/tab_pl/JS_Tab_PL_Core.js?v=20261204h"></script>
         <script src="public/js/modules/tab_pl/JS_Tab_PL_Actions.js"></script>
-        <script src="public/js/modules/tab_pl/JS_Tab_PL_Files.js?v=20261204c"></script>
+        <script src="public/js/modules/tab_pl/JS_Tab_PL_Files.js?v=20261204g"></script>
         <script src="public/js/modules/tab_tb/JS_Tab_TB.js"></script>
         <script src="public/js/modules/drawing/JS_Drawing_State.js"></script>
         <script src="public/js/modules/drawing/JS_Drawing_Mindmap.js"></script>
         <script src="public/js/modules/drawing/JS_Drawing_Upload.js"></script>
         <script src="public/js/modules/drawing/JS_Drawing_Tasks.js?v=20261204"></script>
-        <script src="public/js/modules/viewer/JS_Viewer_State.js?v=20261204b"></script>
+        <script src="public/js/modules/viewer/JS_Viewer_State.js?v=20261204c"></script>
         <script src="public/js/modules/viewer/JS_Viewer_Search.js"></script>
         <script src="public/js/modules/viewer/JS_Viewer_Pipeline.js?v=20261204"></script>
         <script src="public/js/modules/viewer/JS_Viewer_UI.js?v=20261204c"></script>

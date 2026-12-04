@@ -923,3 +923,89 @@
     opacity: 0.25 !important;
     pointer-events: none;
 }
+
+/* ==========================================================================
+   HIGHLIGHT # PHRASE TRONG Ô SEARCH #field0-pl
+   ========================================================================== */
+.field0-highlight-wrap {
+    position: relative;
+    width: 100%;
+    box-sizing: border-box;
+    border-radius: 35px;
+    background: rgba(0, 0, 0, 0.3);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow:
+        inset 2px 2px 5px rgba(0, 0, 0, 0.5),
+        0 1px 0 rgba(255, 255, 255, 0.05);
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.field0-highlight-wrap:hover {
+    background: rgba(255, 255, 255, 0.05);
+    border-color: rgba(255, 192, 0, 0.3);
+}
+
+.field0-highlight-wrap:focus-within {
+    background: rgba(0, 0, 0, 0.5);
+    border-color: #ffba08;
+    box-shadow:
+        inset 2px 2px 5px rgba(0, 0, 0, 0.8),
+        0 0 15px rgba(255, 186, 8, 0.2);
+    transform: translateY(-1px);
+}
+
+.field0-highlight-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    box-sizing: border-box;
+    padding: 12px 40px 12px 20px;
+    border-radius: 35px;
+    font-family: Arial, sans-serif;
+    font-size: 15px;
+    font-weight: 400;
+    letter-spacing: normal;
+    line-height: 20px;
+    text-align: center;
+    white-space: pre;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    color: #e0e0e0;
+}
+
+.field0-highlight-backdrop::-webkit-scrollbar {
+    display: none;
+}
+
+.field0-hash-token {
+    color: #ffba08;
+    font-style: italic;
+    text-shadow: 0 0 8px rgba(255, 186, 8, 0.22);
+}
+
+#field0-pl,
+#field0-pl:hover,
+#field0-pl:focus {
+    position: relative;
+    z-index: 2;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    transform: none !important;
+    padding: 12px 40px 12px 20px !important;
+    height: 44px !important;
+    font-family: Arial, sans-serif !important;
+    font-size: 15px !important;
+    font-weight: 400 !important;
+    letter-spacing: normal !important;
+    line-height: 20px !important;
+    color: transparent !important;
+    caret-color: #ffffff !important;
+}
+
+#field0-pl::selection {
+    background: rgba(255, 186, 8, 0.28);
+    color: transparent;
+}

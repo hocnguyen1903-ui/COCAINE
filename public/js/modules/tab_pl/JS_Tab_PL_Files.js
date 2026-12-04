@@ -2282,21 +2282,18 @@ document.addEventListener("DOMContentLoaded", function () {
     // 1. KÍCH HOẠT SEARCH ENGINE CHO Ô FIELD0-PL (ĐÃ KHÔI PHỤC)
     const inputField0PL = document.getElementById("field0-pl");
     if (inputField0PL) {
-        inputField0PL.addEventListener(
-            "input",
-            debounce(() => {
-                const val = inputField0PL.value.trim();
-                // Nếu người dùng đang chủ động gõ tìm kiếm thì xóa vết hợp đồng cũ
-                if (val.toUpperCase() !== (window.selectedContractMaHD_PL || "").toUpperCase()) {
-                    window.selectedContractMaHD_PL = "";
-                    window.selectedRowDisplay_PL = "";
-                    window.activeSearchQuery_PL = val;
-                }
-                if (typeof filterField0_PL === "function") {
-                    filterField0_PL(true);
-                }
-            }, 150)
-        );
+        inputField0PL.addEventListener("input", () => {
+            const val = inputField0PL.value.trim();
+            // Nếu người dùng đang chủ động gõ tìm kiếm thì xóa vết hợp đồng cũ
+            if (val.toUpperCase() !== (window.selectedContractMaHD_PL || "").toUpperCase()) {
+                window.selectedContractMaHD_PL = "";
+                window.selectedRowDisplay_PL = "";
+                window.activeSearchQuery_PL = val;
+            }
+            if (typeof filterField0_PL === "function") {
+                filterField0_PL(true);
+            }
+        });
     }
 
     // 2. KÍCH HOẠT TOOLTIP NOTE KHI HOVER (DÒNG DỮ LIỆU + 2 DẤU CHẤM HĐ / PĐG)
