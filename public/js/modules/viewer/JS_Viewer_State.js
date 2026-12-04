@@ -1328,6 +1328,53 @@
         });
 
         PL01_INDEX_STATE.ready = true;
+        schedulePl01Prewarm();
+    }
+
+    let pl01PrewarmEpoch = 0;
+
+    function schedulePl01Prewarm() {
+        const myEpoch = ++pl01PrewarmEpoch;
+        if (!PL01_DICT_STATE.ready) hydratePl01DictionaryFromCache();
+
+        const records = Array.from(PL01_INDEX_STATE.byFileId.values());
+        if (records.length === 0) return;
+
+        let rIdx = 0;
+        let pIdx = 0;
+
+        const scheduleNext = (fn) => {
+            if (typeof window.requestIdleCallback === "function") {
+                window.requestIdleCallback(fn, { timeout: 120 });
+            } else {
+                setTimeout(() => fn(null), 16);
+            }
+        };
+
+        const runSlice = (deadline) => {
+            if (myEpoch !== pl01PrewarmEpoch || !PL01_INDEX_STATE.ready) return;
+            const start = performance.now();
+            const budgetMs =
+                deadline && typeof deadline.timeRemaining === "function"
+                    ? Math.max(4, Math.min(10, deadline.timeRemaining() - 1))
+                    : 6;
+
+            while (rIdx < records.length) {
+                const pages = records[rIdx].pages;
+                while (pIdx < pages.length) {
+                    getCompiledBoqPage(pages[pIdx]);
+                    pIdx++;
+                    if (performance.now() - start >= budgetMs) {
+                        scheduleNext(runSlice);
+                        return;
+                    }
+                }
+                rIdx++;
+                pIdx = 0;
+            }
+        };
+
+        scheduleNext(runSlice);
     }
 
     async function syncPl01Indexes(forceRefresh = false) {

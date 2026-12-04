@@ -2,23 +2,62 @@
 // 1. KHỞI TẠO TAB PHỤ LỤC (PL)
 // ==========================================================================
 
+function escapeHtmlField0_PL(str) {
+    return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
+function renderField0HighlightHtml_PL(rawVal) {
+    if (!rawVal) return "";
+    return String(rawVal)
+        .split(/([+|])/)
+        .map((part, idx) => {
+            if (idx % 2 === 1) return escapeHtmlField0_PL(part);
+            const m = part.match(/^(\s*)(#[\s\S]*?)(\s*)$/);
+            if (!m) return escapeHtmlField0_PL(part);
+            return `${escapeHtmlField0_PL(m[1])}<span class="field0-hash-token">${escapeHtmlField0_PL(m[2])}</span>${escapeHtmlField0_PL(m[3])}`;
+        })
+        .join("");
+}
+
+function syncField0Highlight_PL() {
+    const inp0 = document.getElementById("field0-pl");
+    const backdrop = document.getElementById("field0-pl-backdrop");
+    if (!inp0 || !backdrop) return;
+    backdrop.innerHTML = renderField0HighlightHtml_PL(inp0.value);
+    backdrop.scrollLeft = inp0.scrollLeft;
+}
+
 function initTabPL() {
     setupLuxuryCalendar("#dateDisplay-pl", "dateDisplay-pl", () => updateContractNo_PL());
     setupLuxuryCalendar("#field9-pl", "field9-pl", null);
     setupLocation("locationDropdown-pl", () => updateContractNo_PL());
-    if (typeof filterField0_PL === "function") filterField0_PL();
+    if (typeof filterField0_PL === "function") filterField0_PL(false, true);
+
+    const triggerPl01SyncIfNeeded = () => {
+        const tok = localStorage.getItem("bcons_session_token");
+        const idxApi = window.__BconsViewer && window.__BconsViewer.pl01Index;
+        if (!tok || !idxApi || idxApi.state.syncing) return;
+        const lastCheck = idxApi.state.lastMetaCheckAt || 0;
+        if (!idxApi.state.ready || Date.now() - lastCheck > 30000) {
+            idxApi.sync(false);
+        }
+    };
+    triggerPl01SyncIfNeeded();
 
     const inp0 = document.getElementById("field0-pl");
     if (inp0) {
-        inp0.addEventListener("focus", () => {
-            const tok = localStorage.getItem("bcons_session_token");
-            const idxApi = window.__BconsViewer && window.__BconsViewer.pl01Index;
-            if (!tok || !idxApi || idxApi.state.syncing) return;
-            const lastCheck = idxApi.state.lastMetaCheckAt || 0;
-            if (!idxApi.state.ready || Date.now() - lastCheck > 30000) {
-                idxApi.sync(false);
-            }
-        });
+        if (!inp0._field0HighlightBound) {
+            inp0._field0HighlightBound = true;
+            ["input", "compositionupdate", "scroll", "keyup", "click", "focus", "blur"].forEach((evt) => {
+                inp0.addEventListener(evt, syncField0Highlight_PL);
+            });
+            inp0.addEventListener("focus", triggerPl01SyncIfNeeded);
+        }
+        syncField0Highlight_PL();
     }
 }
 
@@ -31,6 +70,7 @@ let activeSearchQuery_PL = "";
 function clearForm_PL() {
     const form = document.getElementById("dataForm-pl");
     if (form) form.reset();
+    syncField0Highlight_PL();
 
     selectedContractMaHD_PL = "";
     selectedRowDisplay_PL = "";
@@ -124,6 +164,10 @@ function precomputePLData() {
 
         const plMatch = ma.match(/^PL(\d{2})\s*-\s*(.*)$/i);
         const isPL = !!plMatch;
+        const parentCode = isPL ? plMatch[2].trim() : ma;
+        const numYearMatch = parentCode.match(/^(\d+)\s*\/\s*(\d{4})\b/);
+        const contractSeq = numYearMatch ? parseInt(numYearMatch[1], 10) : 0;
+        const contractYear = numYearMatch ? parseInt(numYearMatch[2], 10) : 0;
 
         let numericValue = 0;
         const lastPart =
@@ -137,8 +181,10 @@ function precomputePLData() {
             ...item,
             originalIndex: index,
             isPL: isPL,
-            parentCode: isPL ? plMatch[2].trim() : ma,
+            parentCode: parentCode,
             plNo: isPL ? parseInt(plMatch[1], 10) : 0,
+            contractSeq: contractSeq,
+            contractYear: contractYear,
             searchStr: normalizeText_PL(`${ma} ${goiThau} ${nhaThauK}`),
             staffStr: staffStr,
             staffTokens: staffTokens,
@@ -160,13 +206,19 @@ function setFilterState_PL(state, event) {
     if (input) input.focus();
 }
 
-function filterField0_PL(isSearching = false) {
+function filterField0_PL(isSearching = false, immediate = false) {
+    syncField0Highlight_PL();
     clearTimeout(searchTimeout_PL);
-    searchTimeout_PL = setTimeout(() => {
+    const runFilter = () => {
         const curVal = (document.getElementById("field0-pl")?.value || "").trim();
         const isClearedToEmpty = curVal === "";
         executeFilter_PL(Boolean(isSearching) || isClearedToEmpty, false, !isClearedToEmpty && isSearching);
-    }, 150);
+    };
+    if (immediate) {
+        runFilter();
+        return;
+    }
+    searchTimeout_PL = setTimeout(runFilter, 150);
 }
 
 function loadMoreData_PL(event) {
@@ -583,8 +635,12 @@ function filterAndSortData_PL(query) {
             if (mA && mB) {
                 const tierDiff = mB.bestPct - mA.bestPct;
                 if (tierDiff !== 0) return tierDiff;
-                const c100Diff = (mB.count100 || 0) - (mA.count100 || 0);
-                if (c100Diff !== 0) return c100Diff;
+                const bestCntDiff = (mB.bestCount || 0) - (mA.bestCount || 0);
+                if (bestCntDiff !== 0) return bestCntDiff;
+                const yearDiff = (itemB.contractYear || 0) - (itemA.contractYear || 0);
+                if (yearDiff !== 0) return yearDiff;
+                const seqDiff = (itemB.contractSeq || 0) - (itemA.contractSeq || 0);
+                if (seqDiff !== 0) return seqDiff;
                 const c75Diff = (mB.count75 || 0) - (mA.count75 || 0);
                 if (c75Diff !== 0) return c75Diff;
                 const c50Diff = (mB.count50 || 0) - (mA.count50 || 0);
@@ -942,6 +998,7 @@ function selectField0_PL(val) {
 
     selectedContractMaHD_PL = parentMaHD;
     document.getElementById("field0-pl").value = parentMaHD;
+    syncField0Highlight_PL();
 
     // Tự động tính toán và nhảy số PL mới nhất tiếp theo
     updateContractNo_PL();
