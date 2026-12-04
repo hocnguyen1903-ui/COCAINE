@@ -289,7 +289,8 @@
                     style="font-size: 11.5px; color: #95a1af; cursor: pointer; text-decoration: underline"
                     onclick="toggleLoginMode()"
                 >
-                    Chưa có tài khoản? <span style="color: #ffba08; font-style: italic; font-weight: 400">Đăng ký ngay</span>
+                    Chưa có tài khoản?
+                    <span style="color: #ffba08; font-style: italic; font-weight: 400">Đăng ký ngay</span>
                 </div>
             </div>
         </div>
@@ -1082,15 +1083,25 @@
                                 "
                             >
                                 <div id="sp-header-title" style="line-height: 1.4"></div>
-                                <button
-                                    type="button"
-                                    class="btn-close-x"
-                                    onclick="closeScanPanel_PL()"
-                                    style="margin-top: 2px"
-                                    title="Đóng (ESC)"
-                                >
-                                    <i class="bi bi-x-lg"></i>
-                                </button>
+                                <div class="scan-panel-header-actions">
+                                    <button
+                                        type="button"
+                                        id="btn-minimize-scan-pl"
+                                        class="btn-icon-minimize"
+                                        onclick="minimizeScanPanel_PL()"
+                                        title="Thu gọn để tra cứu HĐ"
+                                    >
+                                        <i class="bi bi-dash-lg"></i>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="btn-close-x"
+                                        onclick="closeScanPanel_PL()"
+                                        title="Đóng (ESC)"
+                                    >
+                                        <i class="bi bi-x-lg"></i>
+                                    </button>
+                                </div>
                             </div>
 
                             <div style="padding: 15px 20px">
@@ -1347,6 +1358,32 @@
                         </button>
                     </div>
                 </div>
+            </div>
+            <div
+                id="scan-floating-pill-pl"
+                class="scan-floating-pill"
+                style="display: none"
+                onclick="restoreScanPanel_PL()"
+                title="Bấm để mở lại bảng Upload"
+            >
+                <div class="scan-pill-icon">
+                    <i class="bi bi-cloud-arrow-up-fill"></i>
+                </div>
+                <div class="scan-pill-info">
+                    <div id="scan-pill-title" class="scan-pill-title">0 FILE CHỜ UPLOAD</div>
+                    <div id="scan-pill-sub" class="scan-pill-sub">Bấm để mở lại</div>
+                </div>
+                <button
+                    type="button"
+                    class="btn-close-x scan-pill-close"
+                    onclick="
+                        event.stopPropagation();
+                        closeScanPanel_PL();
+                    "
+                    title="Hủy hàng chờ upload"
+                >
+                    <i class="bi bi-x-lg"></i>
+                </button>
             </div>
         </div>
         <div id="tab-tbkq" class="tab-content" style="display: none">
@@ -3008,7 +3045,16 @@
                     style="color: #95a1af; font-size: 11px; margin-bottom: 20px; font-family: monospace"
                 ></div>
 
-                <div style="display: flex; flex-direction: column; gap: 14px; width: 100%; text-align: left; margin-bottom: 22px">
+                <div
+                    style="
+                        display: flex;
+                        flex-direction: column;
+                        gap: 14px;
+                        width: 100%;
+                        text-align: left;
+                        margin-bottom: 22px;
+                    "
+                >
                     <div style="display: flex; flex-direction: column; gap: 4px">
                         <div style="display: flex; justify-content: space-between; align-items: center">
                             <label style="line-height: 1; font-size: 11px; margin: 0"
@@ -3152,7 +3198,13 @@
                         type="button"
                         id="cpSubmitBtn"
                         class="submit-button"
-                        style="flex: 1.4; height: 40px; border-radius: 8px !important; font-size: 12px; font-weight: bold"
+                        style="
+                            flex: 1.4;
+                            height: 40px;
+                            border-radius: 8px !important;
+                            font-size: 12px;
+                            font-weight: bold;
+                        "
                         onclick="submitChangePassword()"
                     >
                         UPDATE PASSWORD

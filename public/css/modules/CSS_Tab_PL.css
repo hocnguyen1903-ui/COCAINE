@@ -643,3 +643,119 @@
         margin-bottom: 0px;
     }
 }
+
+/* ==========================================================================
+   MINIMIZE BUTTON & FLOATING UPLOAD PILL (#scan-panel-pl)
+   ========================================================================== */
+.scan-panel-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 2px;
+    flex-shrink: 0;
+}
+
+.btn-icon-minimize {
+    background: none !important;
+    border: none !important;
+    cursor: pointer !important;
+    line-height: 1 !important;
+    border-radius: 4px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0;
+    color: rgba(255, 255, 255, 0.65) !important;
+    font-size: 16px !important;
+    padding: 2px 4px !important;
+    transition:
+        color 0.2s ease,
+        background-color 0.2s ease,
+        transform 0.15s ease !important;
+}
+
+.btn-icon-minimize:hover:not(:disabled) {
+    color: #ffba08 !important;
+    background: rgba(255, 186, 8, 0.14) !important;
+}
+
+.btn-icon-minimize:active:not(:disabled) {
+    transform: scale(0.92) !important;
+}
+
+.scan-floating-pill {
+    position: fixed;
+    bottom: 22px;
+    left: 24px;
+    z-index: 999995;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: 340px;
+    padding: 9px 12px;
+    background: rgba(3, 28, 53, 0.96);
+    border: 1.5px solid rgba(255, 186, 8, 0.78);
+    border-radius: 999px;
+    box-shadow:
+        0 8px 24px rgba(0, 0, 0, 0.7),
+        0 0 14px rgba(255, 186, 8, 0.18);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    cursor: pointer;
+    user-select: none;
+    transition:
+        transform 0.2s ease,
+        border-color 0.2s ease,
+        box-shadow 0.2s ease;
+}
+
+.scan-floating-pill:hover {
+    transform: translateY(-2px);
+    border-color: #ffba08;
+    box-shadow:
+        0 10px 26px rgba(0, 0, 0, 0.82),
+        0 0 18px rgba(255, 186, 8, 0.3);
+}
+
+.scan-pill-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: rgba(255, 186, 8, 0.16);
+    border: 1px solid rgba(255, 186, 8, 0.45);
+    color: #ffba08;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    flex-shrink: 0;
+}
+
+.scan-pill-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.25;
+}
+
+.scan-pill-title {
+    color: #ffba08;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    white-space: nowrap;
+}
+
+.scan-pill-sub {
+    color: #cbd5e1;
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.scan-pill-close {
+    font-size: 13px !important;
+    padding: 4px !important;
+    margin-left: 2px;
+}
