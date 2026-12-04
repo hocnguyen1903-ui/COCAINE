@@ -11,6 +11,7 @@
     "rl": "node release.js -y",
     "sync": "node sync.js",
     "sy": "node sync.js -y",
+    "sr": "node sync.js -y && node release.js -y",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "prepare": "git config core.hooksPath .githooks"
