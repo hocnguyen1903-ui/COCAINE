@@ -3,6 +3,8 @@
 // ==========================================================================
 
 let currentScanMode = "single"; // "single" (chuột phải vào 1 HĐ) | "batch" (kéo thả trực tiếp vào Dashboard)
+let isScanPanelMinimized_PL = false;
+let isScanUploading_PL = false;
 let scanCollapseTimer_PL = null;
 let scanProgressHideTimer_PL = null;
 let scanAutoCloseTimer_PL = null;
@@ -46,63 +48,164 @@ function hideScanProgress_PL(immediate = false) {
     }, 340);
 }
 
+function applyScanPanelHeaderAndMode_PL(mode, maHD = "") {
+    currentScanMode = mode === "batch" ? "batch" : "single";
+    currentScanMaHD = currentScanMode === "batch" ? "" : String(maHD || "").trim();
+
+    const fileInput = document.getElementById("scan-file-input");
+    if (fileInput) {
+        fileInput.setAttribute("accept", currentScanMode === "batch" ? ".pdf" : ".pdf, .xls, .xlsx");
+    }
+
+    const title = document.getElementById("sp-header-title");
+    if (!title) return;
+
+    if (currentScanMode === "batch") {
+        title.innerHTML = `
+            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">BATCH UPLOAD (CONTRACT & APPENDIX)</span><br>
+            <span style="color: #FFBA08; font-size: 13px; font-weight: 700;">DROP & AUTO-SORT</span>
+        `;
+    } else {
+        title.innerHTML = `
+            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">QUẢN LÝ FILE:</span><br>
+            <span style="color: #FFBA08; font-size: 13px; font-weight: 700;">${currentScanMaHD}</span>
+        `;
+    }
+}
+
+function setScanPanelVisibility_PL(isOpen) {
+    const scanPanel = document.getElementById("scan-panel-pl");
+    if (scanPanel) {
+        if (isOpen) {
+            scanPanel.classList.add("active");
+            scanPanel.style.display = "flex";
+        } else {
+            scanPanel.classList.remove("active");
+        }
+    }
+
+    const list = document.getElementById("dropdown-field0-pl");
+    if (list) list.classList.toggle("list-dashboard-locked", isOpen);
+
+    const searchContainer = document.getElementById("main-search-container-pl");
+    if (searchContainer) searchContainer.style.zIndex = isOpen ? "2000" : "1000";
+}
+
+function updateScanFloatingPill_PL() {
+    const pill = document.getElementById("scan-floating-pill-pl");
+    if (!pill) return;
+
+    if (!isScanPanelMinimized_PL) {
+        pill.style.display = "none";
+        return;
+    }
+
+    const titleEl = document.getElementById("scan-pill-title");
+    const subEl = document.getElementById("scan-pill-sub");
+    const count = currentScanFiles.length;
+    const fileWord = count === 1 ? "FILE" : "FILES";
+
+    if (titleEl) {
+        titleEl.textContent = isScanUploading_PL
+            ? "ĐANG UPLOAD..."
+            : count > 0
+              ? `${count} ${fileWord} CHỜ UPLOAD`
+              : "UPLOAD ĐÃ THU GỌN";
+    }
+    if (subEl) {
+        if (currentScanMode === "batch") {
+            subEl.textContent = "Batch Auto-Sort • Bấm để mở lại";
+        } else {
+            subEl.textContent = currentScanMaHD ? `${currentScanMaHD} • Bấm để mở lại` : "Bấm để mở lại";
+        }
+    }
+
+    pill.style.display = "flex";
+}
+
+/**
+ * Thu gọn bảng Scan xuống góc màn hình để tra cứu Dashboard mà không mất hàng chờ
+ */
+function minimizeScanPanel_PL() {
+    if (!isScanUploading_PL) clearScanAutoCloseTimer_PL();
+    isScanPanelMinimized_PL = true;
+    setScanPanelVisibility_PL(false);
+    updateScanFloatingPill_PL();
+}
+
+/**
+ * Mở lại bảng Scan từ thanh thu gọn và khôi phục nguyên trạng hàng chờ
+ */
+function restoreScanPanel_PL() {
+    clearScanAutoCloseTimer_PL();
+    closeContextMenu_PL();
+    isScanPanelMinimized_PL = false;
+    updateScanFloatingPill_PL();
+
+    applyScanPanelHeaderAndMode_PL(currentScanMode, currentScanMaHD);
+
+    if (currentScanMode === "batch") {
+        const infoBox = document.getElementById("scan-current-file-info");
+        if (infoBox) {
+            infoBox.style.display = "none";
+            infoBox.innerHTML = "";
+        }
+    } else {
+        renderExistingFiles_PL(currentScanMaHD);
+    }
+
+    setScanPanelVisibility_PL(true);
+    if (currentScanFiles.length > 0) {
+        updateScanQueueUI();
+    }
+}
+
 /**
  * Mở bảng quản lý file Scan cho một mã hợp đồng cụ thể
  */
 function openScanPanel_PL(maHD) {
+    const preserveQueue = isScanPanelMinimized_PL && currentScanFiles.length > 0;
     clearScanAutoCloseTimer_PL();
     closeContextMenu_PL();
-    currentScanMode = "single";
-    currentScanMaHD = maHD;
+    isScanPanelMinimized_PL = false;
+    updateScanFloatingPill_PL();
 
-    const fileInput = document.getElementById("scan-file-input");
-    if (fileInput) fileInput.setAttribute("accept", ".pdf, .xls, .xlsx");
-
-    // Cập nhật tiêu đề bảng Scan
-    const title = document.getElementById("sp-header-title");
-    if (title) {
-        title.innerHTML = `
-            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">QUẢN LÝ FILE:</span><br>
-            <span style="color: #FFBA08; font-size: 13px; font-weight: 700;">${maHD}</span>
-        `;
+    if (!preserveQueue) {
+        removeScanFile_PL(null, true);
+        hideScanProgress_PL(true);
+    } else {
+        currentScanFiles.forEach((entry) => {
+            entry.targetMaHD = maHD;
+            entry.status = "OK";
+            entry.reason = "";
+        });
     }
 
+    applyScanPanelHeaderAndMode_PL("single", maHD);
     renderExistingFiles_PL(maHD);
+    setScanPanelVisibility_PL(true);
 
-    const scanPanel = document.getElementById("scan-panel-pl");
-    if (scanPanel) {
-        scanPanel.classList.add("active");
-        scanPanel.style.display = "flex";
+    if (preserveQueue) {
+        updateScanQueueUI();
     }
-
-    const list = document.getElementById("dropdown-field0-pl");
-    if (list) list.classList.add("list-dashboard-locked");
-
-    const searchContainer = document.getElementById("main-search-container-pl");
-    if (searchContainer) searchContainer.style.zIndex = "2000";
 }
 
 /**
  * Mở bảng upload hàng loạt khi kéo thả file trực tiếp vào Dashboard (Hợp đồng & Phụ lục)
  */
 function openBatchScanPanel_PL(droppedFiles) {
+    const preserveQueue = isScanPanelMinimized_PL && currentScanFiles.length > 0;
     clearScanAutoCloseTimer_PL();
     closeContextMenu_PL();
-    removeScanFile_PL(null, true);
-    hideScanProgress_PL(true);
-    currentScanMode = "batch";
-    currentScanMaHD = "";
+    isScanPanelMinimized_PL = false;
+    updateScanFloatingPill_PL();
 
-    const fileInput = document.getElementById("scan-file-input");
-    if (fileInput) fileInput.setAttribute("accept", ".pdf");
-
-    const title = document.getElementById("sp-header-title");
-    if (title) {
-        title.innerHTML = `
-            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">BATCH UPLOAD (CONTRACT & APPENDIX)</span><br>
-            <span style="color: #FFBA08; font-size: 13px; font-weight: 700;">DROP & AUTO-SORT</span>
-        `;
+    if (!preserveQueue) {
+        removeScanFile_PL(null, true);
+        hideScanProgress_PL(true);
     }
+
+    applyScanPanelHeaderAndMode_PL("batch", "");
 
     const infoBox = document.getElementById("scan-current-file-info");
     if (infoBox) {
@@ -110,20 +213,12 @@ function openBatchScanPanel_PL(droppedFiles) {
         infoBox.innerHTML = "";
     }
 
-    const scanPanel = document.getElementById("scan-panel-pl");
-    if (scanPanel) {
-        scanPanel.classList.add("active");
-        scanPanel.style.display = "flex";
-    }
-
-    const list = document.getElementById("dropdown-field0-pl");
-    if (list) list.classList.add("list-dashboard-locked");
-
-    const searchContainer = document.getElementById("main-search-container-pl");
-    if (searchContainer) searchContainer.style.zIndex = "2000";
+    setScanPanelVisibility_PL(true);
 
     if (droppedFiles && droppedFiles.length > 0) {
         handleFilesSelected(droppedFiles);
+    } else if (preserveQueue) {
+        updateScanQueueUI();
     }
 }
 
@@ -132,6 +227,9 @@ function openBatchScanPanel_PL(droppedFiles) {
  */
 function closeScanPanel_PL() {
     clearScanAutoCloseTimer_PL();
+    isScanPanelMinimized_PL = false;
+    isScanUploading_PL = false;
+    updateScanFloatingPill_PL();
     removeScanFile_PL(null, true);
     hideScanProgress_PL(true);
     currentScanMode = "single";
@@ -139,14 +237,7 @@ function closeScanPanel_PL() {
     const fileInput = document.getElementById("scan-file-input");
     if (fileInput) fileInput.setAttribute("accept", ".pdf, .xls, .xlsx");
 
-    const scanPanel = document.getElementById("scan-panel-pl");
-    if (scanPanel) scanPanel.classList.remove("active");
-
-    const list = document.getElementById("dropdown-field0-pl");
-    if (list) list.classList.remove("list-dashboard-locked");
-
-    const searchContainer = document.getElementById("main-search-container-pl");
-    if (searchContainer) searchContainer.style.zIndex = "1000";
+    setScanPanelVisibility_PL(false);
 }
 
 /**
@@ -1207,9 +1298,7 @@ function evaluateBatchScanQueue_PL() {
         entry.status = "OK";
         entry.targetMaHD = targetMaHD;
         entry.matchKey = resolvedKey;
-        entry.uploadFileName = parsedFile.isPL
-            ? normalizePlUploadFileName_PL(fileObj.name, targetMaHD)
-            : fileObj.name;
+        entry.uploadFileName = parsedFile.isPL ? normalizePlUploadFileName_PL(fileObj.name, targetMaHD) : fileObj.name;
         entry.existingFiles = [];
         entry.reason = targetMaHD;
     });
@@ -1321,9 +1410,7 @@ function updateScanQueueUI() {
                     : normalizePlUploadFileName_PL(f.name, currentScanMaHD);
                 const isRenamed = Boolean(effectiveName && effectiveName !== f.name);
                 const safeName = escapeHtmlAttr_PL(effectiveName || f.name);
-                const nameTitle = isRenamed
-                    ? escapeHtmlAttr_PL(`${f.name} -> ${effectiveName}`)
-                    : safeName;
+                const nameTitle = isRenamed ? escapeHtmlAttr_PL(`${f.name} -> ${effectiveName}`) : safeName;
 
                 let rowClass = "";
                 let subInfo = isNoDigital
@@ -1486,6 +1573,8 @@ async function startUploadScan_PL() {
     const statusText = document.getElementById("scan-status-text");
 
     showScanProgress_PL();
+    isScanUploading_PL = true;
+    updateScanFloatingPill_PL();
     btn.disabled = true;
 
     progressBar.classList.remove("finished");
@@ -1581,8 +1670,7 @@ async function startUploadScan_PL() {
             } catch (fetchErr) {
                 const isLastChunk = c === totalChunks - 1;
                 const isCorsErr =
-                    fetchErr.name === "TypeError" ||
-                    (fetchErr.message && fetchErr.message.includes("Failed to fetch"));
+                    fetchErr.name === "TypeError" || (fetchErr.message && fetchErr.message.includes("Failed to fetch"));
                 if (isLastChunk && isCorsErr) {
                     break;
                 }
@@ -1729,6 +1817,7 @@ async function startUploadScan_PL() {
         progressBar.style.backgroundColor = "#ff4d4d";
         alert(`Upload Error: ${e.message || e}`);
     } finally {
+        isScanUploading_PL = false;
         releaseKeepAlive("pl_scan_upload");
         if (uploadedContracts.size > 0 && typeof publishAblyContractUpdate_Client === "function") {
             const list = Array.from(uploadedContracts);
@@ -1740,6 +1829,7 @@ async function startUploadScan_PL() {
         } else if (btn) {
             btn.disabled = true;
         }
+        updateScanFloatingPill_PL();
     }
 }
 
