@@ -886,19 +886,28 @@
                     ];
                 });
             } else {
-                console.warn(`[Vision OCR] Trang ${item.pNum} trả về 0 từ (words=[]).`);
+                console.warn(`[AI OCR] Trang ${item.pNum} trả về 0 từ (words=[]).`);
             }
         }
         return pairData;
     }
 
-    async function scanAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onProgress = null) {
+    function throwIfAborted(signal) {
+        if (signal && signal.aborted) {
+            const err = new Error("Upload cancelled");
+            err.name = "AbortError";
+            throw err;
+        }
+    }
+
+    async function scanAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onProgress = null, signal = null) {
         const VISION_PAGE_BUDGET = 30;
         let visionApiPages = 0;
         let appendixStartPage = -1;
         const appendixPages = [];
 
         for (let pTop = pdf.numPages; pTop >= 1; pTop -= 2) {
+            throwIfAborted(signal);
             if (visionApiPages >= VISION_PAGE_BUDGET) break;
 
             const candidateNums = [pTop];
@@ -920,6 +929,7 @@
                 skippedBlankPages,
                 VISION_PAGE_BUDGET - visionApiPages
             );
+            throwIfAborted(signal);
             visionApiPages += pairData.length;
 
             let foundBreak = false;
@@ -971,7 +981,7 @@
         return matchedGroups >= 3 || (hasPrice && hasAmount && matchedGroups >= 2);
     }
 
-    async function scanPlAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onProgress = null) {
+    async function scanPlAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onProgress = null, signal = null) {
         if (pdf.numPages < 2) {
             return { appendixStartPage: pdf.numPages + 1, appendixPages: [] };
         }
@@ -984,6 +994,7 @@
         const totalScanPages = Math.min(pdf.numPages - 1, VISION_PAGE_BUDGET);
 
         for (let pStart = 2; pStart <= pdf.numPages; pStart += 2) {
+            throwIfAborted(signal);
             if (visionApiPages >= VISION_PAGE_BUDGET) break;
 
             const candidateNums = [pStart];
@@ -1004,6 +1015,7 @@
                 skippedBlankPages,
                 VISION_PAGE_BUDGET - visionApiPages
             );
+            throwIfAborted(signal);
             visionApiPages += pairData.length;
 
             for (let i = 0; i < pairData.length; i++) {
@@ -1117,7 +1129,7 @@
 
                     const rotatedCount = appendixPages.filter((p) => p.rotation && p.rotation !== 0).length;
                     console.log(
-                        `%c[2/4] VISION AI XONG: Tìm thấy Phụ lục từ Trang ${appendixStartPage} (Đã xoay: ${rotatedCount} trang, Bỏ trắng: ${skippedBlankPages.size} trang) ⏱ Thời gian: ${getLapTime()}`,
+                        `%c[2/4] AI XONG: Tìm thấy Phụ lục từ Trang ${appendixStartPage} (Đã xoay: ${rotatedCount} trang, Bỏ trắng: ${skippedBlankPages.size} trang) ⏱ Thời gian: ${getLapTime()}`,
                         "color: #69f0ae; font-weight: bold;"
                     );
 
@@ -1770,21 +1782,30 @@
         checkDriveCacheWithRetry(fileId, S.currentFileName, 1);
     }
 
-    async function prepareDigitizedUploadPdf(fileObj, onProgress, preloadedBuffer = null, targetMaHD = "") {
+    async function prepareDigitizedUploadPdf(
+        fileObj,
+        onProgress,
+        preloadedBuffer = null,
+        targetMaHD = "",
+        signal = null
+    ) {
         const report = (pct, label) => {
             if (typeof onProgress === "function") onProgress(pct, label);
         };
 
+        throwIfAborted(signal);
         const timeStart = performance.now();
         report(5, "READING PDF...");
 
         const rawPdfData = preloadedBuffer ? preloadedBuffer.slice(0) : await fileObj.arrayBuffer();
+        throwIfAborted(signal);
         const preservedPdfData = rawPdfData.slice(0);
 
         let pdf = null;
         let canvas = null;
         try {
             pdf = await pdfjsLib.getDocument({ data: rawPdfData }).promise;
+            throwIfAborted(signal);
             const sourcePageCount = pdf.numPages;
 
             const manifest = { fileId: "", numPages: sourcePageCount, pages: [] };
@@ -1800,9 +1821,10 @@
                 report(Math.max(15, Math.min(50, mapped)), "DIGITIZING APPENDIX (AI)...");
             };
             const { appendixStartPage, appendixPages } = isPlDoc
-                ? await scanPlAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onScanPct)
-                : await scanAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onScanPct);
+                ? await scanPlAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onScanPct, signal)
+                : await scanAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onScanPct, signal);
 
+            throwIfAborted(signal);
             manifest.pages.push(...appendixPages);
             manifest.appendixStartPage = appendixStartPage;
             manifest.sourcePageCount = sourcePageCount;
@@ -1814,6 +1836,7 @@
             const bodyPages = [];
 
             for (let pageNum = 1; pageNum <= contractEndPage; pageNum++) {
+                throwIfAborted(signal);
                 if (preScannedPages.has(pageNum)) continue;
 
                 const page = await pdf.getPage(pageNum);
@@ -1877,6 +1900,7 @@
             let fixedPhysical = false;
 
             if (needsPhysicalFix) {
+                throwIfAborted(signal);
                 try {
                     report(72, "OPTIMIZING PDF...");
                     const PDFLib = await ensurePdfLibLoaded();

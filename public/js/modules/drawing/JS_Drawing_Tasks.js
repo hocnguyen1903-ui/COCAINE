@@ -1067,10 +1067,7 @@
                 let tBackendStart = performance.now();
                 let res = await serverCall("extractDataFromImages", imagesBase64, fileType);
                 let durBackend = ((performance.now() - tBackendStart) / 1000).toFixed(2);
-                console.log(
-                    `%c[AI Pipeline] [3/4] Backend Vision OCR + Gemini Text: ${durBackend}s`,
-                    "color: #CE93D8; font-weight: bold;"
-                );
+                console.log(`%c[AI Pipeline] [3/4] Backend AI: ${durBackend}s`, "color: #CE93D8; font-weight: bold;");
 
                 if (!res || res.error) {
                     throw new Error(res?.error || "AI không thể nhận diện dữ liệu bản vẽ.");

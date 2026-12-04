@@ -1952,8 +1952,8 @@
         shouldDigitizeFile: function (fileName, maHD, fileId) {
             return BV.pipeline.shouldDigitizeDoc(fileName, fileId, maHD);
         },
-        prepareDigitizedUploadPdf: function (fileObj, onProgress, preloadedBuffer, targetMaHD) {
-            return BV.pipeline.prepareDigitizedUploadPdf(fileObj, onProgress, preloadedBuffer, targetMaHD);
+        prepareDigitizedUploadPdf: function (fileObj, onProgress, preloadedBuffer, targetMaHD, signal) {
+            return BV.pipeline.prepareDigitizedUploadPdf(fileObj, onProgress, preloadedBuffer, targetMaHD, signal);
         },
         commitDigitizedUploadCache: function (fileId, fileName, manifest, pdfBuffer) {
             return BV.pipeline.commitDigitizedUploadCache(fileId, fileName, manifest, pdfBuffer);
