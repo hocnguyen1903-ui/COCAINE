@@ -2806,9 +2806,17 @@
             (a, b) => b.pct - a.pct || b.scorePct - a.scorePct || b.count - a.count || a.firstPage - b.firstPage
         );
 
-        const bestTierMatches = rawMatches.filter((m) => m.pct === bestPct);
-        const hasLower75 = bestPct > 75 && rawMatches.some((m) => m.pct === 75);
-        const hasLower50 = bestPct > 50 && rawMatches.some((m) => m.pct === 50);
+        let count100 = 0;
+        let count75 = 0;
+        let count50 = 0;
+        rawMatches.forEach((m) => {
+            if (m.pct === 100) count100++;
+            else if (m.pct === 75) count75++;
+            else if (m.pct === 50) count50++;
+        });
+        const bestCount = bestPct === 100 ? count100 : bestPct === 75 ? count75 : count50;
+        const hasLower75 = bestPct > 75 && count75 > 0;
+        const hasLower50 = bestPct > 50 && count50 > 0;
         const hasLowerTier = hasLower75 || hasLower50;
 
         return {
@@ -2818,7 +2826,10 @@
             rawQuery: rawQuery.trim(),
             bestPct: bestPct,
             bestScorePct: bestScorePct,
-            bestCount: bestTierMatches.length,
+            bestCount: bestCount,
+            count100: count100,
+            count75: count75,
+            count50: count50,
             hasLowerTier: hasLowerTier,
             hasLower75: hasLower75,
             hasLower50: hasLower50,

@@ -271,18 +271,17 @@ function syncScanUploadControlsState_PL() {
         scanPanel.classList.toggle("is-uploading-locked", isScanUploading_PL);
     }
 
-    const lockTitle = "Cannot cancel while upload is finalizing";
     if (cancelBtn) {
         cancelBtn.disabled = lockCancel;
-        cancelBtn.title = lockCancel ? lockTitle : isScanUploading_PL ? "Cancel upload" : "";
+        cancelBtn.removeAttribute("title");
     }
     if (closeBtn) {
         closeBtn.disabled = lockCancel;
-        closeBtn.title = lockCancel ? lockTitle : isScanUploading_PL ? "Cancel upload" : "Đóng (ESC)";
+        closeBtn.removeAttribute("title");
     }
     if (pillCloseBtn) {
         pillCloseBtn.disabled = lockCancel;
-        pillCloseBtn.title = lockCancel ? lockTitle : isScanUploading_PL ? "Cancel upload" : "Cancel upload queue";
+        pillCloseBtn.removeAttribute("title");
     }
 }
 
@@ -1568,7 +1567,7 @@ function updateScanQueueUI() {
 
                 let rowClass = "";
                 let subInfo = isNoDigital
-                    ? `<span>${extTag}</span><span style="opacity:0.35;">•</span><span>${formatScanBytes_PL(f.size)}</span><span style="opacity:0.35;">•</span><span class="scan-queue-sub-text" title="File > 20MB: được phép tải lên nhưng không số hóa">&gt;20MB (No digital)</span>`
+                    ? `<span>${extTag}</span><span style="opacity:0.35;">•</span><span>${formatScanBytes_PL(f.size)}</span><span style="opacity:0.35;">•</span><span class="scan-queue-sub-text">&gt;20MB (No digital)</span>`
                     : `<span>${extTag}</span><span style="opacity:0.35;">•</span><span>${formatScanBytes_PL(f.size)}</span>`;
                 let rightControls = "";
 
@@ -1587,7 +1586,7 @@ function updateScanQueueUI() {
                     if (entry.status === "OK") {
                         if (isNoDigital) {
                             rowClass = "is-no-digital";
-                            rightControls = `<span class="scan-status-pill is-no-digital" title="File > 20MB: được phép tải lên nhưng không số hóa"><i class="bi bi-exclamation-triangle-fill"></i> NO DIGITAL</span>`;
+                            rightControls = `<span class="scan-status-pill is-no-digital"><i class="bi bi-exclamation-triangle-fill"></i> NO DIGITAL</span>`;
                         } else {
                             rightControls = `<span class="scan-status-pill is-ok"><i class="bi bi-check-circle-fill"></i> OK</span>`;
                         }
@@ -1600,7 +1599,7 @@ function updateScanQueueUI() {
                     }
                 } else if (isNoDigital) {
                     rowClass = "is-no-digital";
-                    rightControls = `<span class="scan-status-pill is-no-digital" title="File > 20MB: được phép tải lên nhưng không số hóa"><i class="bi bi-exclamation-triangle-fill"></i> NO DIGITAL</span>`;
+                    rightControls = `<span class="scan-status-pill is-no-digital"><i class="bi bi-exclamation-triangle-fill"></i> NO DIGITAL</span>`;
                 } else {
                     rightControls = `<span class="scan-status-pill is-ok"><i class="bi bi-check-circle-fill"></i> OK</span>`;
                 }
