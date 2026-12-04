@@ -689,13 +689,14 @@
     left: 24px;
     z-index: 999995;
     display: flex;
-    align-items: center;
-    gap: 10px;
-    max-width: 340px;
-    padding: 9px 12px;
+    flex-direction: column;
+    width: 320px;
+    max-width: calc(100vw - 48px);
+    padding: 0;
+    overflow: hidden;
     background: rgba(3, 28, 53, 0.96);
     border: 1.5px solid rgba(255, 186, 8, 0.78);
-    border-radius: 999px;
+    border-radius: 28px;
     box-shadow:
         0 8px 24px rgba(0, 0, 0, 0.7),
         0 0 14px rgba(255, 186, 8, 0.18);
@@ -704,36 +705,147 @@
     cursor: pointer;
     user-select: none;
     transition:
-        transform 0.2s ease,
         border-color 0.2s ease,
         box-shadow 0.2s ease;
 }
 
 .scan-floating-pill:hover {
-    transform: translateY(-2px);
     border-color: #ffba08;
     box-shadow:
         0 10px 26px rgba(0, 0, 0, 0.82),
         0 0 18px rgba(255, 186, 8, 0.3);
 }
 
+.scan-pill-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
 .scan-pill-icon {
+    position: relative;
+    z-index: 0;
     width: 30px;
     height: 30px;
+    padding: 0;
     border-radius: 50%;
-    background: rgba(255, 186, 8, 0.16);
-    border: 1px solid rgba(255, 186, 8, 0.45);
+    background: transparent;
+    border: none;
     color: #ffba08;
     display: flex;
     align-items: center;
     justify-content: center;
     font-size: 14px;
     flex-shrink: 0;
+    opacity: 0.85;
+    cursor: pointer;
+    transition: opacity 0.2s ease;
+}
+
+.scan-pill-icon::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    border-radius: 50%;
+    background: rgba(255, 186, 8, 0.16);
+    border: 1px solid rgba(255, 186, 8, 0.45);
+    z-index: -1;
+    transition:
+        transform 0.2s ease,
+        filter 0.2s ease,
+        background-color 0.2s ease,
+        border-color 0.2s ease;
+}
+
+.scan-pill-icon.is-ready:hover {
+    opacity: 1;
+}
+
+.scan-pill-icon.is-ready:hover::before {
+    transform: scale(1.1);
+    filter: drop-shadow(0 0 5px rgba(255, 186, 8, 0.45));
+}
+
+.scan-pill-icon.is-ready:hover .scan-pill-arrow-svg {
+    transform: scale(1);
+    filter: drop-shadow(0 0 5px rgba(255, 186, 8, 0.45));
+}
+
+.scan-pill-icon.is-ready:active::before {
+    transform: scale(0.95);
+}
+
+.scan-pill-icon.is-ready:active .scan-pill-arrow-svg {
+    transform: scale(0.84);
+}
+
+.scan-pill-icon.is-muted {
+    opacity: 0.52;
+}
+
+.scan-pill-icon.is-uploading {
+    opacity: 1;
+    cursor: default;
+}
+
+.scan-pill-icon.is-uploading::before {
+    transform: scale(1.1);
+    background: rgba(255, 186, 8, 0.2);
+    border-color: #ffba08;
+    filter: drop-shadow(0 0 5px rgba(255, 186, 8, 0.45));
+}
+
+.scan-pill-arrow-svg {
+    display: block;
+    width: 17px;
+    height: 17px;
+    overflow: visible;
+    color: currentColor;
+    transform: scale(0.86);
+    transition:
+        transform 0.2s ease,
+        filter 0.2s ease;
+}
+
+.scan-pill-icon.is-uploading .scan-pill-arrow-svg {
+    transform: scale(1);
+    filter: drop-shadow(0 0 5px rgba(255, 186, 8, 0.5));
+}
+
+.scan-pill-icon.is-uploading .pl-drop-chev-top {
+    animation: plChevPulseTop 1.25s ease-in-out infinite;
+}
+
+.scan-pill-icon.is-uploading .pl-drop-chev-bot {
+    animation: plChevPulseBot 1.25s ease-in-out infinite;
+}
+
+.scan-pill-icon.is-done {
+    color: #2ecc71;
+}
+
+.scan-pill-icon.is-done::before {
+    background: rgba(46, 204, 113, 0.22);
+    border-color: #2ecc71;
+}
+
+.scan-pill-icon.is-error {
+    color: #ff4d4d;
+}
+
+.scan-pill-icon.is-error::before {
+    background: rgba(255, 77, 77, 0.22);
+    border-color: #ff4d4d;
 }
 
 .scan-pill-info {
     display: flex;
     flex-direction: column;
+    flex: 1;
     min-width: 0;
     line-height: 1.25;
 }
@@ -758,4 +870,56 @@
     font-size: 13px !important;
     padding: 4px !important;
     margin-left: 2px;
+}
+
+.scan-pill-progress-track {
+    width: 100%;
+    height: 0;
+    opacity: 0;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+    transition:
+        height 0.2s ease,
+        opacity 0.2s ease;
+}
+
+.scan-pill-progress-track.is-visible {
+    height: 3px;
+    opacity: 1;
+}
+
+.scan-pill-progress-bar {
+    width: 0%;
+    height: 100%;
+    background: #ffba08;
+    box-shadow: 0 0 8px rgba(255, 186, 8, 0.75);
+    transition:
+        width 0.2s ease,
+        background-color 0.25s ease;
+}
+
+.scan-pill-progress-bar.is-done {
+    background: #2ecc71;
+    box-shadow: 0 0 8px rgba(46, 204, 113, 0.75);
+}
+
+.scan-pill-progress-bar.is-error {
+    background: #ff4d4d;
+    box-shadow: 0 0 8px rgba(255, 77, 77, 0.75);
+}
+
+#btn-cancel-scan-pl:disabled,
+#btn-close-scan-pl:disabled,
+#scan-pill-close-btn:disabled {
+    opacity: 0.25 !important;
+    cursor: not-allowed !important;
+    filter: grayscale(1);
+    transform: none !important;
+}
+
+#scan-panel-pl.is-uploading-locked .scan-queue-add-btn,
+#scan-panel-pl.is-uploading-locked .scan-queue-clear-btn,
+#scan-panel-pl.is-uploading-locked .btn-icon-delete {
+    opacity: 0.25 !important;
+    pointer-events: none;
 }

@@ -242,7 +242,7 @@ function callCloudVisionApiBatch(imagesBase64Array) {
     return allResponses.map(function (resp) {
       if (resp && resp.error) {
         throw new Error(
-          "Vision API lỗi (" + (resp.error.code || "") + "): " + (resp.error.message || JSON.stringify(resp.error))
+          "AI lỗi (" + (resp.error.code || "") + "): " + (resp.error.message || JSON.stringify(resp.error))
         );
       }
       if (!resp || !resp.fullTextAnnotation || !resp.fullTextAnnotation.pages) {
@@ -460,7 +460,7 @@ function callCloudVisionApiBatch(imagesBase64Array) {
       return { words: cleanWords, rotation: pdfRotation };
     });
   } catch (e) {
-    throw new Error("Lỗi Cloud Vision Batch: " + e.message);
+    throw new Error("Lỗi AI Batch: " + e.message);
   }
 }
 

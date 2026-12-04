@@ -1089,12 +1089,13 @@
                                         id="btn-minimize-scan-pl"
                                         class="btn-icon-minimize"
                                         onclick="minimizeScanPanel_PL()"
-                                        title="Thu gọn để tra cứu HĐ"
+                                        title="Minimize to inspect contracts"
                                     >
                                         <i class="bi bi-dash-lg"></i>
                                     </button>
                                     <button
                                         type="button"
+                                        id="btn-close-scan-pl"
                                         class="btn-close-x"
                                         onclick="closeScanPanel_PL()"
                                         title="Đóng (ESC)"
@@ -1237,6 +1238,7 @@
                             >
                                 <button
                                     type="button"
+                                    id="btn-cancel-scan-pl"
                                     class="btn-secondary-luxury"
                                     style="flex: 1; padding: 10px; border-radius: 6px; font-size: 11px"
                                     onclick="closeScanPanel_PL()"
@@ -1364,26 +1366,48 @@
                 class="scan-floating-pill"
                 style="display: none"
                 onclick="restoreScanPanel_PL()"
-                title="Bấm để mở lại bảng Upload"
             >
-                <div class="scan-pill-icon">
-                    <i class="bi bi-cloud-arrow-up-fill"></i>
+                <div class="scan-pill-main">
+                    <button
+                        type="button"
+                        id="scan-pill-upload-btn"
+                        class="scan-pill-icon"
+                        onclick="triggerPillUpload_PL(event)"
+                    >
+                        <svg
+                            class="scan-pill-arrow-svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2.4"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        >
+                            <path class="pl-drop-chev-top" d="M6 11l6-6 6 6" />
+                            <path class="pl-drop-chev-bot" d="M6 18l6-6 6 6" />
+                        </svg>
+                    </button>
+                    <div class="scan-pill-info" title="Click to restore upload panel">
+                        <div id="scan-pill-title" class="scan-pill-title">0 FILES QUEUED</div>
+                        <div id="scan-pill-sub" class="scan-pill-sub">Click to restore</div>
+                    </div>
+                    <button
+                        type="button"
+                        id="scan-pill-close-btn"
+                        class="btn-close-x scan-pill-close"
+                        onclick="
+                            event.stopPropagation();
+                            closeScanPanel_PL();
+                        "
+                        title="Cancel upload queue"
+                    >
+                        <i class="bi bi-x-lg"></i>
+                    </button>
                 </div>
-                <div class="scan-pill-info">
-                    <div id="scan-pill-title" class="scan-pill-title">0 FILE CHỜ UPLOAD</div>
-                    <div id="scan-pill-sub" class="scan-pill-sub">Bấm để mở lại</div>
+                <div id="scan-pill-progress-track" class="scan-pill-progress-track">
+                    <div id="scan-pill-progress-bar" class="scan-pill-progress-bar"></div>
                 </div>
-                <button
-                    type="button"
-                    class="btn-close-x scan-pill-close"
-                    onclick="
-                        event.stopPropagation();
-                        closeScanPanel_PL();
-                    "
-                    title="Hủy hàng chờ upload"
-                >
-                    <i class="bi bi-x-lg"></i>
-                </button>
             </div>
         </div>
         <div id="tab-tbkq" class="tab-content" style="display: none">
