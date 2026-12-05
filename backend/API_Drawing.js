@@ -33,6 +33,15 @@ const GEMINI_API_KEY = PropertiesService.getScriptProperties().getProperty("GEMI
  */
 function getMindmapData(projectCode) {
   try {
+    if (isSupabaseDbEnabled_()) {
+      const projectFiles = sbGetDrawingsByProject_(projectCode);
+      if (projectFiles.length === 0) {
+        return syncDrawingsToSheet_Backend(projectCode);
+      }
+      projectFiles.sort((a, b) => a.fileName.localeCompare(b.fileName, "vi", { numeric: true, sensitivity: "base" }));
+      return { projectCode: projectCode, files: projectFiles };
+    }
+
     const ss = SpreadsheetApp.openById(SHEET_ID);
     const sheet = ss.getSheetByName("Drawing_Log") || ss.insertSheet("Drawing_Log");
     if (sheet.getLastRow() === 0) {
@@ -93,20 +102,24 @@ function syncDrawingsToSheet_Backend(projectCode) {
     // 🚀 BẢO VỆ CHỐNG TRỄ PHÂN TÁN: Dừng nghỉ 1.2s để máy chủ Drive kịp lập chỉ mục file vừa upload
     Utilities.sleep(1200);
 
-    const ss = SpreadsheetApp.openById(SHEET_ID);
-    const sheet = ss.getSheetByName("Drawing_Log") || ss.insertSheet("Drawing_Log");
-    if (sheet.getLastRow() === 0) {
-      sheet.appendRow([
-        "Mã dự án",
-        "File_ID",
-        "File_Name",
-        "Date_Label",
-        "Sort_Value",
-        "Type",
-        "Branch",
-        "Dept",
-        "URL"
-      ]);
+    const useSbDb = isSupabaseDbEnabled_();
+    let sheet = null;
+    if (!useSbDb) {
+      const ss = SpreadsheetApp.openById(SHEET_ID);
+      sheet = ss.getSheetByName("Drawing_Log") || ss.insertSheet("Drawing_Log");
+      if (sheet.getLastRow() === 0) {
+        sheet.appendRow([
+          "Mã dự án",
+          "File_ID",
+          "File_Name",
+          "Date_Label",
+          "Sort_Value",
+          "Type",
+          "Branch",
+          "Dept",
+          "URL"
+        ]);
+      }
     }
 
     const masterFolder = DriveApp.getFolderById(MASTER_FOLDER_ID);
@@ -137,7 +150,16 @@ function syncDrawingsToSheet_Backend(projectCode) {
       }
     }
 
-    // Xóa dữ liệu cũ của dự án này trong Sheet
+    // Xóa dữ liệu cũ của dự án này và ghi mới (Supabase hoặc Sheet)
+    if (allFiles.length > 0) {
+      allFiles.sort((a, b) => a.fileName.localeCompare(b.fileName, "vi", { numeric: true, sensitivity: "base" }));
+    }
+
+    if (useSbDb) {
+      sbSyncProjectDrawings_(projectCode, allFiles);
+      return { projectCode: projectCode, files: allFiles };
+    }
+
     const data = sheet.getDataRange().getValues();
     for (let i = data.length - 1; i >= 1; i--) {
       if (data[i][0].toString().toUpperCase() === projectCode.toUpperCase()) {
@@ -147,7 +169,6 @@ function syncDrawingsToSheet_Backend(projectCode) {
 
     // Ghi mảng file vừa quét mới vào Sheet
     if (allFiles.length > 0) {
-      allFiles.sort((a, b) => a.fileName.localeCompare(b.fileName, "vi", { numeric: true, sensitivity: "base" }));
       const rowsToInsert = allFiles.map((f) => [
         projectCode.toUpperCase(),
         f.fileId,
@@ -300,6 +321,11 @@ function deleteDrawingFileAndTasks_Backend(fileId) {
       console.warn("Không tìm thấy file trên Drive hoặc đã bị xóa trước đó: " + driveError.message);
     }
 
+    if (isSupabaseDbEnabled_()) {
+      sbDeleteDrawing_(fileId);
+      return true;
+    }
+
     const ss = SpreadsheetApp.openById(SHEET_ID);
 
     // 1. Dọn dẹp Task_Log
@@ -393,6 +419,9 @@ function scanFilesForMindmap(folder, fileArray, type, branch) {
  * 2. QUẢN LÝ TASK (5 CỘT: Dự án | TaskID | FileID | Nội dung | Bộ môn)
  */
 function getTasksByFileId(fileId) {
+  if (isSupabaseDbEnabled_()) {
+    return sbGetTasksByFileId_(fileId);
+  }
   const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName("Task_Log");
   if (!sheet) return [];
   const data = sheet.getDataRange().getValues();
@@ -401,6 +430,9 @@ function getTasksByFileId(fileId) {
 
 // HÀM MỚI: Lấy tất cả hạng mục của một dự án để Search
 function getAllTasksByProject(projectCode) {
+  if (isSupabaseDbEnabled_()) {
+    return sbGetAllTasksByProject_(projectCode);
+  }
   const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName("Task_Log");
   if (!sheet) return [];
   const data = sheet.getDataRange().getValues();
@@ -410,6 +442,9 @@ function getAllTasksByProject(projectCode) {
 }
 
 function batchAddTasksBackend(projectCode, fileId, tasksArray, isOverwrite = false) {
+  if (isSupabaseDbEnabled_()) {
+    return sbBatchAddTasks_(projectCode, fileId, tasksArray, isOverwrite);
+  }
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000); // Khóa luồng 20 giây chống xung đột chèn Task_Log hàng loạt
@@ -437,6 +472,9 @@ function batchAddTasksBackend(projectCode, fileId, tasksArray, isOverwrite = fal
 }
 
 function updateTasksOrderBackend(projectCode, fileId, orderedTasks) {
+  if (isSupabaseDbEnabled_()) {
+    return sbReplaceFileTasksOrder_(projectCode, fileId, orderedTasks);
+  }
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000); // Khóa luồng 20 giây chống xung đột ghi đè Task_Log
@@ -455,6 +493,9 @@ function updateTasksOrderBackend(projectCode, fileId, orderedTasks) {
 }
 
 function editTaskBackend(taskId, newDesc, newTeam) {
+  if (isSupabaseDbEnabled_()) {
+    return sbEditTask_(taskId, newDesc, newTeam);
+  }
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000); // Khóa luồng tránh xung đột trượt dòng Task_Log khi sửa đổi
@@ -472,6 +513,9 @@ function editTaskBackend(taskId, newDesc, newTeam) {
 }
 
 function deleteTaskBackend(taskId) {
+  if (isSupabaseDbEnabled_()) {
+    return sbDeleteTask_(taskId);
+  }
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000); // Khóa luồng tránh xung đột trượt dòng Task_Log khi xóa tác vụ
@@ -489,6 +533,9 @@ function deleteTaskBackend(taskId) {
 }
 
 function addTaskBackend(projectCode, fileId, desc, team) {
+  if (isSupabaseDbEnabled_()) {
+    return sbAddTask_(projectCode, fileId, desc, team);
+  }
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000); // Khóa luồng tránh tranh chấp dòng ghi khi thêm mới tác vụ bản vẽ
@@ -945,6 +992,9 @@ function fetchWithRobustFallback(payloadBody, options, modelChain) {
 
 function getActiveProjectFolders_Backend() {
   try {
+    if (isSupabaseDbEnabled_()) {
+      return sbGetActiveProjectCodes_();
+    }
     const response = Sheets.Spreadsheets.Values.get(SHEET_ID, "Drawing_Log!A2:A");
     const rows = response.values || [];
     const projectSet = new Set();
@@ -1123,6 +1173,24 @@ function removeVietnameseDiacritics(str) {
 function getProjectDrawingFullData(projectCode) {
   try {
     const cleanCode = (projectCode || "").toString().toUpperCase().trim();
+
+    if (isSupabaseDbEnabled_()) {
+      const projectFiles = sbGetDrawingsByProject_(cleanCode);
+      if (projectFiles.length === 0) {
+        const syncResult = syncDrawingsToSheet_Backend(cleanCode);
+        return {
+          files: syncResult.files,
+          tasks: getAllTasksByProject(cleanCode)
+        };
+      }
+      projectFiles.sort((a, b) =>
+        (a.fileName || "").localeCompare(b.fileName || "", "vi", { numeric: true, sensitivity: "base" })
+      );
+      return {
+        files: projectFiles,
+        tasks: sbGetAllTasksByProject_(cleanCode)
+      };
+    }
 
     // Đọc đồng thời 2 bảng Drawing_Log và Task_Log trong 1 lệnh duy nhất
     const response = Sheets.Spreadsheets.Values.batchGet(SHEET_ID, {

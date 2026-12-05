@@ -1,0 +1,16 @@
+project_id = "ken-bcons"
+
+[functions.health]
+verify_jwt = false
+
+[functions.calc-contracts-summary]
+verify_jwt = false
+
+[functions.calc-tbkqtt]
+verify_jwt = false
+
+[functions.calc-hdtcxd]
+verify_jwt = false
+
+[functions.calc-plhd]
+verify_jwt = false

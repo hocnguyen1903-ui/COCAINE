@@ -5,6 +5,7 @@ public/**
 .git/**
 .vscode/**
 node_modules/**
+supabase/**
 package.json
 package-lock.json
 gdp.js

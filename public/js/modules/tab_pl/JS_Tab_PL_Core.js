@@ -2,6 +2,30 @@
 // 1. KHỞI TẠO TAB PHỤ LỤC (PL)
 // ==========================================================================
 
+function getRequiredFieldsConfig_PL() {
+    const adjIds = Array.isArray(selectedAdjustmentIds) ? selectedAdjustmentIds : [];
+    const fields = [
+        {
+            id: "field0-pl",
+            contId: null,
+            check: (el) =>
+                (el.value || "").trim() !== "" && (document.getElementById("field8-pl")?.value || "").trim() !== ""
+        },
+        {
+            id: "field5-pl",
+            contId: null,
+            check: (el) => adjIds.length > 0 && (el.value || "").trim() !== ""
+        }
+    ];
+    if (adjIds.includes(6)) fields.push({ id: "field2-pl", contId: "label-field2-pl" });
+    if (adjIds.includes(7)) fields.push({ id: "field9-pl", contId: "label-field9-pl" });
+    return fields;
+}
+
+function validateRequiredFields_PL() {
+    return validateFormFields(getRequiredFieldsConfig_PL);
+}
+
 function escapeHtmlField0_PL(str) {
     return String(str || "")
         .replace(/&/g, "&amp;")
@@ -33,9 +57,12 @@ function syncField0Highlight_PL() {
 
 function initTabPL() {
     setupLuxuryCalendar("#dateDisplay-pl", "dateDisplay-pl", () => updateContractNo_PL());
-    setupLuxuryCalendar("#field9-pl", "field9-pl", null);
+    setupLuxuryCalendar("#field9-pl", "field9-pl", () =>
+        clearFormFieldErrors("dataForm-pl", getRequiredFieldsConfig_PL)
+    );
     setupLocation("locationDropdown-pl", () => updateContractNo_PL());
     if (typeof filterField0_PL === "function") filterField0_PL(false, true);
+    bindFormValidationClear("dataForm-pl", getRequiredFieldsConfig_PL);
 
     const triggerPl01SyncIfNeeded = () => {
         const tok = localStorage.getItem("bcons_session_token");
@@ -111,6 +138,7 @@ function clearForm_PL() {
     }
 
     document.getElementById("field8-pl").value = "";
+    clearFormFieldErrors("dataForm-pl");
     currentFocusIndex = -1;
 
     const today = new Date();
@@ -1002,6 +1030,7 @@ function selectField0_PL(val) {
 
     // Tự động tính toán và nhảy số PL mới nhất tiếp theo
     updateContractNo_PL();
+    clearFormFieldErrors("dataForm-pl", getRequiredFieldsConfig_PL);
 
     // Đổi hiệu ứng sáng nền trực tiếp trên Dashboard
     const drop = document.getElementById("dropdown-field0-pl");
@@ -1102,6 +1131,7 @@ function toggleAdjustment_PL(id, label, fieldToShow) {
     }
     document.getElementById("field5-pl").value = selectedAdjustmentLabels.join(" | ");
     renderAdjustmentOptions_PL();
+    clearFormFieldErrors("dataForm-pl", getRequiredFieldsConfig_PL);
 }
 
 // ==========================================================================

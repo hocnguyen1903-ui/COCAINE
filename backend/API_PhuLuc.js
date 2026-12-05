@@ -7,86 +7,162 @@ function writeToSheetAndExportDoc_PL(data) {
   try {
     lock.waitLock(20000);
     const ss = SpreadsheetApp.openById(SHEET_ID);
-    const sheet = ss.getSheetByName("PLHD");
-    if (!sheet) throw new Error("Không tìm thấy sheet PLHD!");
-
-    // 1. TÍNH CHỈ SỐ TỪ SỔ GỐC & GHI SHEET MỒI
-    const adjIdSet = new Set(
-      (data.adjustmentIds || "")
-        .toString()
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-    );
-    const effectiveField2 = adjIdSet.has("6") ? data.field2 || "" : "";
-    const effectiveField9 = adjIdSet.has("7") ? data.field9 || "" : "";
-
     const targetSheet = ss.getSheetByName("SO HDTCXD BCONS - NTP");
-    const metrics = computeContractMetrics_PL_(targetSheet, {
-      ...data,
-      field2: effectiveField2,
-      field9: effectiveField9
-    });
+    const jValue = getCurrentStaffName();
 
-    const dateVal = data.date || "Không có ngày";
-    sheet
-      .getRange("B3:E3")
-      .setValues([[dateVal, data.field8 || "Không có số HĐ", effectiveField2, effectiveField9]]);
-    sheet.getRange("BF3:BG3").setValues([[data.selectedBF3 || "", data.field10 || ""]]);
-    const blCell = sheet.getRange("BL3");
-    blCell.setNumberFormat("@");
-    blCell.setValue(data.adjustmentIds || "");
+    let placeholders = [];
+    let replaceVals = [];
+    let validSectionsSet = new Set();
+    let valuesToWrite = null;
 
-    if (metrics.parentFound) {
-      sheet.getRange("H3:I3").setValues([[metrics.parentDate || metrics.contractDateStr, metrics.goiThauCap]]);
-      sheet.getRange("T3:U3").setValues([[metrics.totalValue, metrics.baseValue]]);
-      sheet.getRange("AK3:AM3").setValues([[metrics.signedProgress, metrics.signedExtDateStr, metrics.totalProgressDays]]);
-      sheet.getRange("AR3:AS3").setValues([[metrics.tbcGtps, metrics.tbcTgthd]]);
-      sheet.getRange("AZ3:BA3").setValues([[metrics.plExtDays, metrics.prevPlDate || ""]]);
-      sheet.getRange("BP3:BQ3").setValues([[metrics.bpId, metrics.bqId]]);
+    if (isSupabaseCalcEnabled_()) {
+      const calcRes = callEdgeFunction_("calc-plhd", data);
+      const basePlaceholders = (calcRes && calcRes.placeholders) || [];
+      const baseValues = (calcRes && calcRes.values) || [];
+      const dynPlaceholders = (calcRes && calcRes.dynamicPlaceholders) || [];
+      const dynValues = (calcRes && calcRes.dynamicValues) || [];
+
+      placeholders = basePlaceholders.concat(dynPlaceholders);
+      replaceVals = baseValues.concat(dynValues);
+      validSectionsSet = new Set(
+        ((calcRes && calcRes.validSections) || []).map((v) => String(v || "").trim()).filter(Boolean)
+      );
+
+      const lr = (calcRes && calcRes.logRow) || {};
+      const hasValue = lr.hasValueTick === "x";
+      valuesToWrite = [
+        [
+          lr.dateStr || "",
+          lr.plExtDays !== undefined ? lr.plExtDays : "",
+          "",
+          data.field8,
+          "",
+          lr.projectCode || "",
+          lr.contractorUpper || "",
+          lr.packageUpper || "",
+          jValue,
+          lr.deltaVal !== undefined ? lr.deltaVal : "",
+          "",
+          lr.selectedBF3 || "",
+          lr.field10 || "",
+          "",
+          "",
+          hasValue ? "x" : "",
+          "",
+          ""
+        ]
+      ];
+    } else {
+      const sheet = ss.getSheetByName("PLHD");
+      if (!sheet) throw new Error("Không tìm thấy sheet PLHD!");
+
+      // 1. TÍNH CHỈ SỐ TỪ SỔ GỐC & GHI SHEET MỒI
+      const adjIdSet = new Set(
+        (data.adjustmentIds || "")
+          .toString()
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      );
+      const effectiveField2 = adjIdSet.has("6") ? data.field2 || "" : "";
+      const effectiveField9 = adjIdSet.has("7") ? data.field9 || "" : "";
+
+      const metrics = computeContractMetrics_PL_(targetSheet, {
+        ...data,
+        field2: effectiveField2,
+        field9: effectiveField9
+      });
+
+      const dateVal = data.date || "Không có ngày";
+      sheet.getRange("B3:E3").setValues([[dateVal, data.field8 || "Không có số HĐ", effectiveField2, effectiveField9]]);
+      sheet.getRange("BF3:BG3").setValues([[data.selectedBF3 || "", data.field10 || ""]]);
+      const blCell = sheet.getRange("BL3");
+      blCell.setNumberFormat("@");
+      blCell.setValue(data.adjustmentIds || "");
+
+      if (metrics.parentFound) {
+        sheet.getRange("H3:I3").setValues([[metrics.parentDate || metrics.contractDateStr, metrics.goiThauCap]]);
+        sheet.getRange("T3:U3").setValues([[metrics.totalValue, metrics.baseValue]]);
+        sheet
+          .getRange("AK3:AM3")
+          .setValues([[metrics.signedProgress, metrics.signedExtDateStr, metrics.totalProgressDays]]);
+        sheet.getRange("AR3:AS3").setValues([[metrics.tbcGtps, metrics.tbcTgthd]]);
+        sheet.getRange("AZ3:BA3").setValues([[metrics.plExtDays, metrics.prevPlDate || ""]]);
+        sheet.getRange("BP3:BQ3").setValues([[metrics.bpId, metrics.bqId]]);
+      }
+
+      SpreadsheetApp.flush();
+
+      const lastCol = sheet.getLastColumn();
+      const row3Data = sheet.getRange(3, 1, 1, Math.max(78, lastCol)).getValues()[0];
+      const dataRange = sheet.getRange(2, 2, 2, lastCol - 1).getDisplayValues();
+      placeholders = dataRange[0];
+      replaceVals = dataRange[1];
+
+      const hasValue = (parseFloat(effectiveField2.toString().replace(/\./g, "")) || 0) !== 0;
+
+      valuesToWrite = [
+        [
+          row3Data[1],
+          metrics.parentFound ? metrics.plExtDays : row3Data[51],
+          "",
+          data.field8,
+          "",
+          row3Data[6],
+          row3Data[21],
+          metrics.parentFound && metrics.goiThauUpper ? metrics.goiThauUpper : row3Data[31],
+          jValue,
+          row3Data[3],
+          "",
+          row3Data[57],
+          row3Data[59],
+          "",
+          "",
+          hasValue ? "x" : "",
+          "",
+          ""
+        ]
+      ];
+
+      const selectedNDs = data.selectedNDs || [];
+      const rawIds = row3Data[63] || "";
+      const computedIds = typeof computeAllActiveIds === "function" ? computeAllActiveIds(rawIds) : [];
+      const otherSections = row3Data
+        .slice(64, 67)
+        .map((v) => v.toString().trim())
+        .filter(Boolean);
+      validSectionsSet = new Set([...computedIds, ...otherSections, ...metrics.sectionIds, ...selectedNDs].map(String));
+
+      if (metrics.parentFound) {
+        const computedOverrides = {
+          "[Số HĐ]": metrics.parentCode,
+          "[Contract Date]": metrics.contractDateStr,
+          "[Gói thầu]": metrics.goiThauCap,
+          GOITHAU: metrics.goiThauUpper,
+          "[Giá trị HĐ đã ký]": formatVndNumber_PL_(metrics.baseValue),
+          "[Tổng giá trị HĐ]": formatVndNumber_PL_(metrics.totalValue),
+          "[Tbc GTPS]": metrics.tbcGtps,
+          "[Tbc TGTHĐ]": metrics.tbcTgthd,
+          "[Tiến độ đã ký]": String(metrics.signedProgress),
+          "[Gia hạn tiến độ đã ký]": metrics.signedExtDateStr,
+          "[Tổng tiến độ]": metrics.totalProgressDays === "" ? "" : String(metrics.totalProgressDays),
+          "[PL gia hạn]": metrics.plExtDays === "" ? "" : String(metrics.plExtDays)
+        };
+
+        for (let i = 0; i < placeholders.length; i++) {
+          const key = (placeholders[i] || "").toString().trim();
+          if (!Object.prototype.hasOwnProperty.call(computedOverrides, key)) continue;
+          replaceVals[i] = computedOverrides[key];
+        }
+      }
     }
-
-    SpreadsheetApp.flush();
-
-    const lastCol = sheet.getLastColumn();
-    const row3Data = sheet.getRange(3, 1, 1, Math.max(78, lastCol)).getValues()[0];
-    const dataRange = sheet.getRange(2, 2, 2, lastCol - 1).getDisplayValues();
-    const placeholders = dataRange[0];
-    const replaceVals = dataRange[1];
 
     // 2. GHI SỔ THEO DÕI
     const targetRow = getNextRowAfterLastData_SO(targetSheet, 3, 2, 5);
-
-    const jValue = getCurrentStaffName();
-    const hasValue = (parseFloat(effectiveField2.toString().replace(/\./g, "")) || 0) !== 0;
-
-    const valuesToWrite = [
-      [
-        row3Data[1],
-        metrics.parentFound ? metrics.plExtDays : row3Data[51],
-        "",
-        data.field8,
-        "",
-        row3Data[6],
-        row3Data[21],
-        metrics.parentFound && metrics.goiThauUpper ? metrics.goiThauUpper : row3Data[31],
-        jValue,
-        row3Data[3],
-        "",
-        row3Data[57],
-        row3Data[59],
-        "",
-        "",
-        hasValue ? "x" : "",
-        "",
-        ""
-      ]
-    ];
     targetSheet.getRange(targetRow, 2, 1, 18).setValues(valuesToWrite);
 
     // 3. TẠO VÀ XỬ LÝ DOCS (Folder đã share sẵn nên không cần gọi setSharing)
     const docTemplateId = "1S02EAglGKBo55f4TT_oMKawDyZcNF-Wl2GZRjO-e5G4";
-    const selectedNDs = data.selectedNDs || [];
     const fileName = generateFileName_PL(data.field8);
 
     const copiedFile = createExportedDocCopy_(
@@ -99,39 +175,8 @@ function writeToSheetAndExportDoc_PL(data) {
     const copiedDoc = DocumentApp.openById(copiedFile.getId());
     const body = copiedDoc.getBody();
 
-    const rawIds = row3Data[63] || "";
-    const computedIds = typeof computeAllActiveIds === "function" ? computeAllActiveIds(rawIds) : [];
-    const otherSections = row3Data
-      .slice(64, 67)
-      .map((v) => v.toString().trim())
-      .filter(Boolean);
-    const validSectionsSet = new Set([...computedIds, ...otherSections, ...metrics.sectionIds, ...selectedNDs].map(String));
-
     // Xóa đoạn thừa trước để giảm số lượng replaceText cần thực thi
     optimizeDocSections(body, validSectionsSet);
-
-    if (metrics.parentFound) {
-      const computedOverrides = {
-        "[Số HĐ]": metrics.parentCode,
-        "[Contract Date]": metrics.contractDateStr,
-        "[Gói thầu]": metrics.goiThauCap,
-        GOITHAU: metrics.goiThauUpper,
-        "[Giá trị HĐ đã ký]": formatVndNumber_PL_(metrics.baseValue),
-        "[Tổng giá trị HĐ]": formatVndNumber_PL_(metrics.totalValue),
-        "[Tbc GTPS]": metrics.tbcGtps,
-        "[Tbc TGTHĐ]": metrics.tbcTgthd,
-        "[Tiến độ đã ký]": String(metrics.signedProgress),
-        "[Gia hạn tiến độ đã ký]": metrics.signedExtDateStr,
-        "[Tổng tiến độ]": metrics.totalProgressDays === "" ? "" : String(metrics.totalProgressDays),
-        "[PL gia hạn]": metrics.plExtDays === "" ? "" : String(metrics.plExtDays)
-      };
-
-      for (let i = 0; i < placeholders.length; i++) {
-        const key = (placeholders[i] || "").toString().trim();
-        if (!Object.prototype.hasOwnProperty.call(computedOverrides, key)) continue;
-        replaceVals[i] = computedOverrides[key];
-      }
-    }
 
     replaceDocPlaceholders_(body, placeholders, replaceVals);
 
@@ -286,7 +331,10 @@ function computeContractMetrics_PL_(targetSheet, data) {
     if (eUpper === parentCodeUpper && !parentRow) {
       parentRow = row;
     } else if (eUpper !== plCodeUpper && /^PL\d+\s*-\s*/i.test(eStr)) {
-      const rowParentUpper = eStr.replace(/^PL\d+\s*-\s*/i, "").trim().toUpperCase();
+      const rowParentUpper = eStr
+        .replace(/^PL\d+\s*-\s*/i, "")
+        .trim()
+        .toUpperCase();
       if (rowParentUpper === parentCodeUpper) {
         prevPlRows.push(row);
       }
@@ -319,7 +367,8 @@ function computeContractMetrics_PL_(targetSheet, data) {
   const tbcGtps = hasField2Input ? numberToVndWords_PL_(deltaValue) : "";
   const tbcTgthd = numberToVndWords_PL_(totalValue);
 
-  const signedProgress = parseVndNumber_PL_(parentRow[1]) + prevPlRows.reduce((sum, r) => sum + parseVndNumber_PL_(r[1]), 0);
+  const signedProgress =
+    parseVndNumber_PL_(parentRow[1]) + prevPlRows.reduce((sum, r) => sum + parseVndNumber_PL_(r[1]), 0);
   const signedExtDate = parentDate
     ? new Date(parentDate.getFullYear(), parentDate.getMonth(), parentDate.getDate() + signedProgress, 12, 0, 0)
     : null;
@@ -330,7 +379,8 @@ function computeContractMetrics_PL_(targetSheet, data) {
     parentDate && extDate && extDate.getTime() >= parentDate.getTime()
       ? Math.round((extDate.getTime() - parentDate.getTime()) / 86400000)
       : "";
-  const plExtDays = totalProgressDays !== "" && totalProgressDays - signedProgress > 0 ? totalProgressDays - signedProgress : "";
+  const plExtDays =
+    totalProgressDays !== "" && totalProgressDays - signedProgress > 0 ? totalProgressDays - signedProgress : "";
 
   const sectionIds = [];
   let bpId = "";
@@ -476,168 +526,180 @@ function exportToNewSpreadsheet_PL(payload) {
       .setVerticalAlignment("middle");
     sheet.setRowHeight(1, 35);
 
-    const ss = SpreadsheetApp.openById(SHEET_ID);
-    const sourceSheet = ss.getSheetByName("X");
-    const data = sourceSheet.getRange(`A4:N${sourceSheet.getLastRow()}`).getValues();
-
-    // Tra cứu danh mục Tên dự án từ Sheet DATABCONS
-    const bconsSheet = ss.getSheetByName("DATABCONS");
-    const bconsData = bconsSheet
-      ? bconsSheet.getRange(3, 1, Math.max(1, bconsSheet.getLastRow() - 2), 2).getValues()
-      : [];
-    const projectNameMap = new Map();
-    bconsData.forEach((r) => {
-      const pCode = (r[0] || "").toString().trim().toUpperCase();
-      const pName = (r[1] || "").toString().trim();
-      if (pCode) {
-        projectNameMap.set(pCode, pName ? `Dự án ${pCode} - ${pName}` : `Dự án ${pCode}`);
-      }
-    });
-
-    function parseDateToTime(val) {
-      if (!val) return 0;
-      if (val instanceof Date) return val.getTime();
-      const s = val.toString().trim();
-      const dmy = s.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-      if (dmy) {
-        return new Date(parseInt(dmy[3], 10), parseInt(dmy[2], 10) - 1, parseInt(dmy[1], 10)).getTime();
-      }
-      const ymd = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
-      if (ymd) {
-        return new Date(parseInt(ymd[1], 10), parseInt(ymd[2], 10) - 1, parseInt(ymd[3], 10)).getTime();
-      }
-      const parsed = Date.parse(s);
-      return isNaN(parsed) ? 0 : parsed;
-    }
-
-    // 1. TRÍCH XUẤT DỮ LIỆU
-    let extractedRows = [];
-
-    if (!contractsOnly) {
-      filteredA.forEach((valA) => {
-        const matchedRow = data.find((row) => (row[0]?.toString().trim() || "") === valA.trim());
-        if (matchedRow) {
-          const giaTriRaw = matchedRow[2] || "";
-          const projCode = (matchedRow[13] || "").toString().trim().toUpperCase();
-          extractedRows.push({
-            projCode: projCode,
-            rowData: [
-              matchedRow[7] || "",
-              matchedRow[0] || "",
-              matchedRow[13] || "",
-              matchedRow[10] || "",
-              matchedRow[1] || "",
-              giaTriRaw === "" || isNaN(giaTriRaw) ? "" : Number(giaTriRaw),
-              matchedRow[12] || ""
-            ]
-          });
-        }
-      });
-    } else {
-      const uniqueParentCodes = [];
-      const seenParents = new Set();
-
-      filteredA.forEach((code) => {
-        let parentCode = code.trim();
-        const plMatch = parentCode.match(/^PL\d+\s*-\s*(.*)$/i);
-        if (plMatch && plMatch[1]) {
-          parentCode = plMatch[1].trim();
-        }
-        if (!seenParents.has(parentCode.toUpperCase())) {
-          seenParents.add(parentCode.toUpperCase());
-          uniqueParentCodes.push(parentCode);
-        }
-      });
-
-      uniqueParentCodes.forEach((parentCode) => {
-        const parentUpper = parentCode.toUpperCase();
-        const parentRow = data.find((row) => (row[0]?.toString().trim() || "").toUpperCase() === parentUpper);
-
-        if (parentRow) {
-          let totalContractValue = Number(parentRow[2]) || 0;
-          data.forEach((r) => {
-            const rCode = (r[0] || "").toString().trim().toUpperCase();
-            if (rCode.startsWith("PL") && rCode.includes(parentUpper)) {
-              totalContractValue += Number(r[2]) || 0;
-            }
-          });
-
-          const projCode = (parentRow[13] || "").toString().trim().toUpperCase();
-          extractedRows.push({
-            projCode: projCode,
-            rowData: [
-              parentRow[7] || "",
-              parentRow[0] || "",
-              parentRow[13] || "",
-              parentRow[10] || "",
-              parentRow[1] || "",
-              totalContractValue,
-              parentRow[12] || ""
-            ]
-          });
-        }
-      });
-    }
-
-    // 2. TẠO CẤU TRÚC HÀNG VÀ CHÈN HÀM SUBTOTAL(9; ...)
-    const rowsToAdd = [];
-    const groupHeaderRowMeta = [];
-
-    if (!groupByProject) {
-      extractedRows.sort((a, b) => parseDateToTime(a.rowData[0]) - parseDateToTime(b.rowData[0]));
-      extractedRows.forEach((item) => rowsToAdd.push(item.rowData));
-    } else {
-      // Gom nhóm theo mã dự án
-      const groupsMap = new Map();
-      extractedRows.forEach((item) => {
-        const key = item.projCode || "KHAC";
-        if (!groupsMap.has(key)) groupsMap.set(key, []);
-        groupsMap.get(key).push(item.rowData);
-      });
-
-      // SẮP XẾP CÁC DỰ ÁN: NHIỀU HỢP ĐỒNG NHẤT XẾP TRÊN CÙNG, ÍT HỢP ĐỒNG NHẤT XUỐNG DƯỚI CÙNG
-      const sortedProjectGroups = Array.from(groupsMap.entries()).sort((a, b) => {
-        const countDiff = b[1].length - a[1].length; // Sắp xếp giảm dần theo số lượng hợp đồng
-        if (countDiff !== 0) return countDiff;
-        return a[0].localeCompare(b[0], "vi", { numeric: true });
-      });
-
-      sortedProjectGroups.forEach(([pCode, rowsInGroup]) => {
-        // A. Sắp xếp ngày ký từ cũ nhất đến mới nhất cho từng dự án
-        rowsInGroup.sort((a, b) => {
-          const tA = parseDateToTime(a[0]);
-          const tB = parseDateToTime(b[0]);
-          if (tA !== tB) return tA - tB;
-          return (a[1] || "").toString().localeCompare((b[1] || "").toString(), "vi", { numeric: true });
-        });
-
-        const headerTitle = projectNameMap.get(pCode) || (pCode === "KHAC" ? "Dự án khác" : `Dự án ${pCode}`);
-        const headerRowIdx = rowsToAdd.length + 2; // Hàng 1 là tiêu đề cột chính
-        const startRow = headerRowIdx + 1;
-        const endRow = headerRowIdx + rowsInGroup.length;
-
-        // B. Chèn hàm SUBTOTAL(9; ...) dùng dấu chấm phẩy (;)
-        const projectFormula = rowsInGroup.length > 0 ? `=SUBTOTAL(9; F${startRow}:F${endRow})` : 0;
-
-        groupHeaderRowMeta.push({
-          rowIdx: headerRowIdx,
-          title: headerTitle
-        });
-
-        // Chèn dòng tiêu đề dự án chứa công thức SUBTOTAL tại Cột F
-        rowsToAdd.push([headerTitle, "", "", "", "", projectFormula, ""]);
-
-        // Chèn các hợp đồng thuộc dự án
-        rowsInGroup.forEach((r) => rowsToAdd.push(r));
-      });
-    }
-
-    // C. HÀNG TỔNG GIÁ TRỊ TOÀN BỘ CÁC DỰ ÁN: SUBTOTAL(9; ...) dùng dấu chấm phẩy (;)
+    let rowsToAdd = [];
+    let groupHeaderRowMeta = [];
     let grandTotalRowIdx = 0;
-    if (rowsToAdd.length > 0) {
-      grandTotalRowIdx = rowsToAdd.length + 2;
-      const grandTotalFormula = `=SUBTOTAL(9; F2:F${grandTotalRowIdx - 1})`;
-      rowsToAdd.push(["TỔNG GIÁ TRỊ HỢP ĐỒNG TRƯỚC VAT", "", "", "", "", grandTotalFormula, ""]);
+
+    if (isSupabaseCalcEnabled_()) {
+      const calcRes = callEdgeFunction_("calc-contracts-summary", {
+        mode: "export",
+        filteredA: filteredA,
+        groupByProject: groupByProject,
+        contractsOnly: contractsOnly
+      });
+      rowsToAdd = (calcRes && calcRes.rowsToAdd) || [];
+      groupHeaderRowMeta = (calcRes && calcRes.groupHeaderRowMeta) || [];
+      grandTotalRowIdx = (calcRes && calcRes.grandTotalRowIdx) || 0;
+    } else {
+      const ss = SpreadsheetApp.openById(SHEET_ID);
+      const sourceSheet = ss.getSheetByName("X");
+      const data = sourceSheet.getRange(`A4:N${sourceSheet.getLastRow()}`).getValues();
+
+      // Tra cứu danh mục Tên dự án từ Sheet DATABCONS
+      const bconsSheet = ss.getSheetByName("DATABCONS");
+      const bconsData = bconsSheet
+        ? bconsSheet.getRange(3, 1, Math.max(1, bconsSheet.getLastRow() - 2), 2).getValues()
+        : [];
+      const projectNameMap = new Map();
+      bconsData.forEach((r) => {
+        const pCode = (r[0] || "").toString().trim().toUpperCase();
+        const pName = (r[1] || "").toString().trim();
+        if (pCode) {
+          projectNameMap.set(pCode, pName ? `Dự án ${pCode} - ${pName}` : `Dự án ${pCode}`);
+        }
+      });
+
+      function parseDateToTime(val) {
+        if (!val) return 0;
+        if (val instanceof Date) return val.getTime();
+        const s = val.toString().trim();
+        const dmy = s.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+        if (dmy) {
+          return new Date(parseInt(dmy[3], 10), parseInt(dmy[2], 10) - 1, parseInt(dmy[1], 10)).getTime();
+        }
+        const ymd = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+        if (ymd) {
+          return new Date(parseInt(ymd[1], 10), parseInt(ymd[2], 10) - 1, parseInt(ymd[3], 10)).getTime();
+        }
+        const parsed = Date.parse(s);
+        return isNaN(parsed) ? 0 : parsed;
+      }
+
+      // 1. TRÍCH XUẤT DỮ LIỆU
+      let extractedRows = [];
+
+      if (!contractsOnly) {
+        filteredA.forEach((valA) => {
+          const matchedRow = data.find((row) => (row[0]?.toString().trim() || "") === valA.trim());
+          if (matchedRow) {
+            const giaTriRaw = matchedRow[2] || "";
+            const projCode = (matchedRow[13] || "").toString().trim().toUpperCase();
+            extractedRows.push({
+              projCode: projCode,
+              rowData: [
+                matchedRow[7] || "",
+                matchedRow[0] || "",
+                matchedRow[13] || "",
+                matchedRow[10] || "",
+                matchedRow[1] || "",
+                giaTriRaw === "" || isNaN(giaTriRaw) ? "" : Number(giaTriRaw),
+                matchedRow[12] || ""
+              ]
+            });
+          }
+        });
+      } else {
+        const uniqueParentCodes = [];
+        const seenParents = new Set();
+
+        filteredA.forEach((code) => {
+          let parentCode = code.trim();
+          const plMatch = parentCode.match(/^PL\d+\s*-\s*(.*)$/i);
+          if (plMatch && plMatch[1]) {
+            parentCode = plMatch[1].trim();
+          }
+          if (!seenParents.has(parentCode.toUpperCase())) {
+            seenParents.add(parentCode.toUpperCase());
+            uniqueParentCodes.push(parentCode);
+          }
+        });
+
+        uniqueParentCodes.forEach((parentCode) => {
+          const parentUpper = parentCode.toUpperCase();
+          const parentRow = data.find((row) => (row[0]?.toString().trim() || "").toUpperCase() === parentUpper);
+
+          if (parentRow) {
+            let totalContractValue = Number(parentRow[2]) || 0;
+            data.forEach((r) => {
+              const rCode = (r[0] || "").toString().trim().toUpperCase();
+              if (rCode.startsWith("PL") && rCode.includes(parentUpper)) {
+                totalContractValue += Number(r[2]) || 0;
+              }
+            });
+
+            const projCode = (parentRow[13] || "").toString().trim().toUpperCase();
+            extractedRows.push({
+              projCode: projCode,
+              rowData: [
+                parentRow[7] || "",
+                parentRow[0] || "",
+                parentRow[13] || "",
+                parentRow[10] || "",
+                parentRow[1] || "",
+                totalContractValue,
+                parentRow[12] || ""
+              ]
+            });
+          }
+        });
+      }
+
+      // 2. TẠO CẤU TRÚC HÀNG VÀ CHÈN HÀM SUBTOTAL(9; ...)
+      if (!groupByProject) {
+        extractedRows.sort((a, b) => parseDateToTime(a.rowData[0]) - parseDateToTime(b.rowData[0]));
+        extractedRows.forEach((item) => rowsToAdd.push(item.rowData));
+      } else {
+        // Gom nhóm theo mã dự án
+        const groupsMap = new Map();
+        extractedRows.forEach((item) => {
+          const key = item.projCode || "KHAC";
+          if (!groupsMap.has(key)) groupsMap.set(key, []);
+          groupsMap.get(key).push(item.rowData);
+        });
+
+        // SẮP XẾP CÁC DỰ ÁN: NHIỀU HỢP ĐỒNG NHẤT XẾP TRÊN CÙNG, ÍT HỢP ĐỒNG NHẤT XUỐNG DƯỚI CÙNG
+        const sortedProjectGroups = Array.from(groupsMap.entries()).sort((a, b) => {
+          const countDiff = b[1].length - a[1].length; // Sắp xếp giảm dần theo số lượng hợp đồng
+          if (countDiff !== 0) return countDiff;
+          return a[0].localeCompare(b[0], "vi", { numeric: true });
+        });
+
+        sortedProjectGroups.forEach(([pCode, rowsInGroup]) => {
+          // A. Sắp xếp ngày ký từ cũ nhất đến mới nhất cho từng dự án
+          rowsInGroup.sort((a, b) => {
+            const tA = parseDateToTime(a[0]);
+            const tB = parseDateToTime(b[0]);
+            if (tA !== tB) return tA - tB;
+            return (a[1] || "").toString().localeCompare((b[1] || "").toString(), "vi", { numeric: true });
+          });
+
+          const headerTitle = projectNameMap.get(pCode) || (pCode === "KHAC" ? "Dự án khác" : `Dự án ${pCode}`);
+          const headerRowIdx = rowsToAdd.length + 2; // Hàng 1 là tiêu đề cột chính
+          const startRow = headerRowIdx + 1;
+          const endRow = headerRowIdx + rowsInGroup.length;
+
+          // B. Chèn hàm SUBTOTAL(9; ...) dùng dấu chấm phẩy (;)
+          const projectFormula = rowsInGroup.length > 0 ? `=SUBTOTAL(9; F${startRow}:F${endRow})` : 0;
+
+          groupHeaderRowMeta.push({
+            rowIdx: headerRowIdx,
+            title: headerTitle
+          });
+
+          // Chèn dòng tiêu đề dự án chứa công thức SUBTOTAL tại Cột F
+          rowsToAdd.push([headerTitle, "", "", "", "", projectFormula, ""]);
+
+          // Chèn các hợp đồng thuộc dự án
+          rowsInGroup.forEach((r) => rowsToAdd.push(r));
+        });
+      }
+
+      // C. HÀNG TỔNG GIÁ TRỊ TOÀN BỘ CÁC DỰ ÁN: SUBTOTAL(9; ...) dùng dấu chấm phẩy (;)
+      if (rowsToAdd.length > 0) {
+        grandTotalRowIdx = rowsToAdd.length + 2;
+        const grandTotalFormula = `=SUBTOTAL(9; F2:F${grandTotalRowIdx - 1})`;
+        rowsToAdd.push(["TỔNG GIÁ TRỊ HỢP ĐỒNG TRƯỚC VAT", "", "", "", "", grandTotalFormula, ""]);
+      }
     }
 
     if (rowsToAdd.length > 0) {
@@ -877,7 +939,13 @@ function appendScanLinkToSheet_PL_(maHD, fileId, fileName) {
   const sheetLog = ss.getSheetByName("SO HDTCXD BCONS - NTP");
   const lastRowLog = sheetLog.getLastRow();
   const dataE = sheetLog.getRange(1, 5, lastRowLog, 1).getValues().flat(); // Cột E (Mã HĐ)
-  const targetIndex = dataE.findIndex((val) => val.toString().trim().toUpperCase() === String(maHD || "").trim().toUpperCase());
+  const targetIndex = dataE.findIndex(
+    (val) =>
+      val.toString().trim().toUpperCase() ===
+      String(maHD || "")
+        .trim()
+        .toUpperCase()
+  );
 
   if (targetIndex !== -1) {
     const cell = sheetLog.getRange(targetIndex + 1, 16); // Cột P (16 - LINK HĐ)
@@ -1324,16 +1392,22 @@ function overwritePdfFile_Backend(fileId, base64Data) {
       }
     }
 
-    // 2. Kiểm tra trong Drawing_Log (Cột B) nếu chưa thấy ở Sổ HĐ
+    // 2. Kiểm tra trong Drawing_Log (Cột B) hoặc Supabase nếu chưa thấy ở Sổ HĐ
     if (!isPermitted) {
-      const drawSheet = ss.getSheetByName("Drawing_Log");
-      if (drawSheet && drawSheet.getLastRow() >= 2) {
-        const drawFiles = drawSheet
-          .getRange(2, 2, drawSheet.getLastRow() - 1, 1)
-          .getValues()
-          .flat();
-        if (drawFiles.some((v) => v && String(v).trim() === targetId)) {
+      if (isSupabaseDbEnabled_()) {
+        if (sbDrawingExists_(targetId)) {
           isPermitted = true;
+        }
+      } else {
+        const drawSheet = ss.getSheetByName("Drawing_Log");
+        if (drawSheet && drawSheet.getLastRow() >= 2) {
+          const drawFiles = drawSheet
+            .getRange(2, 2, drawSheet.getLastRow() - 1, 1)
+            .getValues()
+            .flat();
+          if (drawFiles.some((v) => v && String(v).trim() === targetId)) {
+            isPermitted = true;
+          }
         }
       }
     }
@@ -1361,17 +1435,22 @@ function getPdfOverwriteSession_Backend(fileId, fileSize, clientOrigin) {
     if (!fileId || !fileSize) throw new Error("Thiếu fileId hoặc kích thước tệp.");
     const targetId = String(fileId).trim();
 
-    // 1. CHỐNG IDOR SIÊU TỐC (~150ms) qua Google Sheets REST API v4
+    // 1. CHỐNG IDOR SIÊU TỐC (~150ms) qua Google Sheets REST API v4 / Supabase
+    const useSbDb = isSupabaseDbEnabled_();
     const resSheets = Sheets.Spreadsheets.Values.batchGet(SHEET_ID, {
-      ranges: ["SO HDTCXD BCONS - NTP!P3:P", "Drawing_Log!B2:B"]
+      ranges: useSbDb ? ["SO HDTCXD BCONS - NTP!P3:P"] : ["SO HDTCXD BCONS - NTP!P3:P", "Drawing_Log!B2:B"]
     });
     const ranges = resSheets.valueRanges || [];
     const scanRows = (ranges[0]?.values || []).flat();
-    const drawRows = (ranges[1]?.values || []).flat();
+    const drawRows = useSbDb ? [] : (ranges[1]?.values || []).flat();
 
-    const isPermitted =
+    let isPermitted =
       scanRows.some((v) => v && String(v).includes(targetId + "|")) ||
       drawRows.some((v) => v && String(v).trim() === targetId);
+
+    if (!isPermitted && useSbDb) {
+      isPermitted = sbDrawingExists_(targetId);
+    }
 
     if (!isPermitted) {
       throw new Error("BẢO MẬT: Tệp tin không thuộc phạm vi hồ sơ được quản lý!");

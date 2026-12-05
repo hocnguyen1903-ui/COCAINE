@@ -14,20 +14,73 @@
     // =========================================================================
     // DRIVE AUTH TOKEN & DOWNLOAD STREAMS
     // =========================================================================
+    const DRIVE_TOKEN_STORAGE_KEY = "bcons_drive_ro_token_v2";
+    const DRIVE_TOKEN_CLIENT_TTL_MS = 15 * 60 * 1000;
+    const DRIVE_TOKEN_REFRESH_AHEAD_MS = 4 * 60 * 1000;
+    const knownFileSizeMap = new Map();
+    const driveDirectDeniedIds = new Set();
     let pendingDriveTokenPromise = null;
+    let bgTokenRefreshPromise = null;
+
+    function refreshDriveTokenInBackground() {
+        if (bgTokenRefreshPromise || pendingDriveTokenPromise) {
+            return bgTokenRefreshPromise || pendingDriveTokenPromise;
+        }
+        bgTokenRefreshPromise = new Promise(function (resolve) {
+            googleScriptRun
+                .withSuccessHandler(function (token) {
+                    const exp = Date.now() + DRIVE_TOKEN_CLIENT_TTL_MS;
+                    S.cachedDriveToken = token;
+                    S.driveTokenExpiresAt = exp;
+                    try {
+                        sessionStorage.setItem(DRIVE_TOKEN_STORAGE_KEY, JSON.stringify({ token: token, exp: exp }));
+                    } catch (e) {}
+                    bgTokenRefreshPromise = null;
+                    resolve(token);
+                })
+                .withFailureHandler(function () {
+                    bgTokenRefreshPromise = null;
+                    resolve(null);
+                })
+                .getDriveAccessToken();
+        });
+        return bgTokenRefreshPromise;
+    }
 
     function getDriveTokenAsync() {
-        if (S.cachedDriveToken && Date.now() < S.driveTokenExpiresAt) {
+        const now = Date.now();
+        if (S.cachedDriveToken && now < S.driveTokenExpiresAt - 30000) {
+            if (S.driveTokenExpiresAt - now < DRIVE_TOKEN_REFRESH_AHEAD_MS) {
+                refreshDriveTokenInBackground();
+            }
             return Promise.resolve(S.cachedDriveToken);
         }
+        try {
+            const raw = sessionStorage.getItem(DRIVE_TOKEN_STORAGE_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.token && parsed.exp && now < parsed.exp - 30000) {
+                    S.cachedDriveToken = parsed.token;
+                    S.driveTokenExpiresAt = parsed.exp;
+                    if (parsed.exp - now < DRIVE_TOKEN_REFRESH_AHEAD_MS) {
+                        refreshDriveTokenInBackground();
+                    }
+                    return Promise.resolve(parsed.token);
+                }
+            }
+        } catch (e) {}
         if (pendingDriveTokenPromise) {
             return pendingDriveTokenPromise;
         }
         pendingDriveTokenPromise = new Promise(function (resolve, reject) {
             googleScriptRun
                 .withSuccessHandler(function (token) {
+                    const exp = Date.now() + DRIVE_TOKEN_CLIENT_TTL_MS;
                     S.cachedDriveToken = token;
-                    S.driveTokenExpiresAt = Date.now() + 45 * 60 * 1000;
+                    S.driveTokenExpiresAt = exp;
+                    try {
+                        sessionStorage.setItem(DRIVE_TOKEN_STORAGE_KEY, JSON.stringify({ token: token, exp: exp }));
+                    } catch (e) {}
                     pendingDriveTokenPromise = null;
                     resolve(token);
                 })
@@ -44,6 +97,10 @@
         S.cachedDriveToken = null;
         S.driveTokenExpiresAt = 0;
         pendingDriveTokenPromise = null;
+        bgTokenRefreshPromise = null;
+        try {
+            sessionStorage.removeItem(DRIVE_TOKEN_STORAGE_KEY);
+        } catch (e) {}
     }
 
     async function fetchDriveMedia(fileId, token, onProgress) {
@@ -155,6 +212,12 @@
             }
         } catch (e) {}
 
+        if (driveDirectDeniedIds.has(fileId)) {
+            const fallbackBuf = await fetchPdfBase64Adaptive(fileId, onProgress);
+            ST.saveLocalPdfBinary(fileId, fallbackBuf).catch(() => {});
+            return fallbackBuf;
+        }
+
         try {
             let token = await getDriveTokenAsync();
             let res = await fetchDriveMedia(fileId, token, onProgress);
@@ -165,6 +228,7 @@
             }
             if (!res.ok) {
                 const err = new Error("HTTP " + res.status);
+                if (res.status === 404) driveDirectDeniedIds.add(fileId);
                 if (res.status === 403 || res.status === 404) err.skipRange = true;
                 throw err;
             }
@@ -307,6 +371,108 @@
         }
     }
 
+    function escapeDriveQueryStr(s) {
+        return String(s || "")
+            .replace(/\\/g, "\\\\")
+            .replace(/'/g, "\\'");
+    }
+
+    async function fetchDriveJsonWithRetry(url) {
+        const signal = S.activeFetchAbortController ? S.activeFetchAbortController.signal : undefined;
+        let token = await getDriveTokenAsync();
+        let res = await fetch(url, {
+            method: "GET",
+            headers: { Authorization: "Bearer " + token },
+            signal: signal
+        });
+        if (res.status === 401 || res.status === 403) {
+            invalidateDriveToken();
+            token = await getDriveTokenAsync();
+            res = await fetch(url, {
+                method: "GET",
+                headers: { Authorization: "Bearer " + token },
+                signal: signal
+            });
+        }
+        if (!res.ok) {
+            const err = new Error("HTTP " + res.status);
+            err.status = res.status;
+            throw err;
+        }
+        return await res.json();
+    }
+
+    async function fetchDriveMetaDirect(fileId) {
+        const slashes = String.fromCharCode(47, 47);
+        const metaUrl =
+            "https:" +
+            slashes +
+            "www.googleapis.com/drive/v3/files/" +
+            encodeURIComponent(fileId) +
+            "?fields=parents,size&supportsAllDrives=true";
+        try {
+            const info = await fetchDriveJsonWithRetry(metaUrl);
+            const size = Number(info && info.size ? info.size : 0) || 0;
+            if (size > 0) knownFileSizeMap.set(fileId, size);
+            const parentId = Array.isArray(info && info.parents) && info.parents.length > 0 ? info.parents[0] : "";
+            return { parentId: parentId, size: size };
+        } catch (err) {
+            if (err && err.status === 404) {
+                driveDirectDeniedIds.add(fileId);
+            }
+            throw err;
+        }
+    }
+
+    async function findJsonCacheIdDirect(fileId, fileName) {
+        if (!fileId || String(fileId).indexOf("local_") === 0 || driveDirectDeniedIds.has(fileId)) return "";
+        const cleanBase = String(fileName || "")
+            .normalize("NFC")
+            .replace(/\.pdf$/i, "")
+            .trim();
+        const targetJsonNFC = "[Số hóa] " + (cleanBase || "TaiLieu") + ".json";
+        const candidates = [targetJsonNFC, targetJsonNFC.normalize("NFD")];
+        if (cleanBase) {
+            candidates.push(cleanBase + ".json");
+            candidates.push((cleanBase + ".json").normalize("NFD"));
+        }
+        const uniqueNames = Array.from(new Set(candidates));
+        const nameClauses = uniqueNames
+            .map(function (n) {
+                return "name = '" + escapeDriveQueryStr(n) + "'";
+            })
+            .join(" or ");
+        const q = "trashed = false and (" + nameClauses + ")";
+
+        const slashes = String.fromCharCode(47, 47);
+        const listUrl =
+            "https:" +
+            slashes +
+            "www.googleapis.com/drive/v3/files?q=" +
+            encodeURIComponent(q) +
+            "&fields=files(id,name,parents)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=10";
+        let files = [];
+        const data = await fetchDriveJsonWithRetry(listUrl);
+        files = Array.isArray(data && data.files) ? data.files : [];
+        if (files.length === 0) return "";
+
+        // Trùng tên ở nhiều thư mục -> lọc theo thư mục cha của PDF để không lấy nhầm manifest
+        if (files.length > 1) {
+            const meta = await fetchDriveMetaDirect(fileId);
+            const sameFolder = files.filter(function (f) {
+                return Array.isArray(f.parents) && f.parents.indexOf(meta.parentId) !== -1;
+            });
+            if (sameFolder.length === 0) return "";
+            files = sameFolder;
+        }
+
+        const preferred = files.find(function (f) {
+            return f && f.name && String(f.name).normalize("NFC").indexOf("[Số hóa]") === 0;
+        });
+        const chosen = preferred || files[0];
+        return chosen && chosen.id ? String(chosen.id) : "";
+    }
+
     async function fetchDriveTextDirect(driveFileId) {
         const slashes = String.fromCharCode(47, 47);
         const mediaUrl =
@@ -353,6 +519,25 @@
                     throw directErr;
                 }
                 clearKnownJsonId(fileId);
+            }
+        }
+
+        // Nhánh 2: Tìm & tải trực tiếp [Số hóa] *.json qua Drive API v3 (bỏ qua GAS + LockService)
+        if (fileId && String(fileId).indexOf("local_") !== 0) {
+            try {
+                const foundJsonId = await findJsonCacheIdDirect(fileId, fileName);
+                if (foundJsonId) {
+                    const rawText = await fetchDriveTextDirect(foundJsonId);
+                    const trimmed = rawText ? rawText.trim() : "";
+                    if (trimmed.startsWith("GZ:") || trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                        rememberKnownJsonId(fileId, foundJsonId);
+                        return { found: true, isOptimizing: false, jsonId: foundJsonId, data: rawText };
+                    }
+                }
+            } catch (searchErr) {
+                if (searchErr && searchErr.name === "AbortError") {
+                    throw searchErr;
+                }
             }
         }
 
@@ -437,23 +622,14 @@
         busyCount = busyCount || 0;
         netErrorCount = netErrorCount || 0;
 
-        // Tải song song nhị phân PDF ngay khi bắt đầu kiểm tra cache Drive
-        let pdfPromise = prefetchedPdfPromise;
-        let isCacheCheckDone = false;
-        if (!pdfPromise) {
-            pdfPromise = streamPdfWithProgress(fileId, myEpoch, 78);
-            pdfPromise
-                .then(() => {
-                    if (myEpoch === S.currentSessionEpoch && !isCacheCheckDone) {
-                        U.startSoftProgress(Math.max(78, S.currentLoaderPct), 88, 0.03);
-                    }
-                })
-                .catch(() => {});
+        let pdfPrefetchPromise = prefetchedPdfPromise;
+        if (!pdfPrefetchPromise) {
+            pdfPrefetchPromise = streamPdfWithProgress(fileId, myEpoch, 90);
+            pdfPrefetchPromise.catch(() => {});
         }
 
         fetchDriveCacheAdaptive(fileId, fileName)
             .then(async function (res) {
-                isCacheCheckDone = true;
                 if (myEpoch !== S.currentSessionEpoch) return;
 
                 if (res && res.found) {
@@ -465,7 +641,7 @@
                         return;
                     }
                     if (myEpoch !== S.currentSessionEpoch) return;
-                    U.updateLoaderProgress(90);
+                    if (S.currentLoaderPct < 55) U.updateLoaderProgress(55);
 
                     if (typeof window.markScanFileDigitized_PL === "function") {
                         window.markScanFileDigitized_PL(fileId);
@@ -475,7 +651,7 @@
                     ST.saveLocalManifest(fileId, S.currentManifest);
 
                     try {
-                        await ensurePdfPreloaded(fileId, 95, false, pdfPromise);
+                        await ensurePdfPreloaded(fileId, 95, false, pdfPrefetchPromise);
                         await BV.ui.renderSlicedDocument();
                         if (BV.ui.applyPl01SearchContextIfAny) {
                             await BV.ui.applyPl01SearchContextIfAny();
@@ -496,7 +672,7 @@
                                     retryCount,
                                     busyCount + 1,
                                     netErrorCount,
-                                    pdfPromise
+                                    pdfPrefetchPromise
                                 );
                             }
                         }, 1500);
@@ -517,8 +693,9 @@
                     }
                 }
 
+                // File chưa số hóa: dùng trực tiếp luồng tải PDF đã chạy song song để OCR/mở trực tiếp
                 try {
-                    const prefetchedBuf = await pdfPromise;
+                    const prefetchedBuf = await pdfPrefetchPromise;
                     if (myEpoch !== S.currentSessionEpoch) return;
                     if (prefetchedBuf && prefetchedBuf.byteLength > MAX_DIGITIZE_BYTES) {
                         S.currentFileSizeMB = prefetchedBuf.byteLength / 1048576;
@@ -528,7 +705,7 @@
                     processAndOptimizeFileJIT(fileId, null, prefetchedBuf);
                 } catch (_) {
                     if (myEpoch === S.currentSessionEpoch) {
-                        processAndOptimizeFileJIT(fileId, null, pdfPromise);
+                        processAndOptimizeFileJIT(fileId, null, pdfPrefetchPromise);
                     }
                 }
             })
@@ -543,7 +720,7 @@
                                 retryCount,
                                 busyCount,
                                 netErrorCount + 1,
-                                pdfPromise
+                                pdfPrefetchPromise
                             );
                         }
                     }, 1500);
@@ -742,88 +919,105 @@
         }
     }
 
-    async function ensurePdfPreloaded(fileId, endPct = 95, isFromLocalCache = false, prefetchedPdfPromise = null) {
+    function ensurePdfPreloaded(fileId, endPct = 95, isFromLocalCache = false, prefetchedPdfPromise = null) {
         if (S.currentPdfDoc) {
             U.stopSoftProgress();
             if (S.transitionWaitPromise) {
-                await S.transitionWaitPromise;
-                if (fileId !== S.currentFileId) throw new Error("ABORTED");
+                return S.transitionWaitPromise.then(function () {
+                    if (fileId !== S.currentFileId) throw new Error("ABORTED");
+                    U.updateLoaderProgress(98);
+                    return S.currentPdfDoc;
+                });
             }
             U.updateLoaderProgress(98);
-            return S.currentPdfDoc;
+            return Promise.resolve(S.currentPdfDoc);
         }
+
         const epoch = S.currentSessionEpoch;
+        if (S.activePdfPreloadPromise && S.activePdfPreloadPromise.epoch === epoch) {
+            return S.activePdfPreloadPromise;
+        }
 
-        let pdfData = null;
-        if (prefetchedPdfPromise) {
-            pdfData = await prefetchedPdfPromise;
+        const preloadPromise = (async function () {
+            let pdfData = null;
+            if (prefetchedPdfPromise) {
+                pdfData = await prefetchedPdfPromise;
+                if (epoch !== S.currentSessionEpoch) throw new Error("ABORTED");
+                if (
+                    isFromLocalCache &&
+                    pdfData &&
+                    S.currentManifest &&
+                    S.currentManifest.pdfByteLength &&
+                    pdfData.byteLength !== S.currentManifest.pdfByteLength
+                ) {
+                    await Promise.all([ST.deleteLocalPdfBinary(fileId), ST.clearFilePageBitmaps(fileId)]);
+                    pdfData = null;
+                }
+            }
+
+            if (!pdfData) {
+                let localBuf = await ST.getLocalPdfBinary(fileId);
+                if (
+                    localBuf &&
+                    S.currentManifest &&
+                    S.currentManifest.pdfByteLength &&
+                    localBuf.byteLength !== S.currentManifest.pdfByteLength
+                ) {
+                    await Promise.all([ST.deleteLocalPdfBinary(fileId), ST.clearFilePageBitmaps(fileId)]);
+                    localBuf = null;
+                }
+                pdfData = localBuf;
+            }
+
+            if (!pdfData) {
+                const ov = document.getElementById("loading-overlay");
+                if (!ov || ov.style.display !== "flex") {
+                    U.showLoading("LOADING DOCUMENT", 5);
+                }
+                U.startSoftProgress(Math.max(5, S.currentLoaderPct), 75, 0.015);
+                pdfData = await streamPdfWithProgress(fileId, epoch, endPct);
+            }
+
+            U.stopSoftProgress();
             if (epoch !== S.currentSessionEpoch) throw new Error("ABORTED");
-            if (
-                pdfData &&
-                S.currentManifest &&
-                S.currentManifest.pdfByteLength &&
-                pdfData.byteLength !== S.currentManifest.pdfByteLength
-            ) {
-                await Promise.all([ST.deleteLocalPdfBinary(fileId), ST.clearFilePageBitmaps(fileId)]);
-                pdfData = null;
+
+            U.updateLoaderProgress(96);
+            const pdfByteLength = pdfData.byteLength;
+            const pdfParsePromise = pdfjsLib.getDocument({ data: pdfData }).promise;
+            pdfParsePromise.catch(() => {});
+            if (S.transitionWaitPromise) {
+                await S.transitionWaitPromise;
             }
-        }
-
-        if (!pdfData) {
-            let localBuf = await ST.getLocalPdfBinary(fileId);
-            if (
-                localBuf &&
-                S.currentManifest &&
-                S.currentManifest.pdfByteLength &&
-                localBuf.byteLength !== S.currentManifest.pdfByteLength
-            ) {
-                await Promise.all([ST.deleteLocalPdfBinary(fileId), ST.clearFilePageBitmaps(fileId)]);
-                localBuf = null;
-            }
-            pdfData = localBuf;
-        }
-
-        if (!pdfData) {
-            const ov = document.getElementById("loading-overlay");
-            if (!ov || ov.style.display !== "flex") {
-                U.showLoading("LOADING DOCUMENT", 5);
-            }
-            U.startSoftProgress(Math.max(5, S.currentLoaderPct), 75, 0.015);
-            pdfData = await streamPdfWithProgress(fileId, epoch, endPct);
-        }
-
-        U.stopSoftProgress();
-        if (epoch !== S.currentSessionEpoch) throw new Error("ABORTED");
-
-        U.updateLoaderProgress(96);
-        const preservedBuffer = pdfData.slice(0);
-        // Giải mã PDF song song trong lúc hiệu ứng trượt panel hoàn tất
-        const pdfParsePromise = pdfjsLib.getDocument({ data: pdfData }).promise;
-        pdfParsePromise.catch(() => {});
-        if (S.transitionWaitPromise) {
-            await S.transitionWaitPromise;
-        }
-        const pdf = await pdfParsePromise;
-        if (epoch !== S.currentSessionEpoch) {
-            try {
-                pdf.destroy();
-            } catch (e) {}
-            throw new Error("ABORTED");
-        }
-
-        // Nếu Manifest đang đọc từ IndexedDB cục bộ bị lệch với PDF thật trên Drive -> kéo lại JSON mới từ Drive (KHÔNG số hóa lại)
-        if (isFromLocalCache && shouldDigitizeDoc(S.currentFileName, fileId)) {
-            await syncManifestIfStaleFromLocal(fileId, pdf, preservedBuffer.byteLength, epoch);
+            const pdf = await pdfParsePromise;
             if (epoch !== S.currentSessionEpoch) {
                 try {
                     pdf.destroy();
                 } catch (e) {}
                 throw new Error("ABORTED");
             }
-        }
 
-        S.currentPdfDoc = pdf;
-        return pdf;
+            if (isFromLocalCache && shouldDigitizeDoc(S.currentFileName, fileId)) {
+                await syncManifestIfStaleFromLocal(fileId, pdf, pdfByteLength, epoch);
+                if (epoch !== S.currentSessionEpoch) {
+                    try {
+                        pdf.destroy();
+                    } catch (e) {}
+                    throw new Error("ABORTED");
+                }
+            }
+
+            S.currentPdfDoc = pdf;
+            return pdf;
+        })();
+
+        preloadPromise.epoch = epoch;
+        S.activePdfPreloadPromise = preloadPromise;
+        preloadPromise.finally(function () {
+            if (S.activePdfPreloadPromise === preloadPromise) {
+                S.activePdfPreloadPromise = null;
+            }
+        });
+        return preloadPromise;
     }
 
     async function ocrPagePairWithVision(pdf, candidateNums, ctx, canvas, skippedBlankPages, maxBudgetRemaining) {
@@ -1671,6 +1865,7 @@
         BV.ui.setupTouchPinchZoom();
         BV.ui.setupSmartClipboardCopy();
 
+        S.activePdfPreloadPromise = null;
         S.currentSessionEpoch++;
         const myEpoch = S.currentSessionEpoch;
 
@@ -1740,18 +1935,40 @@
                 window.markScanFileDigitized_PL(fileId);
             }
 
-            const hasBin = await ST.getLocalPdfBinary(fileId);
+            const firstPdfPage =
+                cachedManifest.pages && cachedManifest.pages[0] ? cachedManifest.pages[0].pdfPageNum || 1 : 1;
+            const [hasBin, firstPageBmp] = await Promise.all([
+                ST.getLocalPdfBinary(fileId).catch(() => null),
+                ST.getPageBitmap(fileId, firstPdfPage, 1.0).catch(() => null)
+            ]);
             if (myEpoch !== S.currentSessionEpoch) return;
 
-            if (!hasBin || S.isPanelTransitioning) {
-                U.showLoading("LOADING DOCUMENT", hasBin ? 80 : 5);
-            }
+            const binPromise = hasBin ? Promise.resolve(hasBin) : null;
 
             try {
-                await ensurePdfPreloaded(fileId, 95, true);
-                await BV.ui.renderSlicedDocument();
-                if (BV.ui.applyPl01SearchContextIfAny) {
-                    await BV.ui.applyPl01SearchContextIfAny();
+                if (firstPageBmp) {
+                    if (S.isPanelTransitioning) {
+                        U.showLoading("LOADING DOCUMENT", 85);
+                    }
+                    // Nạp PDF ngầm ở nền trong lúc hiển thị tức thì trang 1 từ Bitmap Cache
+                    ensurePdfPreloaded(fileId, 95, true, binPromise).catch(() => {});
+                    if (S.transitionWaitPromise) {
+                        await S.transitionWaitPromise;
+                        if (myEpoch !== S.currentSessionEpoch) return;
+                    }
+                    await BV.ui.renderSlicedDocument();
+                    if (BV.ui.applyPl01SearchContextIfAny) {
+                        await BV.ui.applyPl01SearchContextIfAny();
+                    }
+                } else {
+                    if (!hasBin || S.isPanelTransitioning) {
+                        U.showLoading("LOADING DOCUMENT", hasBin ? 80 : 5);
+                    }
+                    await ensurePdfPreloaded(fileId, 95, true, binPromise);
+                    await BV.ui.renderSlicedDocument();
+                    if (BV.ui.applyPl01SearchContextIfAny) {
+                        await BV.ui.applyPl01SearchContextIfAny();
+                    }
                 }
             } catch (e) {
                 if (e.message !== "ABORTED" && e.message !== "REPAIR_OLD_MANIFEST") {

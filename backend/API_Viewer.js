@@ -175,7 +175,7 @@ function getServiceAccountReadOnlyToken_() {
     throw new Error("Không thể cấp Service Account Token: " + (data.error_description || data.error || code));
   }
 
-  cache.put("SA_DRIVE_RO_TOKEN", data.access_token, 3000);
+  cache.put("SA_DRIVE_RO_TOKEN", data.access_token, 2400);
   return data.access_token;
 }
 
@@ -2007,23 +2007,41 @@ function backfillPl01IndexFromDrive(options) {
 
   const zeroValPlSet = new Set();
   try {
-    const valRes = Sheets.Spreadsheets.Values.get(SHEET_ID, "X!A4:D", {
-      valueRenderOption: "UNFORMATTED_VALUE"
-    });
-    const valRows = valRes.values || [];
-    for (let v = 0; v < valRows.length; v++) {
-      const vr = valRows[v];
-      const plMa = String(vr[0] || "").trim();
-      if (!plMa || !/^PL\d+/i.test(plMa)) continue;
-      const rawC = vr[2] !== undefined && vr[2] !== null ? String(vr[2]).trim() : "";
-      const rawD = vr[3] !== undefined && vr[3] !== null ? String(vr[3]).trim() : "";
-      const eff = rawC !== "" ? rawC : rawD;
-      const cleanNum = eff.replace(/[.,\s₫đvnd]/gi, "");
-      const numVal = /^-?\d+$/.test(cleanNum) ? parseInt(cleanNum, 10) : 0;
-      if (numVal === 0) zeroValPlSet.add(plMa.toUpperCase());
+    if (isSupabaseCalcEnabled_()) {
+      const valRes = Sheets.Spreadsheets.Values.get(SHEET_ID, "SO HDTCXD BCONS - NTP!B4:M", {
+        valueRenderOption: "UNFORMATTED_VALUE"
+      });
+      const valRows = valRes.values || [];
+      for (let v = 0; v < valRows.length; v++) {
+        const vr = valRows[v];
+        const plMa = String(vr[3] || "").trim();
+        if (!plMa || !/^PL\d+/i.test(plMa)) continue;
+        const rawC = vr[9] !== undefined && vr[9] !== null ? String(vr[9]).trim() : "";
+        const rawD = vr[11] !== undefined && vr[11] !== null ? String(vr[11]).trim() : "";
+        const eff = rawC !== "" ? rawC : rawD;
+        const cleanNum = eff.replace(/[.,\s₫đvnd]/gi, "");
+        const numVal = /^-?\d+$/.test(cleanNum) ? parseInt(cleanNum, 10) : 0;
+        if (numVal === 0) zeroValPlSet.add(plMa.toUpperCase());
+      }
+    } else {
+      const valRes = Sheets.Spreadsheets.Values.get(SHEET_ID, "X!A4:D", {
+        valueRenderOption: "UNFORMATTED_VALUE"
+      });
+      const valRows = valRes.values || [];
+      for (let v = 0; v < valRows.length; v++) {
+        const vr = valRows[v];
+        const plMa = String(vr[0] || "").trim();
+        if (!plMa || !/^PL\d+/i.test(plMa)) continue;
+        const rawC = vr[2] !== undefined && vr[2] !== null ? String(vr[2]).trim() : "";
+        const rawD = vr[3] !== undefined && vr[3] !== null ? String(vr[3]).trim() : "";
+        const eff = rawC !== "" ? rawC : rawD;
+        const cleanNum = eff.replace(/[.,\s₫đvnd]/gi, "");
+        const numVal = /^-?\d+$/.test(cleanNum) ? parseInt(cleanNum, 10) : 0;
+        if (numVal === 0) zeroValPlSet.add(plMa.toUpperCase());
+      }
     }
   } catch (valErr) {
-    console.warn("Bỏ qua lỗi đọc giá trị PL từ sheet X:", valErr.message);
+    console.warn("Bỏ qua lỗi đọc giá trị PL từ sheet X / Sổ gốc:", valErr.message);
   }
 
   for (let i = 0; i < rows.length; i++) {
