@@ -968,6 +968,9 @@
 
         function ensurePdf() {
             if (S.currentPdfDoc) return Promise.resolve(S.currentPdfDoc);
+            if (S.activePdfPreloadPromise && S.activePdfPreloadPromise.epoch === S.currentSessionEpoch) {
+                return S.activePdfPreloadPromise;
+            }
             const pending = renderPageToCanvas._pdfPromise;
             if (pending && pending.epoch === S.currentSessionEpoch) return pending;
             const epoch = S.currentSessionEpoch;
@@ -1995,6 +1998,10 @@
             S.currentSessionEpoch++;
             S.isPanelTransitioning = false;
             S.transitionWaitPromise = Promise.resolve();
+            S.activePdfPreloadPromise = null;
+            if (BV.pipeline && typeof BV.pipeline.abortBackgroundCache === "function") {
+                BV.pipeline.abortBackgroundCache();
+            }
             SR.setSearchBoxEnabled(false);
             if (S.activeFetchAbortController) {
                 S.activeFetchAbortController.abort();
@@ -2064,6 +2071,10 @@
             S.pendingPl01Context = null;
             S.activePl01Context = null;
             S.currentSessionEpoch++;
+            S.activePdfPreloadPromise = null;
+            if (BV.pipeline && typeof BV.pipeline.abortBackgroundCache === "function") {
+                BV.pipeline.abortBackgroundCache();
+            }
             if (S.activeFetchAbortController) {
                 S.activeFetchAbortController.abort();
                 S.activeFetchAbortController = null;

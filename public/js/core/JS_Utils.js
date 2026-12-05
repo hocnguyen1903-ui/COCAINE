@@ -579,3 +579,99 @@ function releaseKeepAlive(key = "default") {
         }
     }
 }
+
+function clearFieldErrorBlink(el) {
+    if (!el) return;
+    clearTimeout(el._errorBlinkTimer);
+    el.classList.remove("field-error-blink");
+}
+
+function triggerFieldErrorBlink(el) {
+    if (!el) return;
+    clearFieldErrorBlink(el);
+    void el.offsetWidth;
+    el.classList.add("field-error-blink");
+    el._errorBlinkTimer = setTimeout(() => clearFieldErrorBlink(el), 450);
+}
+
+function isFormFieldVisible(fieldId, contId) {
+    const input = document.getElementById(fieldId);
+    if (!input) return false;
+    if (contId) {
+        const cont = document.getElementById(contId);
+        if (cont && (cont.style.display === "none" || cont.classList.contains("field-closing"))) {
+            return false;
+        }
+    }
+    let cur = input.parentElement;
+    while (cur && cur.tagName !== "FORM") {
+        if (cur.style && (cur.style.display === "none" || cur.classList.contains("field-closing"))) {
+            return false;
+        }
+        cur = cur.parentElement;
+    }
+    return true;
+}
+
+function isFormFieldValid(cfg) {
+    const el = document.getElementById(cfg.id);
+    if (!el) return true;
+    if (typeof cfg.check === "function") return !!cfg.check(el);
+    const raw = (el.value || "").trim();
+    if (!raw) return false;
+    if (cfg.positiveNumber) {
+        const digits = raw.replace(/\D/g, "");
+        return digits !== "" && parseInt(digits, 10) > 0;
+    }
+    return true;
+}
+
+function clearFormFieldErrors(formId, getFieldsConfig) {
+    const form = document.getElementById(formId);
+    if (!form) return;
+    const fields = typeof getFieldsConfig === "function" ? getFieldsConfig() : [];
+    const fieldMap = new Map(fields.map((cfg) => [cfg.id, cfg]));
+    form.querySelectorAll("input.field-error-blink").forEach((el) => {
+        const cfg = fieldMap.get(el.id);
+        if (typeof getFieldsConfig !== "function" || !cfg || isFormFieldValid(cfg)) {
+            clearFieldErrorBlink(el);
+        }
+    });
+}
+
+function validateFormFields(getFieldsConfig) {
+    const fields = getFieldsConfig();
+    const missing = fields.filter((cfg) => !isFormFieldValid(cfg));
+
+    fields.forEach((cfg) => {
+        if (isFormFieldValid(cfg)) {
+            clearFieldErrorBlink(document.getElementById(cfg.id));
+        }
+    });
+
+    if (missing.length === 0) return true;
+
+    let visibleMissing = missing.filter((cfg) => isFormFieldVisible(cfg.id, cfg.contId));
+    if (visibleMissing.length === 0) {
+        missing.forEach((cfg) => {
+            if (cfg.contId && typeof showFieldSmoothly === "function") {
+                showFieldSmoothly(cfg.contId);
+            }
+        });
+        visibleMissing = missing;
+    }
+
+    visibleMissing.forEach((cfg) => {
+        triggerFieldErrorBlink(document.getElementById(cfg.id));
+    });
+    return false;
+}
+
+function bindFormValidationClear(formId, getFieldsConfig) {
+    const form = document.getElementById(formId);
+    if (!form || form.dataset.validationBound) return;
+    const handler = () => clearFormFieldErrors(formId, getFieldsConfig);
+    form.addEventListener("input", handler);
+    form.addEventListener("change", handler);
+    form.dataset.validationBound = "1";
+}

@@ -28,5 +28,8 @@ dump_du_lieu.txt
 *.pdf
 *.zip
 *.sql
+!supabase/migrations/*.sql
+supabase/.temp/
+supabase/.branches/
 *.sqlite
 .DS_Store

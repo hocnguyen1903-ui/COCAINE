@@ -4,23 +4,23 @@ function checkAvailableModels() {
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`;
   const response = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
-  
+
   if (response.getResponseCode() !== 200) {
     console.error("Lỗi API:", response.getContentText());
     return;
   }
 
   const data = JSON.parse(response.getContentText());
-  
+
   // Lọc lấy các model có hỗ trợ generateContent
-  const validModels = data.models.filter(m => 
-    m.supportedGenerationMethods && m.supportedGenerationMethods.includes("generateContent")
+  const validModels = data.models.filter(
+    (m) => m.supportedGenerationMethods && m.supportedGenerationMethods.includes("generateContent")
   );
 
   console.log(`[AI System] Tìm thấy ${validModels.length} model khả dụng cho generateContent:`);
-  validModels.forEach(m => {
+  validModels.forEach((m) => {
     // Tên model thực tế dùng cho URL sẽ là chuỗi sau tiền tố 'models/'
-    console.log(`=> Tên mã: "${m.name.replace('models/', '')}" | Tên hiển thị: ${m.displayName}`);
+    console.log(`=> Tên mã: "${m.name.replace("models/", "")}" | Tên hiển thị: ${m.displayName}`);
   });
 }
 // MODULE DRAWING: BACKEND - QUÉT DRIVE & AI EXTRACTION (5-COLUMN ENGINE)
@@ -33,16 +33,35 @@ const GEMINI_API_KEY = PropertiesService.getScriptProperties().getProperty("GEMI
  */
 function getMindmapData(projectCode) {
   try {
+    if (isSupabaseDbEnabled_()) {
+      const projectFiles = sbGetDrawingsByProject_(projectCode);
+      if (projectFiles.length === 0) {
+        return syncDrawingsToSheet_Backend(projectCode);
+      }
+      projectFiles.sort((a, b) => a.fileName.localeCompare(b.fileName, "vi", { numeric: true, sensitivity: "base" }));
+      return { projectCode: projectCode, files: projectFiles };
+    }
+
     const ss = SpreadsheetApp.openById(SHEET_ID);
     const sheet = ss.getSheetByName("Drawing_Log") || ss.insertSheet("Drawing_Log");
     if (sheet.getLastRow() === 0) {
-      sheet.appendRow(["Mã dự án", "File_ID", "File_Name", "Date_Label", "Sort_Value", "Type", "Branch", "Dept", "URL"]);
+      sheet.appendRow([
+        "Mã dự án",
+        "File_ID",
+        "File_Name",
+        "Date_Label",
+        "Sort_Value",
+        "Type",
+        "Branch",
+        "Dept",
+        "URL"
+      ]);
     }
-    
+
     // Sử dụng getDisplayValues() thay vì getValues() để giữ nguyên định dạng văn bản thuần dd/mm/yyyy của ô ngày tháng
     const data = sheet.getDataRange().getDisplayValues();
     const projectFiles = [];
-    
+
     for (let i = 1; i < data.length; i++) {
       if (data[i][0].toString().toUpperCase() === projectCode.toUpperCase()) {
         projectFiles.push({
@@ -57,18 +76,18 @@ function getMindmapData(projectCode) {
         });
       }
     }
-    
+
     // Nếu chưa có dữ liệu lưu trên Sheet, tự động đồng bộ từ Drive sang lần đầu tiên
     if (projectFiles.length === 0) {
       return syncDrawingsToSheet_Backend(projectCode);
     }
-    
+
     // Sắp xếp theo tên file để đồng bộ hoàn toàn với thứ tự hiển thị tự nhiên của Drive
-    projectFiles.sort((a, b) => a.fileName.localeCompare(b.fileName, 'vi', { numeric: true, sensitivity: 'base' }));
-    
+    projectFiles.sort((a, b) => a.fileName.localeCompare(b.fileName, "vi", { numeric: true, sensitivity: "base" }));
+
     return { projectCode: projectCode, files: projectFiles };
-  } catch (e) { 
-    throw new Error("Lỗi đọc dữ liệu Bản vẽ từ Sheet: " + e.message); 
+  } catch (e) {
+    throw new Error("Lỗi đọc dữ liệu Bản vẽ từ Sheet: " + e.message);
   }
 }
 
@@ -79,20 +98,34 @@ function syncDrawingsToSheet_Backend(projectCode) {
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(30000);
-    
+
     // 🚀 BẢO VỆ CHỐNG TRỄ PHÂN TÁN: Dừng nghỉ 1.2s để máy chủ Drive kịp lập chỉ mục file vừa upload
     Utilities.sleep(1200);
-    
-    const ss = SpreadsheetApp.openById(SHEET_ID);
-    const sheet = ss.getSheetByName("Drawing_Log") || ss.insertSheet("Drawing_Log");
-    if (sheet.getLastRow() === 0) {
-      sheet.appendRow(["Mã dự án", "File_ID", "File_Name", "Date_Label", "Sort_Value", "Type", "Branch", "Dept", "URL"]);
+
+    const useSbDb = isSupabaseDbEnabled_();
+    let sheet = null;
+    if (!useSbDb) {
+      const ss = SpreadsheetApp.openById(SHEET_ID);
+      sheet = ss.getSheetByName("Drawing_Log") || ss.insertSheet("Drawing_Log");
+      if (sheet.getLastRow() === 0) {
+        sheet.appendRow([
+          "Mã dự án",
+          "File_ID",
+          "File_Name",
+          "Date_Label",
+          "Sort_Value",
+          "Type",
+          "Branch",
+          "Dept",
+          "URL"
+        ]);
+      }
     }
-    
+
     const masterFolder = DriveApp.getFolderById(MASTER_FOLDER_ID);
     const projectFolders = masterFolder.getFoldersByName(projectCode);
     const allFiles = [];
-    
+
     if (projectFolders.hasNext()) {
       const projectFolder = projectFolders.next();
       const subFolders = projectFolder.getFolders();
@@ -109,28 +142,34 @@ function syncDrawingsToSheet_Backend(projectCode) {
             const branchTag = bName.includes("hầm") ? "Hầm" : "Thân";
             scanFilesForMindmap(bFolder, allFiles, "ORIGINAL", branchTag);
           }
-        } 
-        else if (folderName.includes("cập nhật") || folderName.includes("update")) {
+        } else if (folderName.includes("cập nhật") || folderName.includes("update")) {
           scanFilesForMindmap(folder, allFiles, "UPDATE", "");
-        }
-        else if (folderName.includes("đề xuất") || folderName.includes("proposal")) {
+        } else if (folderName.includes("đề xuất") || folderName.includes("proposal")) {
           scanFilesForMindmap(folder, allFiles, "PROPOSAL", "");
         }
       }
     }
-    
-    // Xóa dữ liệu cũ của dự án này trong Sheet
+
+    // Xóa dữ liệu cũ của dự án này và ghi mới (Supabase hoặc Sheet)
+    if (allFiles.length > 0) {
+      allFiles.sort((a, b) => a.fileName.localeCompare(b.fileName, "vi", { numeric: true, sensitivity: "base" }));
+    }
+
+    if (useSbDb) {
+      sbSyncProjectDrawings_(projectCode, allFiles);
+      return { projectCode: projectCode, files: allFiles };
+    }
+
     const data = sheet.getDataRange().getValues();
     for (let i = data.length - 1; i >= 1; i--) {
       if (data[i][0].toString().toUpperCase() === projectCode.toUpperCase()) {
         sheet.deleteRow(i + 1);
       }
     }
-    
+
     // Ghi mảng file vừa quét mới vào Sheet
     if (allFiles.length > 0) {
-      allFiles.sort((a, b) => a.fileName.localeCompare(b.fileName, 'vi', { numeric: true, sensitivity: 'base' }));
-      const rowsToInsert = allFiles.map(f => [
+      const rowsToInsert = allFiles.map((f) => [
         projectCode.toUpperCase(),
         f.fileId,
         f.fileName,
@@ -143,7 +182,7 @@ function syncDrawingsToSheet_Backend(projectCode) {
       ]);
       sheet.getRange(sheet.getLastRow() + 1, 1, rowsToInsert.length, 9).setValues(rowsToInsert);
     }
-    
+
     SpreadsheetApp.flush();
     return { projectCode: projectCode, files: allFiles };
   } catch (e) {
@@ -160,10 +199,10 @@ function renameAndRouteDrawingFile_Backend(payload) {
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
-    
+
     const fileId = payload.fileId;
     const newFileName = (payload.newFileName || "").normalize("NFC");
-    
+
     const nameWithoutExt = newFileName.replace(/\.(pdf|xlsx|xls)$/i, "").trim();
     if (nameWithoutExt.length > 58) {
       throw new Error("Tên tệp tin vượt quá độ dài quy định (tối đa 58 ký tự)!");
@@ -171,33 +210,32 @@ function renameAndRouteDrawingFile_Backend(payload) {
 
     const file = DriveApp.getFileById(fileId);
     file.setName(newFileName);
-    
+
     const cleanName = removeVietnameseDiacritics(nameWithoutExt);
     const nameParts = cleanName.split("_");
     const rawParts = nameWithoutExt.split("_");
-    
+
     if (nameParts.length >= 3) {
       const projectCode = rawParts[1].trim().toUpperCase();
       let type = "";
       let branch = "";
-      
+
       const cleanPart2 = nameParts[2].trim();
       const isOriginal = /^(bvtktc|tkbvtc|bo mon)$/.test(cleanPart2);
       const isUpdate = /^(cap nhat|update)(\s+.*)?$/.test(cleanPart2);
       const isProposal = /^(pdx|de xuat|proposal)$/.test(cleanPart2);
-      
+
       if (isOriginal) {
         type = "ORIGINAL";
         const hasHầm = cleanName.includes("ham") || cleanName.includes("hầm");
         const hasThân = cleanName.includes("than") || cleanName.includes("thân");
-        
+
         if ((hasHầm && hasThân) || (!hasHầm && !hasThân)) branch = "Chung";
         else if (hasHầm) branch = "Hầm";
         else branch = "Thân";
-      } 
-      else if (isUpdate) type = "UPDATE";
+      } else if (isUpdate) type = "UPDATE";
       else if (isProposal) type = "PROPOSAL";
-      
+
       if (type) {
         const masterFolder = DriveApp.getFolderById(MASTER_FOLDER_ID);
         const projectFolders = masterFolder.getFoldersByName(projectCode);
@@ -205,35 +243,44 @@ function renameAndRouteDrawingFile_Backend(payload) {
           const projFolder = projectFolders.next();
           let targetFolder = null;
           let originalParentFolder = null;
-          
+
           const subFolders = projFolder.getFolders();
           while (subFolders.hasNext()) {
             const sub = subFolders.next();
             const subName = sub.getName().normalize("NFC").toLowerCase();
-            
-            if (type === "PROPOSAL" && (subName.includes("đề xuất") || subName.includes("proposal"))) { targetFolder = sub; break; }
-            else if (type === "UPDATE" && (subName.includes("cập nhật") || subName.includes("update"))) { targetFolder = sub; break; }
-            else if (subName.includes("bộ môn") || subName.includes("bản vẽ 3") || subName.includes("bvtktc")) { originalParentFolder = sub; }
+
+            if (type === "PROPOSAL" && (subName.includes("đề xuất") || subName.includes("proposal"))) {
+              targetFolder = sub;
+              break;
+            } else if (type === "UPDATE" && (subName.includes("cập nhật") || subName.includes("update"))) {
+              targetFolder = sub;
+              break;
+            } else if (subName.includes("bộ môn") || subName.includes("bản vẽ 3") || subName.includes("bvtktc")) {
+              originalParentFolder = sub;
+            }
           }
-          
+
           if (!targetFolder) {
             if (type === "PROPOSAL") targetFolder = projFolder.createFolder("Đề xuất");
             else if (type === "UPDATE") targetFolder = projFolder.createFolder("Cập nhật");
             else if (type === "ORIGINAL") {
               if (!originalParentFolder) originalParentFolder = projFolder.createFolder("Bộ môn");
-              
+
               const branchFolders = originalParentFolder.getFolders();
               const targetBranchLower = branch.toLowerCase();
               while (branchFolders.hasNext()) {
                 const bSub = branchFolders.next();
-                if (bSub.getName().normalize("NFC").toLowerCase().includes(targetBranchLower)) { targetFolder = bSub; break; }
+                if (bSub.getName().normalize("NFC").toLowerCase().includes(targetBranchLower)) {
+                  targetFolder = bSub;
+                  break;
+                }
               }
               if (!targetFolder) {
                 targetFolder = originalParentFolder.createFolder("Phần " + branch);
               }
             }
           }
-          
+
           if (targetFolder) {
             const parent = file.getParents().next();
             if (parent.getId() !== targetFolder.getId()) {
@@ -242,7 +289,7 @@ function renameAndRouteDrawingFile_Backend(payload) {
           }
         }
       }
-      
+
       syncDrawingsToSheet_Backend(projectCode);
     }
     return true;
@@ -260,7 +307,7 @@ function deleteDrawingFileAndTasks_Backend(fileId) {
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
-    
+
     let projectCode = "";
     try {
       const file = DriveApp.getFileById(fileId);
@@ -273,9 +320,14 @@ function deleteDrawingFileAndTasks_Backend(fileId) {
     } catch (driveError) {
       console.warn("Không tìm thấy file trên Drive hoặc đã bị xóa trước đó: " + driveError.message);
     }
-    
+
+    if (isSupabaseDbEnabled_()) {
+      sbDeleteDrawing_(fileId);
+      return true;
+    }
+
     const ss = SpreadsheetApp.openById(SHEET_ID);
-    
+
     // 1. Dọn dẹp Task_Log
     const taskSheet = ss.getSheetByName("Task_Log");
     if (taskSheet) {
@@ -286,7 +338,7 @@ function deleteDrawingFileAndTasks_Backend(fileId) {
         }
       }
     }
-    
+
     // 2. Dọn dẹp Drawing_Log
     const drawSheet = ss.getSheetByName("Drawing_Log");
     if (drawSheet) {
@@ -297,7 +349,7 @@ function deleteDrawingFileAndTasks_Backend(fileId) {
         }
       }
     }
-    
+
     SpreadsheetApp.flush();
     return true;
   } catch (e) {
@@ -311,28 +363,36 @@ function scanFilesForMindmap(folder, fileArray, type, branch) {
   const files = folder.getFiles();
   while (files.hasNext()) {
     const f = files.next();
-    const fId = f.getId(), fName = f.getName(), fNameUpper = fName.toUpperCase();
-    let dateLabel = "", sortValue = 0; 
-    const dateMatch = fName.match(/^(\d{2})(\d{2})(\d{2})/); 
+    const fId = f.getId(),
+      fName = f.getName(),
+      fNameUpper = fName.toUpperCase();
+    let dateLabel = "",
+      sortValue = 0;
+    const dateMatch = fName.match(/^(\d{2})(\d{2})(\d{2})/);
     if (dateMatch) {
-      dateLabel = dateMatch[3] + "-" + dateMatch[2] + "-20" + dateMatch[1]; 
-      sortValue = parseInt("20" + dateMatch[1] + dateMatch[2] + dateMatch[3]); 
+      dateLabel = dateMatch[3] + "-" + dateMatch[2] + "-20" + dateMatch[1];
+      sortValue = parseInt("20" + dateMatch[1] + dateMatch[2] + dateMatch[3]);
     }
-    
+
     // 🚀 BẢO VỆ BỘ MÔN: Rà soát tên thư mục vật lý chứa file nếu tên file không chứa từ khóa viết tắt
     const folderNameUpper = folder.getName().toUpperCase();
-    let dept = fNameUpper.includes("STR") || folderNameUpper.includes("STR") || folderNameUpper.includes("KẾT CẤU") ? "STR" :
-               fNameUpper.includes("ARC") || folderNameUpper.includes("ARC") || folderNameUpper.includes("KIẾN TRÚC") ? "ARC" :
-               fNameUpper.includes("MEP") || folderNameUpper.includes("MEP") || folderNameUpper.includes("CƠ ĐIỆN") ? "MEP" : "Khác";
-    
+    let dept =
+      fNameUpper.includes("STR") || folderNameUpper.includes("STR") || folderNameUpper.includes("KẾT CẤU")
+        ? "STR"
+        : fNameUpper.includes("ARC") || folderNameUpper.includes("ARC") || folderNameUpper.includes("KIẾN TRÚC")
+          ? "ARC"
+          : fNameUpper.includes("MEP") || folderNameUpper.includes("MEP") || folderNameUpper.includes("CƠ ĐIỆN")
+            ? "MEP"
+            : "Khác";
+
     let finalBranch = branch;
-    
+
     if (type === "ORIGINAL") {
       // Khử dấu tiếng Việt của tên file để tránh lệch so khớp không dấu
       const cleanName = removeVietnameseDiacritics(fName);
       const hasHầm = cleanName.includes("ham") || cleanName.includes("hầm");
       const hasThân = cleanName.includes("than") || cleanName.includes("thân");
-      
+
       if ((hasHầm && hasThân) || (!hasHầm && !hasThân)) {
         finalBranch = "Chung";
       } else if (hasHầm) {
@@ -341,8 +401,17 @@ function scanFilesForMindmap(folder, fileArray, type, branch) {
         finalBranch = "Thân";
       }
     }
-    
-    fileArray.push({ fileId: fId, fileName: fName, dateLabel, sortValue, type, branch: finalBranch, dept, url: f.getUrl() });
+
+    fileArray.push({
+      fileId: fId,
+      fileName: fName,
+      dateLabel,
+      sortValue,
+      type,
+      branch: finalBranch,
+      dept,
+      url: f.getUrl()
+    });
   }
 }
 
@@ -350,23 +419,32 @@ function scanFilesForMindmap(folder, fileArray, type, branch) {
  * 2. QUẢN LÝ TASK (5 CỘT: Dự án | TaskID | FileID | Nội dung | Bộ môn)
  */
 function getTasksByFileId(fileId) {
+  if (isSupabaseDbEnabled_()) {
+    return sbGetTasksByFileId_(fileId);
+  }
   const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName("Task_Log");
   if (!sheet) return [];
   const data = sheet.getDataRange().getValues();
-  return data.filter(r => r[2] === fileId).map(r => ({ taskId: r[1], description: r[3], team: r[4] }));
+  return data.filter((r) => r[2] === fileId).map((r) => ({ taskId: r[1], description: r[3], team: r[4] }));
 }
 
 // HÀM MỚI: Lấy tất cả hạng mục của một dự án để Search
 function getAllTasksByProject(projectCode) {
+  if (isSupabaseDbEnabled_()) {
+    return sbGetAllTasksByProject_(projectCode);
+  }
   const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName("Task_Log");
   if (!sheet) return [];
   const data = sheet.getDataRange().getValues();
   return data
-    .filter(r => r[0] === projectCode)
-    .map(r => ({ taskId: r[1], fileId: r[2], description: r[3], team: r[4] }));
+    .filter((r) => r[0] === projectCode)
+    .map((r) => ({ taskId: r[1], fileId: r[2], description: r[3], team: r[4] }));
 }
 
 function batchAddTasksBackend(projectCode, fileId, tasksArray, isOverwrite = false) {
+  if (isSupabaseDbEnabled_()) {
+    return sbBatchAddTasks_(projectCode, fileId, tasksArray, isOverwrite);
+  }
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000); // Khóa luồng 20 giây chống xung đột chèn Task_Log hàng loạt
@@ -386,14 +464,17 @@ function batchAddTasksBackend(projectCode, fileId, tasksArray, isOverwrite = fal
     const rowsToInsert = tasksArray.map((t, i) => [projectCode, "T-" + now + "-" + i, fileId, t.note, t.dept]);
     sheet.getRange(sheet.getLastRow() + 1, 1, rowsToInsert.length, 5).setValues(rowsToInsert);
     return true;
-  } catch (e) { 
-    throw new Error(e.message); 
+  } catch (e) {
+    throw new Error(e.message);
   } finally {
     lock.releaseLock(); // Giải phóng khóa
   }
 }
 
 function updateTasksOrderBackend(projectCode, fileId, orderedTasks) {
+  if (isSupabaseDbEnabled_()) {
+    return sbReplaceFileTasksOrder_(projectCode, fileId, orderedTasks);
+  }
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000); // Khóa luồng 20 giây chống xung đột ghi đè Task_Log
@@ -401,7 +482,7 @@ function updateTasksOrderBackend(projectCode, fileId, orderedTasks) {
     const data = sheet.getDataRange().getValues();
     const header = ["Mã dự án", "Task_ID", "File_ID", "Description", "Team"];
     const otherFiles = data.filter((row, idx) => idx > 0 && row[2] !== fileId);
-    const currentFile = orderedTasks.map(t => [projectCode, t.taskId, fileId, t.description, t.team]);
+    const currentFile = orderedTasks.map((t) => [projectCode, t.taskId, fileId, t.description, t.team]);
     const final = [header, ...otherFiles, ...currentFile];
     sheet.clearContents();
     sheet.getRange(1, 1, final.length, 5).setValues(final);
@@ -412,6 +493,9 @@ function updateTasksOrderBackend(projectCode, fileId, orderedTasks) {
 }
 
 function editTaskBackend(taskId, newDesc, newTeam) {
+  if (isSupabaseDbEnabled_()) {
+    return sbEditTask_(taskId, newDesc, newTeam);
+  }
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000); // Khóa luồng tránh xung đột trượt dòng Task_Log khi sửa đổi
@@ -429,13 +513,19 @@ function editTaskBackend(taskId, newDesc, newTeam) {
 }
 
 function deleteTaskBackend(taskId) {
+  if (isSupabaseDbEnabled_()) {
+    return sbDeleteTask_(taskId);
+  }
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000); // Khóa luồng tránh xung đột trượt dòng Task_Log khi xóa tác vụ
     const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName("Task_Log");
     const data = sheet.getDataRange().getValues();
     for (let i = data.length - 1; i >= 0; i--) {
-      if (data[i][1] === taskId) { sheet.deleteRow(i + 1); return true; }
+      if (data[i][1] === taskId) {
+        sheet.deleteRow(i + 1);
+        return true;
+      }
     }
   } finally {
     lock.releaseLock(); // Giải phóng khóa
@@ -443,6 +533,9 @@ function deleteTaskBackend(taskId) {
 }
 
 function addTaskBackend(projectCode, fileId, desc, team) {
+  if (isSupabaseDbEnabled_()) {
+    return sbAddTask_(projectCode, fileId, desc, team);
+  }
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000); // Khóa luồng tránh tranh chấp dòng ghi khi thêm mới tác vụ bản vẽ
@@ -461,15 +554,15 @@ function getFileBase64ForAI(fileId) {
   try {
     const file = DriveApp.getFileById(fileId);
     const fileSize = file.getSize();
-    
+
     // Nếu file > 20MB, lập tức báo lỗi để Client chuyển sang luồng tải trực tiếp Stream
     if (fileSize > 20 * 1024 * 1024) {
       return { error: "FILE_TOO_LARGE", size: fileSize };
     }
-    
+
     return Utilities.base64Encode(file.getBlob().getBytes());
-  } catch (e) { 
-    return { error: e.toString() }; 
+  } catch (e) {
+    return { error: e.toString() };
   }
 }
 
@@ -479,7 +572,9 @@ function getFileBase64ForAI(fileId) {
  */
 function extractDataFromImages(imagesBase64Array, fileType = "UPDATE") {
   const tTotalStart = new Date().getTime();
-  console.log(`[AI Extraction] >>> BẮT ĐẦU TIẾN TRÌNH: Nhận ${imagesBase64Array ? imagesBase64Array.length : 0} trang ảnh (Loại: ${fileType})`);
+  console.log(
+    `[AI Extraction] >>> BẮT ĐẦU TIẾN TRÌNH: Nhận ${imagesBase64Array ? imagesBase64Array.length : 0} trang ảnh (Loại: ${fileType})`
+  );
 
   try {
     enforceAiGuard_("EXTRACT", imagesBase64Array, 8, 10);
@@ -502,15 +597,20 @@ function extractDataFromImages(imagesBase64Array, fileType = "UPDATE") {
     if (fileType === "UPDATE") {
       const hasDistributionHeader = page1Clean.includes("danh muc phan phoi");
       if (!hasDistributionHeader) {
-        console.warn(`[AI Gatekeeper] ⛔ DỪNG TIẾN TRÌNH: Trang 1 không chứa tiêu đề 'Danh mục phân phối...'. Đã hủy gọi Gemini để tránh lãng phí tài nguyên!`);
+        console.warn(
+          `[AI Gatekeeper] ⛔ DỪNG TIẾN TRÌNH: Trang 1 không chứa tiêu đề 'Danh mục phân phối...'. Đã hủy gọi Gemini để tránh lãng phí tài nguyên!`
+        );
         return {
           error: "Tệp tin không đúng định dạng: Trang đầu tiên không phải 'Danh mục phân phối...'. Đã dừng trích xuất!"
         };
       }
     } else if (fileType === "PROPOSAL") {
-      const hasProposalHeader = page1Clean.includes("phieu de xuat") || page1Clean.includes("de xuat") || page1Clean.includes("pdx");
+      const hasProposalHeader =
+        page1Clean.includes("phieu de xuat") || page1Clean.includes("de xuat") || page1Clean.includes("pdx");
       if (!hasProposalHeader) {
-        console.warn(`[AI Gatekeeper] ⛔ DỪNG TIẾN TRÌNH: Trang 1 không chứa tiêu đề 'Phiếu đề xuất...'. Đã hủy gọi Gemini!`);
+        console.warn(
+          `[AI Gatekeeper] ⛔ DỪNG TIẾN TRÌNH: Trang 1 không chứa tiêu đề 'Phiếu đề xuất...'. Đã hủy gọi Gemini!`
+        );
         return {
           error: "Tệp tin không đúng định dạng: Trang đầu tiên không phải 'Phiếu đề xuất...'. Đã dừng trích xuất!"
         };
@@ -522,12 +622,15 @@ function extractDataFromImages(imagesBase64Array, fileType = "UPDATE") {
       let proposalEndIdx = -1;
       for (let idx = 0; idx < pageTexts.length; idx++) {
         const norm = removeVietnameseDiacritics(pageTexts[idx]);
-        const hasSignatures = (norm.includes("phe duyet") && (norm.includes("giam doc") || norm.includes("ban qlda"))) ||
-                              norm.includes("tran trong cam on") ||
-                              (norm.includes("tong giam doc") && norm.includes("giam doc"));
+        const hasSignatures =
+          (norm.includes("phe duyet") && (norm.includes("giam doc") || norm.includes("ban qlda"))) ||
+          norm.includes("tran trong cam on") ||
+          (norm.includes("tong giam doc") && norm.includes("giam doc"));
         if (hasSignatures) {
           proposalEndIdx = idx;
-          console.log(`[AI Gatekeeper] ✍️ Nhận diện khối ký tên PĐX tại Trang ${idx + 1}. Dừng quét và loại bỏ toàn bộ các trang đính kèm/bản vẽ phía sau!`);
+          console.log(
+            `[AI Gatekeeper] ✍️ Nhận diện khối ký tên PĐX tại Trang ${idx + 1}. Dừng quét và loại bỏ toàn bộ các trang đính kèm/bản vẽ phía sau!`
+          );
           break;
         }
       }
@@ -538,7 +641,7 @@ function extractDataFromImages(imagesBase64Array, fileType = "UPDATE") {
     }
 
     const combinedText = pageTexts
-      .map((txt, idx) => txt ? `=== TRANG ${idx + 1} ===\n${txt}` : "")
+      .map((txt, idx) => (txt ? `=== TRANG ${idx + 1} ===\n${txt}` : ""))
       .filter(Boolean)
       .join("\n\n");
 
@@ -598,28 +701,28 @@ Format: Strict JSON only.
 OCR TEXT INPUT:
 ${combinedText}`;
 
-    const finalPrompt = (fileType === "PROPOSAL") ? promptProposal : promptOriginalUpdate;
+    const finalPrompt = fileType === "PROPOSAL" ? promptProposal : promptOriginalUpdate;
     const payload = {
-      "contents": [{ "parts": [{ "text": finalPrompt }] }],
-      "generationConfig": {
-        "response_mime_type": "application/json",
-        "temperature": 0.1
+      contents: [{ parts: [{ text: finalPrompt }] }],
+      generationConfig: {
+        response_mime_type: "application/json",
+        temperature: 0.1
       }
     };
 
     const options = {
-      "method": "post",
-      "contentType": "application/json",
-      "payload": JSON.stringify(payload),
-      "muteHttpExceptions": true
+      method: "post",
+      contentType: "application/json",
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true
     };
 
     // Chuỗi model ưu tiên phản hồi siêu tốc (< 2s), tắt reasoning ngầm
     const modelChain = [
-      "gemini-3.8-flash",        // Ưu tiên 1: Flash mới & thông minh nhất, tuân thủ rule gộp/sửa chính tả chuẩn (~1.5-2.5s)
-      "gemini-3.6-flash",        // Dự phòng 1: Flash ổn định GA
-      "gemini-3.5-flash-lite",   // Dự phòng 2: Siêu tốc, quota lớn nhất
-      "gemini-flash-latest"      // Chốt chặn dài hạn: Tự trỏ về Flash mới nhất, tránh lỗi 404 khi Google đổi phiên bản
+      "gemini-3.8-flash", // Ưu tiên 1: Flash mới & thông minh nhất, tuân thủ rule gộp/sửa chính tả chuẩn (~1.5-2.5s)
+      "gemini-3.6-flash", // Dự phòng 1: Flash ổn định GA
+      "gemini-3.5-flash-lite", // Dự phòng 2: Siêu tốc, quota lớn nhất
+      "gemini-flash-latest" // Chốt chặn dài hạn: Tự trỏ về Flash mới nhất, tránh lỗi 404 khi Google đổi phiên bản
     ];
     console.log(`[AI Extraction] [2/3] Dựng Prompt ngữ cảnh xong: ${new Date().getTime() - tPromptStart}ms`);
 
@@ -631,17 +734,26 @@ ${combinedText}`;
     if (!responseText || typeof responseText !== "string") {
       throw new Error("AI trả về dữ liệu rỗng.");
     }
-    const cleanText = responseText.replace(/```json/gi, "").replace(/```/g, "").trim();
+    const cleanText = responseText
+      .replace(/```json/gi, "")
+      .replace(/```/g, "")
+      .trim();
     const parsedData = JSON.parse(cleanText);
-    const countItems = (parsedData.notes && Array.isArray(parsedData.notes)) ? parsedData.notes.length : 0;
+    const countItems = parsedData.notes && Array.isArray(parsedData.notes) ? parsedData.notes.length : 0;
 
     const tTotalDuration = ((new Date().getTime() - tTotalStart) / 1000).toFixed(2);
-    console.log(`[AI Extraction] [3/3] Gemini phân tích hoàn tất: ${tGeminiDuration}s | Bóc tách được: ${countItems} hạng mục`);
-    console.log(`[AI Extraction] <<< TỔNG THỜI GIAN BACKEND: ${tTotalDuration}s (Vision: ${tVisionDuration}s + Gemini: ${tGeminiDuration}s)`);
+    console.log(
+      `[AI Extraction] [3/3] Gemini phân tích hoàn tất: ${tGeminiDuration}s | Bóc tách được: ${countItems} hạng mục`
+    );
+    console.log(
+      `[AI Extraction] <<< TỔNG THỜI GIAN BACKEND: ${tTotalDuration}s (Vision: ${tVisionDuration}s + Gemini: ${tGeminiDuration}s)`
+    );
 
     return parsedData;
   } catch (e) {
-    console.error(`[AI Extraction Error] Thất bại sau ${((new Date().getTime() - tTotalStart) / 1000).toFixed(2)}s: ${e.message}`);
+    console.error(
+      `[AI Extraction Error] Thất bại sau ${((new Date().getTime() - tTotalStart) / 1000).toFixed(2)}s: ${e.message}`
+    );
     return { error: e.toString() };
   }
 }
@@ -653,7 +765,7 @@ function fetchVisionTextBatch_(imagesBase64Array, apiKey) {
 
   for (let i = 0; i < imagesBase64Array.length; i += MAX_VISION_BATCH) {
     const slice = imagesBase64Array.slice(i, i + MAX_VISION_BATCH);
-    const requests = slice.map(b64 => ({
+    const requests = slice.map((b64) => ({
       image: { content: String(b64).replace(/^data:image\/\w+;base64,/, "") },
       features: [{ type: "DOCUMENT_TEXT_DETECTION" }],
       imageContext: { languageHints: ["vi", "en"] }
@@ -675,7 +787,7 @@ function fetchVisionTextBatch_(imagesBase64Array, apiKey) {
     }
   }
 
-  return allResponses.map(resp => extractStructuredPageText_(resp));
+  return allResponses.map((resp) => extractStructuredPageText_(resp));
 }
 
 function extractStructuredPageText_(resp) {
@@ -687,18 +799,23 @@ function extractStructuredPageText_(resp) {
   const imgW = pObj.width || 0;
   const imgH = pObj.height || 0;
 
-  let angle0 = 0, angle90 = 0, angle180 = 0, angle270 = 0;
-  (pObj.blocks || []).forEach(b => {
-    (b.paragraphs || []).forEach(p => {
-      (p.words || []).forEach(w => {
+  let angle0 = 0,
+    angle90 = 0,
+    angle180 = 0,
+    angle270 = 0;
+  (pObj.blocks || []).forEach((b) => {
+    (b.paragraphs || []).forEach((p) => {
+      (p.words || []).forEach((w) => {
         const v = (w.boundingBox && w.boundingBox.vertices) || [];
         if (v.length >= 2 && v[0] && v[1]) {
           const dx = (v[1].x || 0) - (v[0].x || 0);
           const dy = (v[1].y || 0) - (v[0].y || 0);
           if (Math.abs(dx) >= Math.abs(dy)) {
-            if (dx >= 0) angle0++; else angle180++;
+            if (dx >= 0) angle0++;
+            else angle180++;
           } else {
-            if (dy > 0) angle90++; else angle270++;
+            if (dy > 0) angle90++;
+            else angle270++;
           }
         }
       });
@@ -714,11 +831,11 @@ function extractStructuredPageText_(resp) {
   }
 
   const blockItems = [];
-  (pObj.blocks || []).forEach(b => {
+  (pObj.blocks || []).forEach((b) => {
     const paraTexts = [];
-    (b.paragraphs || []).forEach(p => {
+    (b.paragraphs || []).forEach((p) => {
       let lineBuf = "";
-      (p.words || []).forEach(w => {
+      (p.words || []).forEach((w) => {
         const syms = w.symbols || [];
         let wordStr = "";
         let lastBreak = "";
@@ -743,7 +860,10 @@ function extractStructuredPageText_(resp) {
     if (!blockText) return;
 
     const bv = (b.boundingBox && b.boundingBox.vertices) || [];
-    let minX = null, minY = null, maxX = null, maxY = null;
+    let minX = null,
+      minY = null,
+      maxX = null,
+      maxY = null;
     for (let i = 0; i < bv.length; i++) {
       const vx = bv[i].x || 0;
       const vy = bv[i].y || 0;
@@ -753,18 +873,21 @@ function extractStructuredPageText_(resp) {
       if (maxY === null || vy > maxY) maxY = vy;
     }
 
-    let bx = minX || 0, by = minY || 0;
+    let bx = minX || 0,
+      by = minY || 0;
     const bw = Math.max(1, (maxX || 0) - bx);
     const bh = Math.max(1, (maxY || 0) - by);
 
     if (pdfRotation === 270) {
       const nx = by;
       const ny = Math.max(0, imgW - (bx + bw));
-      bx = nx; by = ny;
+      bx = nx;
+      by = ny;
     } else if (pdfRotation === 90) {
       const nx = Math.max(0, imgH - (by + bh));
       const ny = bx;
-      bx = nx; by = ny;
+      bx = nx;
+      by = ny;
     } else if (pdfRotation === 180) {
       bx = Math.max(0, imgW - (bx + bw));
       by = Math.max(0, imgH - (by + bh));
@@ -774,7 +897,7 @@ function extractStructuredPageText_(resp) {
   });
 
   if (blockItems.length === 0) return "";
-  blockItems.sort((a, b) => (a.by - b.by) || (a.bx - b.bx));
+  blockItems.sort((a, b) => a.by - b.by || a.bx - b.bx);
 
   const rows = [];
   let currentRow = [blockItems[0]];
@@ -792,17 +915,23 @@ function extractStructuredPageText_(resp) {
   }
   rows.push(currentRow);
 
-  return rows.map(row => {
-    row.sort((a, b) => a.bx - b.bx);
-    return row.map(cell => cell.text).join(" | ");
-  }).join("\n");
+  return rows
+    .map((row) => {
+      row.sort((a, b) => a.bx - b.bx);
+      return row.map((cell) => cell.text).join(" | ");
+    })
+    .join("\n");
 }
 
 /**
  * Điều phối gọi API: Tự động trượt model khi gặp bất kỳ mã lỗi nào
  */
 function fetchWithRobustFallback(payloadBody, options, modelChain) {
-  const geminiKey = (GEMINI_API_KEY || PropertiesService.getScriptProperties().getProperty("GEMINI_API_KEY") || "").trim();
+  const geminiKey = (
+    GEMINI_API_KEY ||
+    PropertiesService.getScriptProperties().getProperty("GEMINI_API_KEY") ||
+    ""
+  ).trim();
   if (!geminiKey) throw new Error("Chưa cấu hình GEMINI_API_KEY trong Script Properties.");
 
   let lastError = "Không có phản hồi từ AI.";
@@ -863,20 +992,23 @@ function fetchWithRobustFallback(payloadBody, options, modelChain) {
 
 function getActiveProjectFolders_Backend() {
   try {
+    if (isSupabaseDbEnabled_()) {
+      return sbGetActiveProjectCodes_();
+    }
     const response = Sheets.Spreadsheets.Values.get(SHEET_ID, "Drawing_Log!A2:A");
     const rows = response.values || [];
     const projectSet = new Set();
-    
+
     for (let j = 0; j < rows.length; j++) {
       const code = rows[j][0] ? rows[j][0].toString().toUpperCase().trim() : "";
       if (code) projectSet.add(code);
     }
-    
+
     return Array.from(projectSet).sort();
-  } catch (e) { 
+  } catch (e) {
     console.error("Lỗi lấy danh sách dự án từ Drawing_Log: " + e.message);
-    return []; 
-  } 
+    return [];
+  }
 }
 
 /**
@@ -885,11 +1017,11 @@ function getActiveProjectFolders_Backend() {
 function getDrawingUploadSession_Backend(payload) {
   const lock = LockService.getScriptLock();
   try {
-    lock.waitLock(10000); 
-    
+    lock.waitLock(10000);
+
     const fileName = (payload.fileName || "").normalize("NFC");
     const fileSize = payload.fileSize;
-    
+
     const nameWithoutExt = fileName.replace(/\.(pdf|xlsx|xls)$/i, "").trim();
     if (nameWithoutExt.length > 58) {
       throw new Error("Tên tệp tin vượt quá độ dài quy định (tối đa 58 ký tự)!");
@@ -898,25 +1030,27 @@ function getDrawingUploadSession_Backend(payload) {
     const cleanName = removeVietnameseDiacritics(nameWithoutExt);
     const nameParts = cleanName.split("_");
     const rawParts = nameWithoutExt.split("_");
-    
+
     if (nameParts.length < 3) {
-      throw new Error("Tên tệp không đúng định dạng chuẩn! Cú pháp chuẩn: [YYMMDD]_[MÃ_DỰ_ÁN]_[TẢI_LÊN]_[NỘI_DUNG].pdf");
+      throw new Error(
+        "Tên tệp không đúng định dạng chuẩn! Cú pháp chuẩn: [YYMMDD]_[MÃ_DỰ_ÁN]_[TẢI_LÊN]_[NỘI_DUNG].pdf"
+      );
     }
-    
+
     const projectCode = rawParts[1].trim().toUpperCase();
     let type = "";
     let branch = "";
-    
+
     const cleanPart2 = nameParts[2].trim();
     const isOriginal = /^(bvtktc|tkbvtc|bo mon)$/.test(cleanPart2);
     const isUpdate = /^(cap nhat|update)(\s+.*)?$/.test(cleanPart2);
     const isProposal = /^(pdx|de xuat|proposal)$/.test(cleanPart2);
-    
+
     if (isOriginal) {
       type = "ORIGINAL";
       const hasHầm = cleanName.includes("ham") || cleanName.includes("hầm");
       const hasThân = cleanName.includes("than") || cleanName.includes("thân");
-      
+
       if ((hasHầm && hasThân) || (!hasHầm && !hasThân)) {
         branch = "Chung";
       } else if (hasHầm) {
@@ -924,16 +1058,18 @@ function getDrawingUploadSession_Backend(payload) {
       } else {
         branch = "Thân";
       }
-    }
-    else if (isUpdate) type = "UPDATE";
+    } else if (isUpdate) type = "UPDATE";
     else if (isProposal) type = "PROPOSAL";
-    else throw new Error("Không thể nhận diện loại bản vẽ! Từ khóa phân loại (phần thứ 3 sau dấu '_') không đúng: phải là 'BVTKTC', 'Cập nhật', hoặc 'PĐX'.");
-    
+    else
+      throw new Error(
+        "Không thể nhận diện loại bản vẽ! Từ khóa phân loại (phần thứ 3 sau dấu '_') không đúng: phải là 'BVTKTC', 'Cập nhật', hoặc 'PĐX'."
+      );
+
     const masterFolder = DriveApp.getFolderById(MASTER_FOLDER_ID);
     const projectFolders = masterFolder.getFoldersByName(projectCode);
     let projFolder = null;
     let isNewlyCreated = false;
-    
+
     if (projectFolders.hasNext()) {
       projFolder = projectFolders.next();
     } else {
@@ -941,31 +1077,40 @@ function getDrawingUploadSession_Backend(payload) {
       isNewlyCreated = true;
       console.log(`[Auto-Project] Created new project: ${projectCode}`);
     }
-    
+
     let targetFolder = null;
-    let originalParentFolder = null; 
-    
+    let originalParentFolder = null;
+
     const subFolders = projFolder.getFolders();
     while (subFolders.hasNext()) {
       const sub = subFolders.next();
       const subName = sub.getName().normalize("NFC").toLowerCase();
-      
-      if (type === "PROPOSAL" && (subName.includes("đề xuất") || subName.includes("proposal"))) { targetFolder = sub; break; }
-      else if (type === "UPDATE" && (subName.includes("cập nhật") || subName.includes("update"))) { targetFolder = sub; break; }
-      else if (subName.includes("bộ môn") || subName.includes("bản vẽ 3") || subName.includes("bvtktc")) { originalParentFolder = sub; }
+
+      if (type === "PROPOSAL" && (subName.includes("đề xuất") || subName.includes("proposal"))) {
+        targetFolder = sub;
+        break;
+      } else if (type === "UPDATE" && (subName.includes("cập nhật") || subName.includes("update"))) {
+        targetFolder = sub;
+        break;
+      } else if (subName.includes("bộ môn") || subName.includes("bản vẽ 3") || subName.includes("bvtktc")) {
+        originalParentFolder = sub;
+      }
     }
-    
+
     if (!targetFolder) {
       if (type === "PROPOSAL") targetFolder = projFolder.createFolder("Đề xuất");
       else if (type === "UPDATE") targetFolder = projFolder.createFolder("Cập nhật");
       else if (type === "ORIGINAL") {
         if (!originalParentFolder) originalParentFolder = projFolder.createFolder("Bộ môn");
-        
+
         const branchFolders = originalParentFolder.getFolders();
         const targetBranchLower = branch.toLowerCase();
         while (branchFolders.hasNext()) {
           const bSub = branchFolders.next();
-          if (bSub.getName().normalize("NFC").toLowerCase().includes(targetBranchLower)) { targetFolder = bSub; break; }
+          if (bSub.getName().normalize("NFC").toLowerCase().includes(targetBranchLower)) {
+            targetFolder = bSub;
+            break;
+          }
         }
         if (!targetFolder) {
           targetFolder = originalParentFolder.createFolder("Phần " + branch);
@@ -979,11 +1124,11 @@ function getDrawingUploadSession_Backend(payload) {
       SpreadsheetApp.flush();
       Utilities.sleep(1500);
     }
-    
+
     const targetFolderId = targetFolder.getId();
     const apiURL = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable";
     const options = {
-      method: 'POST',
+      method: "POST",
       headers: {
         Authorization: "Bearer " + ScriptApp.getOAuthToken(),
         "Content-Type": "application/json; charset=UTF-8",
@@ -993,17 +1138,19 @@ function getDrawingUploadSession_Backend(payload) {
       payload: JSON.stringify({ name: fileName, parents: [targetFolderId] }),
       muteHttpExceptions: true
     };
-    
+
     const response = UrlFetchApp.fetch(apiURL, options);
     if (response.getResponseCode() !== 200) throw new Error("Lỗi API khởi tạo phiên: " + response.getContentText());
-    
+
     const uploadUrl = response.getHeaders()["Location"] || response.getHeaders()["location"];
     if (!uploadUrl) throw new Error("Google API không trả về đường dẫn tải phân mảnh.");
-    
+
     return { success: true, uploadUrl: uploadUrl, projectCode: projectCode, type: type, branch: branch };
-    
-  } catch (e) { return { success: false, error: e.message }; } 
-  finally { lock.releaseLock(); }
+  } catch (e) {
+    return { success: false, error: e.message };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /**
@@ -1011,12 +1158,13 @@ function getDrawingUploadSession_Backend(payload) {
  */
 function removeVietnameseDiacritics(str) {
   if (!str) return "";
-  return str.normalize("NFD")
-            .replace(/[\u0300-\u036f]/g, "") // Xóa các dấu thanh
-            .replace(/đ/g, "d")
-            .replace(/Đ/g, "D")
-            .toLowerCase()
-            .trim();
+  return str
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "") // Xóa các dấu thanh
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .trim();
 }
 
 /**
@@ -1025,17 +1173,35 @@ function removeVietnameseDiacritics(str) {
 function getProjectDrawingFullData(projectCode) {
   try {
     const cleanCode = (projectCode || "").toString().toUpperCase().trim();
-    
+
+    if (isSupabaseDbEnabled_()) {
+      const projectFiles = sbGetDrawingsByProject_(cleanCode);
+      if (projectFiles.length === 0) {
+        const syncResult = syncDrawingsToSheet_Backend(cleanCode);
+        return {
+          files: syncResult.files,
+          tasks: getAllTasksByProject(cleanCode)
+        };
+      }
+      projectFiles.sort((a, b) =>
+        (a.fileName || "").localeCompare(b.fileName || "", "vi", { numeric: true, sensitivity: "base" })
+      );
+      return {
+        files: projectFiles,
+        tasks: sbGetAllTasksByProject_(cleanCode)
+      };
+    }
+
     // Đọc đồng thời 2 bảng Drawing_Log và Task_Log trong 1 lệnh duy nhất
     const response = Sheets.Spreadsheets.Values.batchGet(SHEET_ID, {
       ranges: ["Drawing_Log!A2:I", "Task_Log!A2:E"],
       valueRenderOption: "FORMATTED_VALUE"
     });
-    
+
     const valueRanges = response.valueRanges || [];
     const drawingRows = valueRanges[0]?.values || [];
     const taskRows = valueRanges[1]?.values || [];
-    
+
     const projectFiles = [];
     for (let i = 0; i < drawingRows.length; i++) {
       const r = drawingRows[i];
@@ -1052,7 +1218,7 @@ function getProjectDrawingFullData(projectCode) {
         });
       }
     }
-    
+
     // Nếu chưa có file nào trong Sheet cho dự án này -> Tự động quét Drive lần đầu
     if (projectFiles.length === 0) {
       const syncResult = syncDrawingsToSheet_Backend(cleanCode);
@@ -1061,9 +1227,11 @@ function getProjectDrawingFullData(projectCode) {
         tasks: getAllTasksByProject(cleanCode)
       };
     }
-    
-    projectFiles.sort((a, b) => (a.fileName || "").localeCompare(b.fileName || "", 'vi', { numeric: true, sensitivity: 'base' }));
-    
+
+    projectFiles.sort((a, b) =>
+      (a.fileName || "").localeCompare(b.fileName || "", "vi", { numeric: true, sensitivity: "base" })
+    );
+
     const projectTasks = [];
     for (let j = 0; j < taskRows.length; j++) {
       const tr = taskRows[j];
@@ -1076,7 +1244,7 @@ function getProjectDrawingFullData(projectCode) {
         });
       }
     }
-    
+
     return {
       files: projectFiles,
       tasks: projectTasks
@@ -1093,7 +1261,7 @@ function enforceAiGuard_(actionKey, imagesArray, maxImages, maxPerMinute) {
   if (imagesArray.length > maxImages) {
     throw new Error(`Vượt giới hạn số trang cho phép (tối đa ${maxImages} trang/lần).`);
   }
-  const staff = (typeof GLOBAL_STAFF_NAME === "string" && GLOBAL_STAFF_NAME) ? GLOBAL_STAFF_NAME : "UNKNOWN";
+  const staff = typeof GLOBAL_STAFF_NAME === "string" && GLOBAL_STAFF_NAME ? GLOBAL_STAFF_NAME : "UNKNOWN";
   if (staff === "UNKNOWN") {
     throw new Error("UNAUTHORIZED: Yêu cầu xác thực người dùng trước khi gọi AI.");
   }

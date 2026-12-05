@@ -101,9 +101,7 @@ async function openTab(tabId, triggerIntro = true) {
         // Chỉ kích hoạt cập nhật ngầm danh sách dự án khi đã có phiên đăng nhập hợp lệ
         const sessionTok = localStorage.getItem("bcons_session_token");
         const skipDrawingFetchOnDevCache =
-            isInitialLoad &&
-            hasFreshDevSystemCache_Core() &&
-            !!localStorage.getItem("bcons_cached_drawing_projects");
+            isInitialLoad && hasFreshDevSystemCache_Core() && !!localStorage.getItem("bcons_cached_drawing_projects");
         if (
             !skipDrawingFetchOnDevCache &&
             sessionTok &&
@@ -1432,13 +1430,12 @@ function clearNameWarning() {
 }
 
 function submitData_HD() {
-    const btn = document.getElementById("submitButton-hd");
-    const f0 = document.getElementById("field0-hd").value;
-
-    if (!f0) {
-        showToast_PL("⚠️ Sếp chưa chọn tên gói thầu!", "error");
+    if (typeof validateRequiredFields_HD === "function" && !validateRequiredFields_HD()) {
         return;
     }
+
+    const btn = document.getElementById("submitButton-hd");
+    const f0 = document.getElementById("field0-hd").value;
 
     const f2Raw = document.getElementById("field2-hd").value;
     const f2 = f2Raw.includes(" | ") ? f2Raw.split(" | ")[0].trim() : f2Raw.trim();
@@ -1542,8 +1539,10 @@ function submitData_HD() {
 }
 
 function submitData_PL() {
+    if (typeof validateRequiredFields_PL === "function" && !validateRequiredFields_PL()) {
+        return;
+    }
     const f8 = document.getElementById("field8-pl")?.value;
-    if (!f8) return alert("Sếp chưa chọn hợp đồng gốc!");
     startContractLoading("CRAFTING DOCUMENT", 6500);
     const hasValueAdj = selectedAdjustmentIds.includes(6);
     const hasProgressAdj = selectedAdjustmentIds.includes(7);
@@ -1677,8 +1676,10 @@ function updateContractNo_TB() {
 }
 
 function submitData_TB() {
+    if (typeof validateRequiredFields_TB === "function" && !validateRequiredFields_TB()) {
+        return;
+    }
     const f0 = document.getElementById("field0-tb").value;
-    if (!f0) return alert("Sếp chưa nhập tên gói thầu!");
     const btn = document.getElementById("submitButton-tb");
     btn.disabled = true;
     startContractLoading("CRAFTING DOCUMENT", 6000);

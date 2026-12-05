@@ -1,13 +1,12 @@
 const SHEET_ID = "1y73SqPevgBN7s0_uhUhYQoGD1OXDbDgvHHXbLQD1EH0";
 const SHEET_NAME_TBKQ = "TBKQTT";
 const SHEET_NAME_SO_TB = "SO THONG BAO";
-const MASTER_FOLDER_ID = '1zStGfH5eitVgbxHF-bhrQGE4NWoKlCpw';
+const MASTER_FOLDER_ID = "1zStGfH5eitVgbxHF-bhrQGE4NWoKlCpw";
 const EXPORT_FOLDER_ID = "1pyq3zmQHligiYxr2MqvEr9aijByqqkhB";
 
 // --- ĐỊNH DANH TOÀN CỤC CHO THIẾT BỊ ĐANG GỌI API ---
 var GLOBAL_STAFF_NAME = "UNKNOWN";
 var GLOBAL_STAFF_ROLE = "USER"; // Mặc định quyền của phiên làm việc là USER
-
 
 // --- CẤU HÌNH KHÓA TRUYỀN TIN THỜI GIAN THỰC ABLY ---
 const ABLY_API_KEY = "GNetjA.Fp7ryA:mZOogyAfJeLjEL-J3WN-893xuKX-_vZvj25jv0AR8RU";
@@ -46,7 +45,7 @@ function signSessionToken_(mail) {
   const secret = getHmacSecret_();
   const payload = {
     m: mail.toLowerCase().trim(),
-    exp: Date.now() + (30 * 24 * 60 * 60 * 1000) // Hạn 30 ngày
+    exp: Date.now() + 30 * 24 * 60 * 60 * 1000 // Hạn 30 ngày
   };
   const toB64Url = (s) => Utilities.base64EncodeWebSafe(s).replace(/=+$/, "");
   const payloadB64 = toB64Url(JSON.stringify(payload));
@@ -82,8 +81,12 @@ function verifySessionToken_(token) {
 
 function hashPassword_(rawPass, existingSalt = null) {
   const salt = existingSalt || Utilities.getUuid().replace(/-/g, "").slice(0, 16);
-  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, `${salt}:${rawPass}`, Utilities.Charset.UTF_8);
-  const hex = bytes.map(b => ((b < 0 ? b + 256 : b).toString(16)).padStart(2, "0")).join("");
+  const bytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    `${salt}:${rawPass}`,
+    Utilities.Charset.UTF_8
+  );
+  const hex = bytes.map((b) => (b < 0 ? b + 256 : b).toString(16).padStart(2, "0")).join("");
   return `sha256$${salt}$${hex}`;
 }
 
@@ -133,22 +136,36 @@ function authenticateAndGetName(token) {
 
   if (!cachedVal) {
     try {
-      const response = Sheets.Spreadsheets.Values.get(SHEET_ID, "User_Registry!A2:E", {
-        valueRenderOption: "UNFORMATTED_VALUE"
-      });
-      const data = response.values || [];
-      for (let i = 0; i < data.length; i++) {
-        const rowMail = (data[i][0] || "").toString().toLowerCase().trim();
-        const uStatus = (data[i][3] || "").toString().toUpperCase().trim();
-        if (rowMail === targetMail) {
+      if (isSupabaseDbEnabled_()) {
+        const userRow = sbGetUserByEmail_(targetMail);
+        if (userRow) {
+          const uStatus = (userRow.status || "").toString().toUpperCase().trim();
           if (uStatus !== "ACTIVE") {
             throw new Error("UNAUTHORIZED: Tài khoản đã bị khóa hoặc đang chờ phê duyệt!");
           }
-          const uName = (data[i][1] || "").toString().toUpperCase().trim();
-          const uRole = (data[i][4] || "USER").toString().toUpperCase().trim();
+          const uName = (userRow.name || "").toString().toUpperCase().trim();
+          const uRole = (userRow.role || "USER").toString().toUpperCase().trim();
           cachedVal = uName + "|" + uRole;
           cache.put("USER_AUTH_" + targetMail, cachedVal, 1800);
-          break;
+        }
+      } else {
+        const response = Sheets.Spreadsheets.Values.get(SHEET_ID, "User_Registry!A2:E", {
+          valueRenderOption: "UNFORMATTED_VALUE"
+        });
+        const data = response.values || [];
+        for (let i = 0; i < data.length; i++) {
+          const rowMail = (data[i][0] || "").toString().toLowerCase().trim();
+          const uStatus = (data[i][3] || "").toString().toUpperCase().trim();
+          if (rowMail === targetMail) {
+            if (uStatus !== "ACTIVE") {
+              throw new Error("UNAUTHORIZED: Tài khoản đã bị khóa hoặc đang chờ phê duyệt!");
+            }
+            const uName = (data[i][1] || "").toString().toUpperCase().trim();
+            const uRole = (data[i][4] || "USER").toString().toUpperCase().trim();
+            cachedVal = uName + "|" + uRole;
+            cache.put("USER_AUTH_" + targetMail, cachedVal, 1800);
+            break;
+          }
         }
       }
     } catch (e) {
@@ -180,25 +197,35 @@ function loginUser(mail, password) {
     throw new Error("Tài khoản tạm khóa 10 phút do nhập sai mật khẩu quá 5 lần!");
   }
 
-  const response = Sheets.Spreadsheets.Values.get(SHEET_ID, "User_Registry!A2:E", {
-    valueRenderOption: "UNFORMATTED_VALUE"
-  });
-  const data = response.values || [];
-
   let matchedRowNum = -1;
   let matchedName = "";
   let storedPassword = "";
   let status = "PENDING";
   let role = "USER";
 
-  for (let i = 0; i < data.length; i++) {
-    if ((data[i][0] || "").toString().toLowerCase().trim() === targetMail) {
-      matchedRowNum = i + 2;
-      matchedName = (data[i][1] || "").toString().toUpperCase().trim();
-      storedPassword = (data[i][2] || "").toString();
-      status = (data[i][3] || "PENDING").toString().toUpperCase().trim();
-      role = (data[i][4] || "USER").toString().toUpperCase().trim();
-      break;
+  if (isSupabaseDbEnabled_()) {
+    const userRow = sbGetUserByEmail_(targetMail);
+    if (userRow) {
+      matchedName = (userRow.name || "").toString().toUpperCase().trim();
+      storedPassword = (userRow.pass_hash || "").toString();
+      status = (userRow.status || "PENDING").toString().toUpperCase().trim();
+      role = (userRow.role || "USER").toString().toUpperCase().trim();
+    }
+  } else {
+    const response = Sheets.Spreadsheets.Values.get(SHEET_ID, "User_Registry!A2:E", {
+      valueRenderOption: "UNFORMATTED_VALUE"
+    });
+    const data = response.values || [];
+
+    for (let i = 0; i < data.length; i++) {
+      if ((data[i][0] || "").toString().toLowerCase().trim() === targetMail) {
+        matchedRowNum = i + 2;
+        matchedName = (data[i][1] || "").toString().toUpperCase().trim();
+        storedPassword = (data[i][2] || "").toString();
+        status = (data[i][3] || "PENDING").toString().toUpperCase().trim();
+        role = (data[i][4] || "USER").toString().toUpperCase().trim();
+        break;
+      }
     }
   }
 
@@ -219,11 +246,15 @@ function loginUser(mail, password) {
     throw new Error("Tài khoản đang chờ phê duyệt hoặc đã bị khóa!");
   }
 
-  if (check.needsMigration && matchedRowNum > 1) {
+  if (check.needsMigration) {
     try {
-      const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName("User_Registry");
-      if (sheet) {
-        sheet.getRange(matchedRowNum, 3).setNumberFormat("@").setValue(hashPassword_(inputPass));
+      if (isSupabaseDbEnabled_()) {
+        sbUpdateUser_(targetMail, { pass_hash: hashPassword_(inputPass) });
+      } else if (matchedRowNum > 1) {
+        const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName("User_Registry");
+        if (sheet) {
+          sheet.getRange(matchedRowNum, 3).setNumberFormat("@").setValue(hashPassword_(inputPass));
+        }
       }
     } catch (e) {
       console.warn("Bỏ qua lỗi auto-migrate hash mật khẩu:", e.message);
@@ -241,12 +272,20 @@ function approveUser_InApp(mail) {
     throw new Error("BẢO MẬT: Sếp không có quyền quản trị để thực hiện hành động này!");
   }
 
+  const targetMail = mail.toLowerCase().trim();
+  if (isSupabaseDbEnabled_()) {
+    const existing = sbGetUserByEmail_(targetMail);
+    if (!existing) return false;
+    sbUpdateUser_(targetMail, { status: "ACTIVE" });
+    CacheService.getScriptCache().remove("USER_AUTH_" + targetMail);
+    return true;
+  }
+
   const ss = SpreadsheetApp.openById(SHEET_ID);
   const sheet = ss.getSheetByName("User_Registry");
   if (!sheet) return false;
 
   const data = sheet.getDataRange().getValues();
-  const targetMail = mail.toLowerCase().trim();
 
   for (let i = 1; i < data.length; i++) {
     if (data[i][0]?.toString().toLowerCase().trim() === targetMail) {
@@ -263,6 +302,15 @@ function rejectUser_InApp(mail) {
     throw new Error("BẢO MẬT: Sếp không có quyền quản trị để thực hiện hành động này!");
   }
 
+  const targetMail = mail.toLowerCase().trim();
+  if (isSupabaseDbEnabled_()) {
+    const existing = sbGetUserByEmail_(targetMail);
+    if (!existing) return false;
+    sbDeleteUser_(targetMail);
+    CacheService.getScriptCache().remove("USER_AUTH_" + targetMail);
+    return true;
+  }
+
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
@@ -271,7 +319,6 @@ function rejectUser_InApp(mail) {
     if (!sheet) return false;
 
     const data = sheet.getDataRange().getValues();
-    const targetMail = mail.toLowerCase().trim();
 
     for (let i = 1; i < data.length; i++) {
       if (data[i][0]?.toString().toLowerCase().trim() === targetMail) {
@@ -287,6 +334,43 @@ function rejectUser_InApp(mail) {
 }
 
 function registerUser(mail, name, password) {
+  const targetMail = (mail || "").toLowerCase().trim();
+  const targetName = (name || "").toUpperCase().trim();
+  const cleanPassword = password ? password.toString() : "";
+
+  if (cleanPassword.length < 4) {
+    throw new Error("Mật khẩu đăng ký phải chứa tối thiểu 4 ký tự!");
+  }
+
+  if (isSupabaseDbEnabled_()) {
+    if (sbGetUserByEmail_(targetMail)) {
+      throw new Error("Email này đã được sử dụng!");
+    }
+    if (sbGetUserByName_(targetName)) {
+      throw new Error(`Tên viết tắt "${targetName}" này đã tồn tại! Vui lòng chọn tên viết tắt khác.`);
+    }
+    sbCreateUser_(targetMail, targetName, hashPassword_(cleanPassword));
+    try {
+      const ablyUrl = "https://rest.ably.io/channels/bcons_notification/messages";
+      const ablyPayload = {
+        name: "new_registration",
+        data: { mail: targetMail, name: targetName }
+      };
+      UrlFetchApp.fetch(ablyUrl, {
+        method: "POST",
+        headers: {
+          Authorization: "Basic " + Utilities.base64Encode(ABLY_API_KEY),
+          "Content-Type": "application/json"
+        },
+        payload: JSON.stringify(ablyPayload),
+        muteHttpExceptions: true
+      });
+    } catch (err) {
+      console.warn("Lỗi Ably Realtime: " + err.message);
+    }
+    return { success: true };
+  }
+
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
@@ -295,14 +379,6 @@ function registerUser(mail, name, password) {
     if (!sheet) {
       sheet = ss.insertSheet("User_Registry");
       sheet.appendRow(["Mail", "Name", "Password", "Status", "Role", "Token"]);
-    }
-
-    const targetMail = (mail || "").toLowerCase().trim();
-    const targetName = (name || "").toUpperCase().trim();
-    const cleanPassword = password ? password.toString() : "";
-
-    if (cleanPassword.length < 4) {
-      throw new Error("Mật khẩu đăng ký phải chứa tối thiểu 4 ký tự!");
     }
 
     const data = sheet.getDataRange().getDisplayValues();
@@ -317,20 +393,21 @@ function registerUser(mail, name, password) {
 
     const hashedPassword = hashPassword_(cleanPassword);
     const nextRow = sheet.getLastRow() + 1;
-    sheet.getRange(nextRow, 1, 1, 5).setNumberFormat("@").setValues([[
-      targetMail, targetName, hashedPassword, "PENDING", "USER"
-    ]]);
+    sheet
+      .getRange(nextRow, 1, 1, 5)
+      .setNumberFormat("@")
+      .setValues([[targetMail, targetName, hashedPassword, "PENDING", "USER"]]);
 
     try {
       const ablyUrl = "https://rest.ably.io/channels/bcons_notification/messages";
       const ablyPayload = {
-        "name": "new_registration",
-        "data": { "mail": targetMail, "name": targetName }
+        name: "new_registration",
+        data: { mail: targetMail, name: targetName }
       };
       UrlFetchApp.fetch(ablyUrl, {
         method: "POST",
         headers: {
-          "Authorization": "Basic " + Utilities.base64Encode(ABLY_API_KEY),
+          Authorization: "Basic " + Utilities.base64Encode(ABLY_API_KEY),
           "Content-Type": "application/json"
         },
         payload: JSON.stringify(ablyPayload),
@@ -379,21 +456,30 @@ function requestPasswordResetOtp(mail) {
     throw new Error("Bạn đã yêu cầu mã xác thực quá 3 lần. Vui lòng thử lại sau 15 phút!");
   }
 
-  const response = Sheets.Spreadsheets.Values.get(SHEET_ID, "User_Registry!A2:E", {
-    valueRenderOption: "UNFORMATTED_VALUE"
-  });
-  const data = response.values || [];
-
   let matched = false;
   let uName = "";
   let uStatus = "";
 
-  for (let i = 0; i < data.length; i++) {
-    if ((data[i][0] || "").toString().toLowerCase().trim() === targetMail) {
+  if (isSupabaseDbEnabled_()) {
+    const userRow = sbGetUserByEmail_(targetMail);
+    if (userRow) {
       matched = true;
-      uName = (data[i][1] || "").toString().toUpperCase().trim();
-      uStatus = (data[i][3] || "PENDING").toString().toUpperCase().trim();
-      break;
+      uName = (userRow.name || "").toString().toUpperCase().trim();
+      uStatus = (userRow.status || "PENDING").toString().toUpperCase().trim();
+    }
+  } else {
+    const response = Sheets.Spreadsheets.Values.get(SHEET_ID, "User_Registry!A2:E", {
+      valueRenderOption: "UNFORMATTED_VALUE"
+    });
+    const data = response.values || [];
+
+    for (let i = 0; i < data.length; i++) {
+      if ((data[i][0] || "").toString().toLowerCase().trim() === targetMail) {
+        matched = true;
+        uName = (data[i][1] || "").toString().toUpperCase().trim();
+        uStatus = (data[i][3] || "PENDING").toString().toUpperCase().trim();
+        break;
+      }
     }
   }
 
@@ -433,6 +519,40 @@ function requestPasswordResetOtp(mail) {
 }
 
 function updateUserPasswordInSheet_(targetMail, newPassword, currentPassword = null) {
+  if (isSupabaseDbEnabled_()) {
+    const userRow = sbGetUserByEmail_(targetMail);
+    if (!userRow) {
+      throw new Error("Email này chưa được đăng ký trong hệ thống!");
+    }
+    const storedPassword = (userRow.pass_hash || "").toString();
+    const uStatus = (userRow.status || "PENDING").toString().toUpperCase().trim();
+    if (uStatus !== "ACTIVE") {
+      throw new Error("Tài khoản đang chờ phê duyệt hoặc đã bị khóa, không thể đổi mật khẩu!");
+    }
+
+    const cache = CacheService.getScriptCache();
+    if (currentPassword !== null) {
+      const failKey = "CHANGE_PASS_FAIL_" + targetMail;
+      const failCount = parseInt(cache.get(failKey) || "0", 10);
+      if (failCount >= 5) {
+        throw new Error("Nhập sai mật khẩu hiện tại quá 5 lần. Vui lòng thử lại sau 10 phút!");
+      }
+
+      const check = verifyPassword_(currentPassword, storedPassword);
+      if (!check.matched) {
+        const nextFails = failCount + 1;
+        cache.put(failKey, String(nextFails), 600);
+        throw new Error(`Mật khẩu hiện tại không đúng! (Còn ${Math.max(0, 5 - nextFails)} lần thử)`);
+      }
+      cache.remove(failKey);
+    }
+
+    const hashed = hashPassword_(newPassword);
+    sbUpdateUser_(targetMail, { pass_hash: hashed });
+    cache.remove("LOGIN_FAIL_" + targetMail);
+    return;
+  }
+
   const ss = SpreadsheetApp.openById(SHEET_ID);
   const sheet = ss.getSheetByName("User_Registry");
   if (!sheet) throw new Error("Hệ thống chưa khởi tạo danh sách tài khoản!");
@@ -606,119 +726,142 @@ function resetPasswordByCredentials(mail, currentPassword, newPassword) {
  */
 function getSystemData(token) {
   if (token) {
-    try { authenticateAndGetName(token); } catch(e) {}
+    try {
+      authenticateAndGetName(token);
+    } catch (e) {}
   }
+
+  const useSbDb = isSupabaseDbEnabled_();
+  const useSbCalc = isSupabaseCalcEnabled_();
+  const baseRanges = ["DATABCONS!A3:B", "DATAGOITHAU!B12:T", "DATAGOITHAU!N3:N", "DATANTP!C3:D"];
+  if (!useSbCalc) baseRanges.push("X!A4:V");
+  const ranges = useSbDb ? baseRanges : ["User_Registry!A2:E"].concat(baseRanges);
 
   // Đã loại bỏ SO HDTCXD BCONS - NTP!B3:V để triệt tiêu thời gian quét hàng nghìn dòng không dùng
   const response = Sheets.Spreadsheets.Values.batchGet(SHEET_ID, {
-    ranges: [
-      "User_Registry!A2:E",
-      "DATABCONS!A3:B",
-      "DATAGOITHAU!B12:T",
-      "DATAGOITHAU!N3:N",
-      "DATANTP!C3:D",
-      "X!A4:V"
-    ],
+    ranges: ranges,
     valueRenderOption: "UNFORMATTED_VALUE",
     dateTimeRenderOption: "FORMATTED_STRING"
   });
 
   const valueRanges = response.valueRanges || [];
-  const userRegistryData = valueRanges[0]?.values || [];
-  const dataBcons = valueRanges[1]?.values || [];
-  const dataGoiThau = valueRanges[2]?.values || [];
-  const dataWarranty = valueRanges[3]?.values || [];
-  const dataNTP = valueRanges[4]?.values || [];
-  const dataX = valueRanges[5]?.values || [];
+  const offset = useSbDb ? 0 : 1;
+  const userRegistryData = useSbDb ? [] : valueRanges[0]?.values || [];
+  const dataBcons = valueRanges[offset]?.values || [];
+  const dataGoiThau = valueRanges[offset + 1]?.values || [];
+  const dataWarranty = valueRanges[offset + 2]?.values || [];
+  const dataNTP = valueRanges[offset + 3]?.values || [];
+  const dataX = useSbCalc ? [] : valueRanges[offset + 4]?.values || [];
 
   // 1. LẤY DANH SÁCH USER CHỜ PHÊ DUYỆT (PENDING)
-  const pendingUsers = [];
-  userRegistryData.forEach(row => {
-    const uMail = (row[0] || "").toString().toLowerCase().trim();
-    const uName = (row[1] || "").toString().toUpperCase().trim();
-    const uStatus = row[3] ? row[3].toString().toUpperCase().trim() : "PENDING";
-    if (uMail && uStatus === "PENDING") {
-      pendingUsers.push({ mail: uMail, name: uName });
-    }
-  });
+  let pendingUsers = [];
+  if (useSbDb) {
+    pendingUsers = sbGetPendingUsers_();
+  } else {
+    userRegistryData.forEach((row) => {
+      const uMail = (row[0] || "").toString().toLowerCase().trim();
+      const uName = (row[1] || "").toString().toUpperCase().trim();
+      const uStatus = row[3] ? row[3].toString().toUpperCase().trim() : "PENDING";
+      if (uMail && uStatus === "PENDING") {
+        pendingUsers.push({ mail: uMail, name: uName });
+      }
+    });
+  }
 
   // 2. LẤY DATA DỰ ÁN CHO HỢP ĐỒNG (TỪ DATABCONS)
   const reversedBcons = [...dataBcons].reverse();
-  const projectHD = reversedBcons.map(r => {
-    if (!r[0]) return null;
-    return {
-      display: r[0].toString().trim(),
-      searchString: r[1] ? `${r[0]} | ${r[1]}`.trim() : r[0].toString().trim()
-    };
-  }).filter(i => i && i.display);
+  const projectHD = reversedBcons
+    .map((r) => {
+      if (!r[0]) return null;
+      return {
+        display: r[0].toString().trim(),
+        searchString: r[1] ? `${r[0]} | ${r[1]}`.trim() : r[0].toString().trim()
+      };
+    })
+    .filter((i) => i && i.display);
 
   // 3. LẤY DATA GÓI THẦU & BẢO HÀNH
-  const packHD = dataGoiThau.filter(r => r[18] && r[18].toString().trim() !== "").map(r => ({
-    searchString: r[18].toString().trim(),
-    category: r[0] ? r[0].toString().trim() : ""
-  }));
-  const warrantyHD = dataWarranty.map(r => r[0]).filter(Boolean).map(v => v.toString().trim());
+  const packHD = dataGoiThau
+    .filter((r) => r[18] && r[18].toString().trim() !== "")
+    .map((r) => ({
+      searchString: r[18].toString().trim(),
+      category: r[0] ? r[0].toString().trim() : ""
+    }));
+  const warrantyHD = dataWarranty
+    .map((r) => r[0])
+    .filter(Boolean)
+    .map((v) => v.toString().trim());
 
   // 4. LẤY DATA NHÀ THẦU
-  const contractorHD = dataNTP.map(r => {
-    if (!r[0]) return null;
-    return {
-      display: r[0].toString().trim(),
-      searchString: r[1] ? `${r[1]} | ${r[0]}`.trim() : r[0].toString().trim()
-    };
-  }).filter(i => i && i.display);
+  const contractorHD = dataNTP
+    .map((r) => {
+      if (!r[0]) return null;
+      return {
+        display: r[0].toString().trim(),
+        searchString: r[1] ? `${r[1]} | ${r[0]}`.trim() : r[0].toString().trim()
+      };
+    })
+    .filter((i) => i && i.display);
 
-  // 5. LẤY DATA PHỤ LỤC (BẢNG X) - Xử lý an toàn fallback giá trị Cột C hoặc Cột D
-  const field0PL = dataX.map(r => {
-    const valA = (r[0] || "").toString().trim();
-    if (!valA) return null;
-    const scanRaw = (r[15] || "").toString().trim();
-    let strDate = (r[7] || "").toString().trim();
+  // 5. LẤY DATA PHỤ LỤC (Supabase Edge Function hoặc BẢNG X) - fallback Cột C hoặc Cột D
+  const field0PL = useSbCalc
+    ? (callEdgeFunction_("calc-contracts-summary", { mode: "list" }) || {}).field0 || []
+    : dataX
+        .map((r) => {
+          const valA = (r[0] || "").toString().trim();
+          if (!valA) return null;
+          const scanRaw = (r[15] || "").toString().trim();
+          let strDate = (r[7] || "").toString().trim();
 
-    // Ưu tiên Cột C (r[2]), nếu rỗng lấy Cột D (r[3])
-    const rawValC = (r[2] !== undefined && r[2] !== null) ? r[2].toString().trim() : "";
-    const rawValD = (r[3] !== undefined && r[3] !== null) ? r[3].toString().trim() : "";
-    const effectiveValue = rawValC !== "" ? rawValC : rawValD;
+          // Ưu tiên Cột C (r[2]), nếu rỗng lấy Cột D (r[3])
+          const rawValC = r[2] !== undefined && r[2] !== null ? r[2].toString().trim() : "";
+          const rawValD = r[3] !== undefined && r[3] !== null ? r[3].toString().trim() : "";
+          const effectiveValue = rawValC !== "" ? rawValC : rawValD;
 
-    return {
-      maHD: valA,
-      display: `${valA} | ${(r[6] || "").toString().trim()} | ${effectiveValue}`,
-      note: (r[1] || "").toString().trim(),
-      searchK: (r[10] || "").toString().trim(), 
-      dateH: strDate, 
-      packageI: (r[1] || "").toString().trim(),
-      valueK: effectiveValue,
-      searchM: (r[12] || "").toString().trim(),
-      transferred: (r[14] || "").toString().trim() !== "",
-      scanId: scanRaw, 
-      fileName: scanRaw.includes("|") ? scanRaw.split(";;")[0].split("|")[1].trim() : "", 
-      c: effectiveValue,
-      hasQ: (r[16] || "").toString().trim().toLowerCase() === "x",
-      hasR: (r[17] || "").toString().trim().toLowerCase() === "x",
-      hasS: (r[18] || "").toString().trim().toLowerCase() === "x"
-    };
-  }).filter(Boolean);
+          return {
+            maHD: valA,
+            display: `${valA} | ${(r[6] || "").toString().trim()} | ${effectiveValue}`,
+            note: (r[1] || "").toString().trim(),
+            searchK: (r[10] || "").toString().trim(),
+            dateH: strDate,
+            packageI: (r[1] || "").toString().trim(),
+            valueK: effectiveValue,
+            searchM: (r[12] || "").toString().trim(),
+            transferred: (r[14] || "").toString().trim() !== "",
+            scanId: scanRaw,
+            fileName: scanRaw.includes("|") ? scanRaw.split(";;")[0].split("|")[1].trim() : "",
+            c: effectiveValue,
+            hasQ: (r[16] || "").toString().trim().toLowerCase() === "x",
+            hasR: (r[17] || "").toString().trim().toLowerCase() === "x",
+            hasS: (r[18] || "").toString().trim().toLowerCase() === "x"
+          };
+        })
+        .filter(Boolean);
 
   return {
     hd: { project: projectHD, pack: packHD, warranty: warrantyHD, contractor: contractorHD },
     pl: { field0: field0PL },
-    pendingUsers: pendingUsers, 
+    pendingUsers: pendingUsers,
     currentUserRole: GLOBAL_STAFF_ROLE ? GLOBAL_STAFF_ROLE.toUpperCase().trim() : "USER"
   };
 }
-
 
 /**
  * ĐỊNH TUYẾN WEB APP API
  */
 function doPost(e) {
-  if (!e || !e.postData) return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "No post data" })).setMimeType(ContentService.MimeType.JSON);
-  
+  if (!e || !e.postData)
+    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "No post data" })).setMimeType(
+      ContentService.MimeType.JSON
+    );
+
   let request;
   try {
     request = JSON.parse(e.postData.contents);
   } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "JSON Parse error" })).setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(
+      JSON.stringify({ status: "error", message: "JSON Parse error" })
+    ).setMimeType(ContentService.MimeType.JSON);
   }
 
   const { action, data: payload, token } = request;
@@ -733,87 +876,105 @@ function doPost(e) {
 
   if (!publicActions.includes(action)) {
     try {
-      authenticateAndGetName(token); 
+      authenticateAndGetName(token);
     } catch (authError) {
-      return ContentService.createTextOutput(JSON.stringify({ status: "error", message: authError.message })).setMimeType(ContentService.MimeType.JSON);
+      return ContentService.createTextOutput(
+        JSON.stringify({ status: "error", message: authError.message })
+      ).setMimeType(ContentService.MimeType.JSON);
     }
   } else {
     if (token) {
-      try { authenticateAndGetName(token); } catch (ignored) {}
+      try {
+        authenticateAndGetName(token);
+      } catch (ignored) {}
     }
   }
 
   const routes = {
-    "loginUser": () => loginUser(payload?.mail, payload?.password),
-    "registerUser": () => registerUser(payload?.mail, payload?.name, payload?.password),
-    "requestPasswordResetOtp": () => requestPasswordResetOtp(payload?.mail),
-    "resetPasswordWithOtp": () => resetPasswordWithOtp(payload?.mail, payload?.otp, payload?.newPassword),
-    "resetPasswordByCredentials": () => resetPasswordByCredentials(payload?.mail, payload?.currentPassword, payload?.newPassword),
-    "changePassword": () => changePassword(token, payload?.currentPassword, payload?.newPassword),
-    "batchRequest": () => apiDispatcher(payload),
-    "getSystemData": () => getSystemData(),
-    "getActiveProjectFolders_Backend": () => getActiveProjectFolders_Backend(),
-    "handleFullExportProcess_HD": () => handleFullExportProcess_HD(payload),
-    "handleFullExportProcess_TB": () => handleFullExportProcess_TB(payload),
-    "writeToSheetAndExportDoc_PL": () => writeToSheetAndExportDoc_PL(payload),
-    "updateContractData_PL": () => updateContractData_PL(payload?.[0], payload?.[1], payload?.[2]),
-    "updateTransferStatus_PL": () => updateTransferStatus_PL(payload?.[0], payload?.[1], payload?.[2]),
-    "exportToNewSpreadsheet_PL": () => exportToNewSpreadsheet_PL(payload),
-    "deleteContractRow_Backend": () => deleteContractRow_Backend(payload),
-    "uploadScanToDrive": () => uploadScanToDrive(payload?.[0], payload?.[1], payload?.[2]),
-    "getScanUploadSession_Backend": () => getScanUploadSession_Backend(payload?.[0], payload?.[1], payload?.[2], payload?.[3], payload?.[4]),
-    "finalizeScanUpload_Backend": () => finalizeScanUpload_Backend(payload?.[0], payload?.[1], payload?.[2], payload?.[3]),
-    "deleteScanFilePermanently": () => deleteScanFilePermanently(payload?.[0], payload?.[1]),
-    "getMindmapData": () => getMindmapData(payload),
-    "getTasksByFileId": () => getTasksByFileId(payload),
-    "getAllTasksByProject": () => getAllTasksByProject(payload),
-    "updateTasksOrderBackend": () => updateTasksOrderBackend(payload?.[0], payload?.[1], payload?.[2]),
-    "getFileBase64ForAI": () => getFileBase64ForAI(payload),
-    "getDriveFileStreamInfo_Backend": () => getDriveFileStreamInfo_Backend(payload),
-    "extractDataOnly": () => extractDataOnly(payload?.[0], payload?.[1], payload?.[2]),
-    "extractDataFromImages": () => extractDataFromImages(payload?.[0], payload?.[1]),
-    "batchAddTasksBackend": () => batchAddTasksBackend(payload?.[0], payload?.[1], payload?.[2], payload?.[3]),
-    "approveUser_InApp": () => approveUser_InApp(payload), 
-    "getDrawingUploadSession_Backend": () => getDrawingUploadSession_Backend(payload),
-    "renameAndRouteDrawingFile_Backend": () => renameAndRouteDrawingFile_Backend(payload),
-    "deleteDrawingFileAndTasks_Backend": () => deleteDrawingFileAndTasks_Backend(payload),
-    "syncDrawingsToSheet_Backend": () => syncDrawingsToSheet_Backend(payload),
-    "getProjectDrawingFullData": () => getProjectDrawingFullData(payload),
-    "rejectUser_InApp": () => rejectUser_InApp(payload),
+    loginUser: () => loginUser(payload?.mail, payload?.password),
+    registerUser: () => registerUser(payload?.mail, payload?.name, payload?.password),
+    requestPasswordResetOtp: () => requestPasswordResetOtp(payload?.mail),
+    resetPasswordWithOtp: () => resetPasswordWithOtp(payload?.mail, payload?.otp, payload?.newPassword),
+    resetPasswordByCredentials: () =>
+      resetPasswordByCredentials(payload?.mail, payload?.currentPassword, payload?.newPassword),
+    changePassword: () => changePassword(token, payload?.currentPassword, payload?.newPassword),
+    batchRequest: () => apiDispatcher(payload),
+    getSystemData: () => getSystemData(),
+    getActiveProjectFolders_Backend: () => getActiveProjectFolders_Backend(),
+    handleFullExportProcess_HD: () => handleFullExportProcess_HD(payload),
+    handleFullExportProcess_TB: () => handleFullExportProcess_TB(payload),
+    writeToSheetAndExportDoc_PL: () => writeToSheetAndExportDoc_PL(payload),
+    updateContractData_PL: () => updateContractData_PL(payload?.[0], payload?.[1], payload?.[2]),
+    updateTransferStatus_PL: () => updateTransferStatus_PL(payload?.[0], payload?.[1], payload?.[2]),
+    exportToNewSpreadsheet_PL: () => exportToNewSpreadsheet_PL(payload),
+    deleteContractRow_Backend: () => deleteContractRow_Backend(payload),
+    uploadScanToDrive: () => uploadScanToDrive(payload?.[0], payload?.[1], payload?.[2]),
+    getScanUploadSession_Backend: () =>
+      getScanUploadSession_Backend(payload?.[0], payload?.[1], payload?.[2], payload?.[3], payload?.[4]),
+    finalizeScanUpload_Backend: () =>
+      finalizeScanUpload_Backend(payload?.[0], payload?.[1], payload?.[2], payload?.[3]),
+    deleteScanFilePermanently: () => deleteScanFilePermanently(payload?.[0], payload?.[1]),
+    getMindmapData: () => getMindmapData(payload),
+    getTasksByFileId: () => getTasksByFileId(payload),
+    getAllTasksByProject: () => getAllTasksByProject(payload),
+    updateTasksOrderBackend: () => updateTasksOrderBackend(payload?.[0], payload?.[1], payload?.[2]),
+    getFileBase64ForAI: () => getFileBase64ForAI(payload),
+    getDriveFileStreamInfo_Backend: () => getDriveFileStreamInfo_Backend(payload),
+    extractDataOnly: () => extractDataOnly(payload?.[0], payload?.[1], payload?.[2]),
+    extractDataFromImages: () => extractDataFromImages(payload?.[0], payload?.[1]),
+    batchAddTasksBackend: () => batchAddTasksBackend(payload?.[0], payload?.[1], payload?.[2], payload?.[3]),
+    approveUser_InApp: () => approveUser_InApp(payload),
+    getDrawingUploadSession_Backend: () => getDrawingUploadSession_Backend(payload),
+    renameAndRouteDrawingFile_Backend: () => renameAndRouteDrawingFile_Backend(payload),
+    deleteDrawingFileAndTasks_Backend: () => deleteDrawingFileAndTasks_Backend(payload),
+    syncDrawingsToSheet_Backend: () => syncDrawingsToSheet_Backend(payload),
+    getProjectDrawingFullData: () => getProjectDrawingFullData(payload),
+    rejectUser_InApp: () => rejectUser_InApp(payload),
     // ROUTE ĐIỀU PHỐI CHO BCONS VIEWER
-    "getDriveCacheFast": () => getDriveCacheFast(payload?.[0] || payload?.fileId, payload?.[1] || payload?.fileName),
-    "saveDriveCacheFast": () => saveDriveCacheFast(payload?.[0] || payload?.fileId, payload?.[1] || payload?.fileName, payload?.[2] || payload?.jsonDataString),
-    "callCloudVisionApiBatch": () => callCloudVisionApiBatch(Array.isArray(payload) ? payload : (payload?.images || payload)),
-    "getPdfBase64Fast": () => getPdfBase64Fast(Array.isArray(payload) ? payload[0] : (payload?.fileId || payload)),
-    "getPdfBase64Chunk": () => getPdfBase64Chunk(payload?.[0] || payload?.fileId, payload?.[1] || payload?.chunkIndex),
-    "getDriveAccessToken": () => getDriveAccessToken(),
-    "makeFilePublicAndGetLink": () => makeFilePublicAndGetLink(Array.isArray(payload) ? payload[0] : (payload?.fileId || payload)),
-    "markScanDigitized_PL": () => markScanDigitized_PL(payload),
-    "overwritePdfFile_Backend": () => overwritePdfFile_Backend(payload?.[0], payload?.[1]),
-    "getPdfOverwriteSession_Backend": () => getPdfOverwriteSession_Backend(payload?.[0], payload?.[1], payload?.[2]),
-    "getPl01IndexMeta": () => getPl01IndexMeta(),
-    "getPl01IndexByYear": () => getPl01IndexByYear(Array.isArray(payload) ? payload[0] : (payload?.year || payload)),
-    "backfillPl01IndexFromDrive": () => {
+    getDriveCacheFast: () => getDriveCacheFast(payload?.[0] || payload?.fileId, payload?.[1] || payload?.fileName),
+    saveDriveCacheFast: () =>
+      saveDriveCacheFast(
+        payload?.[0] || payload?.fileId,
+        payload?.[1] || payload?.fileName,
+        payload?.[2] || payload?.jsonDataString
+      ),
+    callCloudVisionApiBatch: () =>
+      callCloudVisionApiBatch(Array.isArray(payload) ? payload : payload?.images || payload),
+    getPdfBase64Fast: () => getPdfBase64Fast(Array.isArray(payload) ? payload[0] : payload?.fileId || payload),
+    getPdfBase64Chunk: () => getPdfBase64Chunk(payload?.[0] || payload?.fileId, payload?.[1] || payload?.chunkIndex),
+    getDriveAccessToken: () => getDriveAccessToken(),
+    makeFilePublicAndGetLink: () =>
+      makeFilePublicAndGetLink(Array.isArray(payload) ? payload[0] : payload?.fileId || payload),
+    markScanDigitized_PL: () => markScanDigitized_PL(payload),
+    overwritePdfFile_Backend: () => overwritePdfFile_Backend(payload?.[0], payload?.[1]),
+    getPdfOverwriteSession_Backend: () => getPdfOverwriteSession_Backend(payload?.[0], payload?.[1], payload?.[2]),
+    getPl01IndexMeta: () => getPl01IndexMeta(),
+    getPl01IndexByYear: () => getPl01IndexByYear(Array.isArray(payload) ? payload[0] : payload?.year || payload),
+    backfillPl01IndexFromDrive: () => {
       if (GLOBAL_STAFF_ROLE !== "ADMIN") {
         throw new Error("BẢO MẬT: Chỉ ADMIN mới có quyền chạy Backfill Index!");
       }
       return backfillPl01IndexFromDrive(payload);
     },
-    "removeFileFromPl01Index": () => {
+    removeFileFromPl01Index: () => {
       if (GLOBAL_STAFF_ROLE !== "ADMIN") {
         throw new Error("BẢO MẬT: Chỉ ADMIN mới có quyền chỉnh sửa Index!");
       }
       return removeFileFromPl01Index_Viewer_(payload?.fileId, payload?.maHD, payload?.rawDate);
-    },
+    }
   };
 
   try {
     if (!routes[action]) throw new Error(`Action '${action}' not found in Backend Routing.`);
     const result = routes[action]();
-    return ContentService.createTextOutput(JSON.stringify({ status: "success", data: result })).setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(JSON.stringify({ status: "success", data: result })).setMimeType(
+      ContentService.MimeType.JSON
+    );
   } catch (error) {
     console.error(`[API ERROR] Action: ${action} | Msg: ${error.message}`);
-    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: error.message || error.toString() })).setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(
+      JSON.stringify({ status: "error", message: error.message || error.toString() })
+    ).setMimeType(ContentService.MimeType.JSON);
   }
 }
 
@@ -836,13 +997,13 @@ function apiDispatcher(payload) {
     const params = request.params || [];
     try {
       switch (action) {
-        case 'getSystemData':
+        case "getSystemData":
           results[key] = getSystemData();
           break;
-        case 'getActiveProjectFolders':
+        case "getActiveProjectFolders":
           results[key] = getActiveProjectFolders_Backend();
           break;
-        case 'getLatestTBNo':
+        case "getLatestTBNo":
           results[key] = getLatestContractNumber_TB();
           break;
         default:
@@ -873,6 +1034,15 @@ function keepSystemWarm_Trigger() {
   } catch (e) {
     console.warn("[Keep-Warm Failed]: " + e.message);
   }
+
+  try {
+    const sbCfg = getSupabaseConfig_();
+    if (sbCfg.edgeBaseUrl && sbCfg.internalApiKey) {
+      callEdgeFunction_("health", {});
+    }
+  } catch (sbErr) {
+    console.warn("[Keep-Warm Supabase Failed]: " + sbErr.message);
+  }
 }
 
 /**
@@ -880,7 +1050,8 @@ function keepSystemWarm_Trigger() {
  */
 function getDriveFileStreamInfo_Backend(fileId) {
   return {
-    downloadUrl: "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(fileId) + "?alt=media&supportsAllDrives=true",
+    downloadUrl:
+      "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(fileId) + "?alt=media&supportsAllDrives=true",
     token: getServiceAccountReadOnlyToken_()
   };
 }
