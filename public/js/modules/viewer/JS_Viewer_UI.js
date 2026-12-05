@@ -469,6 +469,66 @@
         if (txtLayer) txtLayer.remove();
     }
 
+    function clearWrapperRenderResources(wrapper) {
+        if (!wrapper) return;
+        removeTextLayerFromWrapper(wrapper);
+        const canvas = wrapper.querySelector("canvas.page-img");
+        if (canvas) {
+            if (canvas.width > 0 || canvas.height > 0) {
+                canvas.width = 0;
+                canvas.height = 0;
+            }
+            delete canvas.dataset.renderedScale;
+        }
+    }
+
+    function clearViewportCanvases(vp) {
+        if (!vp) return;
+        vp.querySelectorAll("canvas").forEach((c) => {
+            c.width = 0;
+            c.height = 0;
+            delete c.dataset.renderedScale;
+        });
+    }
+
+    function enforceCanvasMemoryBudget(container, protectWrapper = null) {
+        if (!container || !S.currentManifest) return;
+        const isMobile = Boolean(U.isConstrainedMobile && U.isConstrainedMobile());
+        const maxRendered = isMobile ? 5 : 14;
+        const wrappers = Array.from(container.querySelectorAll(".page-wrapper"));
+        const viewMid = container.scrollTop + container.clientHeight / 2;
+        const rendered = [];
+
+        for (let i = 0; i < wrappers.length; i++) {
+            const w = wrappers[i];
+            const c = w.querySelector("canvas.page-img");
+            if (c && c.dataset.renderedScale) {
+                const wMid = w.offsetTop + w.offsetHeight / 2;
+                rendered.push({ wrapper: w, dist: Math.abs(wMid - viewMid) });
+            }
+        }
+
+        if (rendered.length <= maxRendered) return;
+
+        rendered.sort((a, b) => b.dist - a.dist);
+        const total = S.currentManifest.pages.length;
+        const appendixPage = S.currentManifest.appendixStartPage || total + 1;
+        let toEvict = rendered.length - maxRendered;
+
+        for (let i = 0; i < rendered.length && toEvict > 0; i++) {
+            const w = rendered[i].wrapper;
+            if (w === protectWrapper) continue;
+            const pageNum = parseInt(w.dataset.page, 10);
+            const isPinnedDesktop =
+                !isMobile &&
+                (w.dataset.page === "1" ||
+                    (appendixPage > 1 && pageNum >= appendixPage && pageNum <= appendixPage + 1));
+            if (isPinnedDesktop) continue;
+            clearWrapperRenderResources(w);
+            toEvict--;
+        }
+    }
+
     function getContainerFitWidth(container) {
         const panelEl = document.getElementById("pl-dock-preview-panel");
         const rawW =
@@ -532,7 +592,16 @@
         }
 
         const jumpInp = document.getElementById("jump-page-input");
-        const initialPage = targetPage !== null ? targetPage : (jumpInp ? parseInt(jumpInp.value, 10) : 1) || 1;
+        let pendingPl01Page = null;
+        if (targetPage === null && S.pendingPl01Context) {
+            const ctx = S.pendingPl01Context;
+            const firstBest =
+                Array.isArray(ctx.groups) && ctx.groups[0] ? ctx.groups[0].bestPage || ctx.groups[0].firstPage : 0;
+            pendingPl01Page = firstBest || ctx.apStart || null;
+        }
+        const rawInitialPage =
+            targetPage !== null ? targetPage : pendingPl01Page || (jumpInp ? parseInt(jumpInp.value, 10) : 1) || 1;
+        const initialPage = Math.max(1, Math.min(totalPages, parseInt(rawInitialPage, 10) || 1));
         const firstWrapper = fragment.querySelector("#page-wrapper-" + initialPage) || fragment.children[0];
 
         if (firstWrapper) {
@@ -665,14 +734,12 @@
             }
         }
 
+        const isMobile = Boolean(U.isConstrainedMobile && U.isConstrainedMobile());
         const wrappers = Array.from(container.querySelectorAll(".page-wrapper"));
-        if (appendixPage >= 1 && appendixPage <= totalPages) {
-            const headEnd = Math.min(totalPages, appendixPage + 5);
+        if (!isMobile && appendixPage >= 1 && appendixPage <= totalPages) {
+            const headEnd = Math.min(totalPages, appendixPage + 2);
             for (let i = appendixPage - 1; i < headEnd; i++) {
                 enqueueBgPage(priorityPl01Pages, wrappers[i]);
-            }
-            for (let i = headEnd; i < totalPages; i++) {
-                enqueueBgPage(nearViewBgPages, wrappers[i]);
             }
         }
 
@@ -706,20 +773,16 @@
                         removeFromQueue(urgentBgPages, wrapper);
                         removeFromQueue(nearViewBgPages, wrapper);
                         const pageNum = parseInt(wrapper.dataset.page, 10);
-                        const isPinnedPl01 = appendixPage > 1 && pageNum >= appendixPage && pageNum <= appendixPage + 1;
-                        if (!S.scrollLock && wrapper.dataset.page !== "1" && !isPinnedPl01) {
-                            removeTextLayerFromWrapper(wrapper);
-                            if (canvas.dataset.renderedScale) {
-                                canvas.width = 1;
-                                canvas.height = 1;
-                                delete canvas.dataset.renderedScale;
-                            }
+                        const isPinnedPl01 =
+                            !isMobile && appendixPage > 1 && pageNum >= appendixPage && pageNum <= appendixPage + 1;
+                        if (!S.scrollLock && (isMobile || (wrapper.dataset.page !== "1" && !isPinnedPl01))) {
+                            clearWrapperRenderResources(wrapper);
                         }
                     }
                 });
                 scheduleBgPump(0);
             },
-            { root: container, rootMargin: "1600px 0px" }
+            { root: container, rootMargin: isMobile ? "450px 0px" : "1200px 0px" }
         );
 
         wrappers.forEach((el) => S.pageObserver.observe(el));
@@ -830,11 +893,14 @@
         if (!vp) return;
 
         const vpRect = vp.getBoundingClientRect();
+        const isMobile = Boolean(U.isConstrainedMobile && U.isConstrainedMobile());
+        const nearMargin = isMobile ? 450 : 1200;
+        const evictMargin = isMobile ? 800 : 1800;
         const jobs = [];
 
         document.querySelectorAll(".page-wrapper").forEach((wrapper) => {
             const r = wrapper.getBoundingClientRect();
-            const isNearView = r.bottom >= vpRect.top - 1200 && r.top <= vpRect.bottom + 1200;
+            const isNearView = r.bottom >= vpRect.top - nearMargin && r.top <= vpRect.bottom + nearMargin;
             const canvas = wrapper.querySelector("canvas.page-img");
             if (!canvas) return;
             const targetPdfPage = parseInt(wrapper.dataset.pdfPage || wrapper.dataset.page, 10);
@@ -846,22 +912,18 @@
                     const viewMid = (vpRect.top + vpRect.bottom) / 2;
                     jobs.push({ canvas: canvas, targetPdfPage: targetPdfPage, dist: Math.abs(mid - viewMid) });
                 }
-            } else if (r.bottom < vpRect.top - 1800 || r.top > vpRect.bottom + 1800) {
+            } else if (r.bottom < vpRect.top - evictMargin || r.top > vpRect.bottom + evictMargin) {
                 const pageNum = parseInt(wrapper.dataset.page, 10);
                 const total = S.currentManifest.pages.length;
                 const appendixPage = S.currentManifest.appendixStartPage || total + 1;
                 const isPinnedPl01 =
+                    !isMobile &&
                     appendixPage > 1 &&
                     pageNum >= appendixPage &&
                     pageNum <= appendixPage + 1 &&
                     U.scalesEqual(canvas.dataset.renderedScale, S.currentScale);
-                if (wrapper.dataset.page !== "1" && !isPinnedPl01) {
-                    removeTextLayerFromWrapper(wrapper);
-                    if (canvas.dataset.renderedScale) {
-                        canvas.width = 1;
-                        canvas.height = 1;
-                        delete canvas.dataset.renderedScale;
-                    }
+                if (isMobile || (wrapper.dataset.page !== "1" && !isPinnedPl01)) {
+                    clearWrapperRenderResources(wrapper);
                 }
             }
         });
@@ -1027,12 +1089,15 @@
                     const rawDpr = window.devicePixelRatio || 1;
 
                     const displayScale = renderScale * pageFit * panelZoom;
-                    const sharpBoost = Math.min(Math.max(rawDpr, 1.4), 2.2);
+                    const isMobile = Boolean(U.isConstrainedMobile && U.isConstrainedMobile());
+                    const sharpBoost = isMobile
+                        ? Math.min(Math.max(rawDpr, 1.2), 1.75)
+                        : Math.min(Math.max(rawDpr, 1.4), 2.2);
                     let effectiveScale = displayScale * sharpBoost;
 
                     const vp1 = page.getViewport({ scale: 1.0, rotation: effectiveRot });
                     const maxPageDim = Math.max(vp1.width, vp1.height) || 842;
-                    const MAX_CANVAS_PX = 3200;
+                    const MAX_CANVAS_PX = isMobile ? 1800 : 3200;
                     if (maxPageDim * effectiveScale > MAX_CANVAS_PX) {
                         effectiveScale = MAX_CANVAS_PX / maxPageDim;
                     }
@@ -1075,32 +1140,24 @@
                             canvas.height = newH;
                             canvas.dataset.renderedScale = String(renderScale);
                             canvas.getContext("2d").drawImage(offscreenCanvas, 0, 0);
+                            offscreenCanvas.width = 0;
+                            offscreenCanvas.height = 0;
 
-                            if (U.scalesEqual(renderScale, S.cachedRenderScale)) {
+                            enforceCanvasMemoryBudget(canvas.closest("#viewport-container"), wrapperEl);
+
+                            if (!isMobile && U.scalesEqual(renderScale, S.cachedRenderScale)) {
                                 const idleSave = window.requestIdleCallback || ((cb) => setTimeout(cb, 80));
                                 idleSave(() => {
                                     if (
                                         myEpoch === S.currentSessionEpoch &&
                                         canvas.isConnected &&
+                                        canvas.width > 0 &&
+                                        canvas.height > 0 &&
                                         U.scalesEqual(canvas.dataset.renderedScale, renderScale)
                                     ) {
-                                        ST.savePageBitmap(
-                                            S.currentFileId,
-                                            targetPdfPage,
-                                            renderScale,
-                                            offscreenCanvas
-                                        ).finally(() => {
-                                            offscreenCanvas.width = 0;
-                                            offscreenCanvas.height = 0;
-                                        });
-                                    } else {
-                                        offscreenCanvas.width = 0;
-                                        offscreenCanvas.height = 0;
+                                        ST.savePageBitmap(S.currentFileId, targetPdfPage, renderScale, canvas);
                                     }
                                 });
-                            } else {
-                                offscreenCanvas.width = 0;
-                                offscreenCanvas.height = 0;
                             }
                             finishJob();
                         })
@@ -1936,6 +1993,7 @@
 
         const vp = document.getElementById("viewport-container");
         if (vp) {
+            clearViewportCanvases(vp);
             vp.style.visibility = "hidden";
             vp.innerHTML = "";
         }
@@ -2095,6 +2153,7 @@
             S.currentFileId = null;
             const vp = document.getElementById("viewport-container");
             if (vp) {
+                clearViewportCanvases(vp);
                 vp.innerHTML = "";
                 vp.style.visibility = "visible";
             }

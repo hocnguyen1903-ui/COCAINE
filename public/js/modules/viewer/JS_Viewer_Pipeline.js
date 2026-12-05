@@ -984,6 +984,7 @@
             U.updateLoaderProgress(96);
             const pdfByteLength = pdfData.byteLength;
             const pdfParsePromise = pdfjsLib.getDocument({ data: pdfData }).promise;
+            pdfData = null;
             pdfParsePromise.catch(() => {});
             if (S.transitionWaitPromise) {
                 await S.transitionWaitPromise;
@@ -1901,6 +1902,11 @@
 
         const vp = document.getElementById("viewport-container");
         if (vp) {
+            vp.querySelectorAll("canvas").forEach((c) => {
+                c.width = 0;
+                c.height = 0;
+                delete c.dataset.renderedScale;
+            });
             vp.style.visibility = "hidden";
             vp.innerHTML = "";
         }
