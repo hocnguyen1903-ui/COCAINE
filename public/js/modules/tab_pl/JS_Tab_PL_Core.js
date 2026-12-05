@@ -55,6 +55,136 @@ function syncField0Highlight_PL() {
     backdrop.scrollLeft = inp0.scrollLeft;
 }
 
+function normalizeField0Value_PL(val, cursorPos, opts) {
+    const str = String(val || "");
+    const pos = typeof cursorPos === "number" ? cursorPos : str.length;
+    const justTypedOp = Boolean(opts && opts.justTypedOp);
+    const isDelete = Boolean(opts && opts.isDelete);
+    let out = "";
+    let newCursor = -1;
+
+    let i = 0;
+    while (i < str.length) {
+        const ch = str[i];
+
+        if (/\s/.test(ch)) {
+            let j = i;
+            while (j < str.length && /\s/.test(str[j])) j++;
+
+            const prevChar = out.length > 0 ? out[out.length - 1] : "";
+            const prevIsOp = prevChar === "+" || prevChar === "|";
+            const nextChar = str[j];
+            const nextIsOp = nextChar === "+" || nextChar === "|";
+
+            let ws = str.slice(i, j);
+            if (nextIsOp || nextChar === "#") {
+                ws = out.length === 0 ? "" : "  ";
+            } else if (prevIsOp) {
+                if (nextChar !== undefined || !isDelete) {
+                    ws = "  ";
+                }
+            }
+
+            if (pos >= i && pos <= j && newCursor === -1) {
+                if (pos === j) {
+                    newCursor = out.length + ws.length;
+                } else if (pos === i && prevIsOp && justTypedOp) {
+                    newCursor = out.length + ws.length;
+                } else {
+                    newCursor = out.length + Math.min(pos - i, ws.length);
+                }
+            }
+
+            out += ws;
+            i = j;
+            continue;
+        }
+
+        if (ch === "+" || ch === "|") {
+            if (i === pos && newCursor === -1) {
+                newCursor = out.length;
+            }
+            if (out.length > 0 && !/\s/.test(out[out.length - 1])) {
+                out += "  ";
+            }
+            out += ch;
+
+            const nextCh = str[i + 1];
+            if (nextCh === undefined) {
+                if (justTypedOp) out += "  ";
+            } else if (!/\s/.test(nextCh)) {
+                out += "  ";
+            }
+            i++;
+            continue;
+        }
+
+        if (ch === "#") {
+            if (i === pos && newCursor === -1) {
+                newCursor = out.length;
+            }
+            if (out.length > 0 && !/\s/.test(out[out.length - 1])) {
+                out += "  ";
+            }
+            out += ch;
+            i++;
+            continue;
+        }
+
+        if (i === pos && newCursor === -1) {
+            newCursor = out.length;
+        }
+        out += ch;
+        i++;
+    }
+
+    if (newCursor === -1) {
+        newCursor = out.length;
+    }
+
+    return { value: out, cursor: newCursor };
+}
+
+function bindField0AutoSpace_PL(inp0) {
+    if (!inp0 || inp0._field0AutoSpaceBound) return;
+    inp0._field0AutoSpaceBound = true;
+
+    const applyNormalization = (justTypedOp) => {
+        const val = inp0.value || "";
+        const pos = typeof inp0.selectionStart === "number" ? inp0.selectionStart : val.length;
+        const res = normalizeField0Value_PL(val, pos, { justTypedOp, isDelete: false });
+
+        if (res.value !== val) {
+            inp0.value = res.value;
+            if (typeof inp0.setSelectionRange === "function") {
+                inp0.setSelectionRange(res.cursor, res.cursor);
+            }
+        } else if (justTypedOp && res.cursor !== pos && typeof inp0.setSelectionRange === "function") {
+            inp0.setSelectionRange(res.cursor, res.cursor);
+        }
+    };
+
+    inp0.addEventListener("input", (e) => {
+        if (e && e.isComposing) return;
+        const inputType = (e && e.inputType) || "";
+        if (inputType.startsWith("delete") || inputType === "historyUndo" || inputType === "historyRedo") {
+            return;
+        }
+
+        const data = e && typeof e.data === "string" ? e.data : "";
+        const justTypedOp = data === "+" || data === "|";
+        applyNormalization(justTypedOp);
+    });
+
+    inp0.addEventListener("compositionend", () => {
+        applyNormalization(false);
+    });
+
+    inp0.addEventListener("blur", () => {
+        applyNormalization(false);
+    });
+}
+
 function initTabPL() {
     setupLuxuryCalendar("#dateDisplay-pl", "dateDisplay-pl", () => updateContractNo_PL());
     setupLuxuryCalendar("#field9-pl", "field9-pl", () =>
@@ -77,6 +207,7 @@ function initTabPL() {
 
     const inp0 = document.getElementById("field0-pl");
     if (inp0) {
+        bindField0AutoSpace_PL(inp0);
         if (!inp0._field0HighlightBound) {
             inp0._field0HighlightBound = true;
             ["input", "compositionupdate", "scroll", "keyup", "click", "focus", "blur"].forEach((evt) => {
