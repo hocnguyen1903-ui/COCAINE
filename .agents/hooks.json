@@ -78,5 +78,27 @@
         "timeout": 15
       }
     ]
+  },
+  "notify-sound": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node notify-hook.js",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "ask_question",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node notify-hook.js",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
   }
 }
