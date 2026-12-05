@@ -1581,7 +1581,6 @@
                 });
 
                 const tierClass = g.pct === 100 ? "tier-100" : g.pct === 75 ? "tier-75" : "tier-50";
-                const scoreTitle = g.scorePct !== undefined ? `title="Độ khớp: ${g.scorePct}%"` : "";
                 const extraHTML =
                     g.extraLocations > 0
                         ? `<span class="pl01-extra-loc">(+${g.extraLocations} vị trí khác)</span>`
@@ -1596,7 +1595,7 @@
                 htmlParts.push(`
           <div class="pl01-variant-card" onclick="selectPl01VariantCard(${cardIdx})">
             <div class="pl01-card-row1">
-              <span class="pl01-tier-badge ${tierClass}" ${scoreTitle}>${g.pct}%</span>
+              <span class="pl01-tier-badge ${tierClass}">${g.pct}%</span>
               <span class="pl01-key-text">${escapePl01Html(g.displayKeyText || g.keyText)}</span>
               <span class="pl01-meta-text">Tr. ${g.bestPage || g.firstPage} (x${g.count})</span>
             </div>
@@ -1955,8 +1954,8 @@
         shouldDigitizeFile: function (fileName, maHD, fileId) {
             return BV.pipeline.shouldDigitizeDoc(fileName, fileId, maHD);
         },
-        prepareDigitizedUploadPdf: function (fileObj, onProgress, preloadedBuffer, targetMaHD) {
-            return BV.pipeline.prepareDigitizedUploadPdf(fileObj, onProgress, preloadedBuffer, targetMaHD);
+        prepareDigitizedUploadPdf: function (fileObj, onProgress, preloadedBuffer, targetMaHD, signal) {
+            return BV.pipeline.prepareDigitizedUploadPdf(fileObj, onProgress, preloadedBuffer, targetMaHD, signal);
         },
         commitDigitizedUploadCache: function (fileId, fileName, manifest, pdfBuffer) {
             return BV.pipeline.commitDigitizedUploadCache(fileId, fileName, manifest, pdfBuffer);

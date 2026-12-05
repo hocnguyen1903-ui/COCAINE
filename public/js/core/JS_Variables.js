@@ -231,15 +231,21 @@ document.addEventListener("DOMContentLoaded", () => {
             closeContextMenu_PL();
             closeEditPanel_PL();
             closeChecklist_PL();
-            closeScanPanel_PL();
+            if (document.getElementById("scan-panel-pl")?.classList.contains("active")) {
+                closeScanPanel_PL();
+            }
             if (typeof closeSearchGuide_PL === "function") closeSearchGuide_PL();
             if (typeof closeDataDeleteModal === "function") closeDataDeleteModal();
             if (typeof closeCancelTransferModal_PL === "function") closeCancelTransferModal_PL();
             if (typeof cancelDeleteScan_PL === "function") cancelDeleteScan_PL();
             if (typeof closeChangePasswordModal === "function") closeChangePasswordModal();
 
+            const hasOpenPanel =
+                document.getElementById("edit-panel-pl")?.classList.contains("active") ||
+                document.getElementById("transfer-panel-pl")?.classList.contains("active") ||
+                document.getElementById("scan-panel-pl")?.classList.contains("active");
             const list = document.getElementById("dropdown-field0-pl");
-            if (list) {
+            if (list && !hasOpenPanel) {
                 list.classList.remove("list-dashboard-locked");
                 list.style.filter = "none";
                 list.style.opacity = "1";

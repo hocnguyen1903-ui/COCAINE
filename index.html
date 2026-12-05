@@ -25,7 +25,7 @@
         <link rel="stylesheet" href="public/css/core/CSS_Components.css" />
 
         <!-- 2. MODULES CSS (Giao diện chuyên biệt từng Tab) -->
-        <link rel="stylesheet" href="public/css/modules/CSS_Tab_PL.css" />
+        <link rel="stylesheet" href="public/css/modules/CSS_Tab_PL.css?v=20261204e" />
         <link rel="stylesheet" href="public/css/modules/CSS_Viewer.css" />
         <link rel="stylesheet" href="public/css/modules/CSS_Drawing.css" />
 
@@ -289,7 +289,8 @@
                     style="font-size: 11.5px; color: #95a1af; cursor: pointer; text-decoration: underline"
                     onclick="toggleLoginMode()"
                 >
-                    Chưa có tài khoản? <span style="color: #ffba08; font-style: italic; font-weight: 400">Đăng ký ngay</span>
+                    Chưa có tài khoản?
+                    <span style="color: #ffba08; font-style: italic; font-weight: 400">Đăng ký ngay</span>
                 </div>
             </div>
         </div>
@@ -811,19 +812,22 @@
                         class="dropdown-container"
                         style="position: relative; z-index: 1000"
                     >
-                        <input
-                            type="text"
-                            name="field0-pl"
-                            id="field0-pl"
-                            placeholder="-- Search Contract Number --"
-                            onkeydown="
-                                masterKeyboardNav(event, 'dropdown-field0-pl', '.hoc-tooltip', 'field5-pl', (el) =>
-                                    selectField0_PL(el.getAttribute('data-display'))
-                                )
-                            "
-                            style="border-radius: 35px"
-                            autocomplete="off"
-                        />
+                        <div class="field0-highlight-wrap">
+                            <div id="field0-pl-backdrop" class="field0-highlight-backdrop" aria-hidden="true"></div>
+                            <input
+                                type="text"
+                                name="field0-pl"
+                                id="field0-pl"
+                                placeholder="-- Search Contract Number --"
+                                onkeydown="
+                                    masterKeyboardNav(event, 'dropdown-field0-pl', '.hoc-tooltip', 'field5-pl', (el) =>
+                                        selectField0_PL(el.getAttribute('data-display'))
+                                    )
+                                "
+                                style="border-radius: 35px"
+                                autocomplete="off"
+                            />
+                        </div>
 
                         <h1>SOẠN THẢO PHỤ LỤC HỢP ĐỒNG</h1>
 
@@ -1082,15 +1086,24 @@
                                 "
                             >
                                 <div id="sp-header-title" style="line-height: 1.4"></div>
-                                <button
-                                    type="button"
-                                    class="btn-close-x"
-                                    onclick="closeScanPanel_PL()"
-                                    style="margin-top: 2px"
-                                    title="Đóng (ESC)"
-                                >
-                                    <i class="bi bi-x-lg"></i>
-                                </button>
+                                <div class="scan-panel-header-actions">
+                                    <button
+                                        type="button"
+                                        id="btn-minimize-scan-pl"
+                                        class="btn-icon-minimize"
+                                        onclick="minimizeScanPanel_PL()"
+                                    >
+                                        <i class="bi bi-dash-lg"></i>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        id="btn-close-scan-pl"
+                                        class="btn-close-x"
+                                        onclick="closeScanPanel_PL()"
+                                    >
+                                        <i class="bi bi-x-lg"></i>
+                                    </button>
+                                </div>
                             </div>
 
                             <div style="padding: 15px 20px">
@@ -1226,6 +1239,7 @@
                             >
                                 <button
                                     type="button"
+                                    id="btn-cancel-scan-pl"
                                     class="btn-secondary-luxury"
                                     style="flex: 1; padding: 10px; border-radius: 6px; font-size: 11px"
                                     onclick="closeScanPanel_PL()"
@@ -1346,6 +1360,53 @@
                             Export File
                         </button>
                     </div>
+                </div>
+            </div>
+            <div
+                id="scan-floating-pill-pl"
+                class="scan-floating-pill"
+                style="display: none"
+                onclick="restoreScanPanel_PL()"
+            >
+                <div class="scan-pill-main">
+                    <button
+                        type="button"
+                        id="scan-pill-upload-btn"
+                        class="scan-pill-icon"
+                        onclick="triggerPillUpload_PL(event)"
+                    >
+                        <svg
+                            class="scan-pill-arrow-svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2.4"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        >
+                            <path class="pl-drop-chev-top" d="M6 11l6-6 6 6" />
+                            <path class="pl-drop-chev-bot" d="M6 18l6-6 6 6" />
+                        </svg>
+                    </button>
+                    <div class="scan-pill-info">
+                        <div id="scan-pill-title" class="scan-pill-title">0 FILES QUEUED</div>
+                        <div id="scan-pill-sub" class="scan-pill-sub">Click to restore</div>
+                    </div>
+                    <button
+                        type="button"
+                        id="scan-pill-close-btn"
+                        class="btn-close-x scan-pill-close"
+                        onclick="
+                            event.stopPropagation();
+                            closeScanPanel_PL();
+                        "
+                    >
+                        <i class="bi bi-x-lg"></i>
+                    </button>
+                </div>
+                <div id="scan-pill-progress-track" class="scan-pill-progress-track">
+                    <div id="scan-pill-progress-bar" class="scan-pill-progress-bar"></div>
                 </div>
             </div>
         </div>
@@ -3008,7 +3069,16 @@
                     style="color: #95a1af; font-size: 11px; margin-bottom: 20px; font-family: monospace"
                 ></div>
 
-                <div style="display: flex; flex-direction: column; gap: 14px; width: 100%; text-align: left; margin-bottom: 22px">
+                <div
+                    style="
+                        display: flex;
+                        flex-direction: column;
+                        gap: 14px;
+                        width: 100%;
+                        text-align: left;
+                        margin-bottom: 22px;
+                    "
+                >
                     <div style="display: flex; flex-direction: column; gap: 4px">
                         <div style="display: flex; justify-content: space-between; align-items: center">
                             <label style="line-height: 1; font-size: 11px; margin: 0"
@@ -3152,7 +3222,13 @@
                         type="button"
                         id="cpSubmitBtn"
                         class="submit-button"
-                        style="flex: 1.4; height: 40px; border-radius: 8px !important; font-size: 12px; font-weight: bold"
+                        style="
+                            flex: 1.4;
+                            height: 40px;
+                            border-radius: 8px !important;
+                            font-size: 12px;
+                            font-weight: bold;
+                        "
                         onclick="submitChangePassword()"
                     >
                         UPDATE PASSWORD
@@ -3162,24 +3238,24 @@
         </div>
 
         <!-- Core (Nạp Variables đầu tiên) -->
-        <script src="public/js/core/JS_Variables.js"></script>
+        <script src="public/js/core/JS_Variables.js?v=20261204"></script>
         <script src="public/js/core/JS_Utils.js"></script>
         <script src="public/js/core/JS_Core_API.js"></script>
 
         <!-- Modules -->
         <script src="public/js/modules/tab_hd/JS_Tab_HD.js"></script>
-        <script src="public/js/modules/tab_pl/JS_Tab_PL_Core.js"></script>
+        <script src="public/js/modules/tab_pl/JS_Tab_PL_Core.js?v=20261204h"></script>
         <script src="public/js/modules/tab_pl/JS_Tab_PL_Actions.js"></script>
-        <script src="public/js/modules/tab_pl/JS_Tab_PL_Files.js"></script>
+        <script src="public/js/modules/tab_pl/JS_Tab_PL_Files.js?v=20261204g"></script>
         <script src="public/js/modules/tab_tb/JS_Tab_TB.js"></script>
         <script src="public/js/modules/drawing/JS_Drawing_State.js"></script>
         <script src="public/js/modules/drawing/JS_Drawing_Mindmap.js"></script>
         <script src="public/js/modules/drawing/JS_Drawing_Upload.js"></script>
-        <script src="public/js/modules/drawing/JS_Drawing_Tasks.js"></script>
-        <script src="public/js/modules/viewer/JS_Viewer_State.js"></script>
+        <script src="public/js/modules/drawing/JS_Drawing_Tasks.js?v=20261204"></script>
+        <script src="public/js/modules/viewer/JS_Viewer_State.js?v=20261204c"></script>
         <script src="public/js/modules/viewer/JS_Viewer_Search.js"></script>
-        <script src="public/js/modules/viewer/JS_Viewer_Pipeline.js"></script>
-        <script src="public/js/modules/viewer/JS_Viewer_UI.js"></script>
+        <script src="public/js/modules/viewer/JS_Viewer_Pipeline.js?v=20261204"></script>
+        <script src="public/js/modules/viewer/JS_Viewer_UI.js?v=20261204c"></script>
 
         <!-- DEV AUTO-RELOAD (Chỉ chạy trên localhost / 127.0.0.1, tự tắt khi deploy GitHub Pages) -->
         <script>
@@ -3387,7 +3463,6 @@
                         class="pl01-variants-btn"
                         onclick="togglePl01VariantsDropdown(event)"
                         style="display: none"
-                        title="Xem các cụm khớp trong PL01"
                     >
                         <i class="bi bi-caret-down-fill"></i>
                     </button>

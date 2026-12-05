@@ -3,6 +3,13 @@
 // ==========================================================================
 
 let currentScanMode = "single"; // "single" (chuột phải vào 1 HĐ) | "batch" (kéo thả trực tiếp vào Dashboard)
+let isScanPanelMinimized_PL = false;
+let isScanUploading_PL = false;
+let isScanUploadLocked_PL = false;
+let scanUploadAbortController_PL = null;
+let scanPillState_PL = "idle"; // "idle" | "uploading" | "done" | "error"
+let scanPillPct_PL = 0;
+let scanPillStageText_PL = "";
 let scanCollapseTimer_PL = null;
 let scanProgressHideTimer_PL = null;
 let scanAutoCloseTimer_PL = null;
@@ -46,63 +53,304 @@ function hideScanProgress_PL(immediate = false) {
     }, 340);
 }
 
+function applyScanPanelHeaderAndMode_PL(mode, maHD = "") {
+    currentScanMode = mode === "batch" ? "batch" : "single";
+    currentScanMaHD = currentScanMode === "batch" ? "" : String(maHD || "").trim();
+
+    const fileInput = document.getElementById("scan-file-input");
+    if (fileInput) {
+        fileInput.setAttribute("accept", currentScanMode === "batch" ? ".pdf" : ".pdf, .xls, .xlsx");
+    }
+
+    const title = document.getElementById("sp-header-title");
+    if (!title) return;
+
+    if (currentScanMode === "batch") {
+        title.innerHTML = `
+            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">BATCH UPLOAD (CONTRACT & APPENDIX)</span><br>
+            <span style="color: #FFBA08; font-size: 13px; font-weight: 700;">DROP & AUTO-SORT</span>
+        `;
+    } else {
+        title.innerHTML = `
+            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">QUẢN LÝ FILE:</span><br>
+            <span style="color: #FFBA08; font-size: 13px; font-weight: 700;">${currentScanMaHD}</span>
+        `;
+    }
+}
+
+function setScanPanelVisibility_PL(isOpen) {
+    const scanPanel = document.getElementById("scan-panel-pl");
+    if (scanPanel) {
+        if (isOpen) {
+            scanPanel.classList.add("active");
+            scanPanel.style.display = "flex";
+        } else {
+            scanPanel.classList.remove("active");
+        }
+    }
+
+    const list = document.getElementById("dropdown-field0-pl");
+    if (list) list.classList.toggle("list-dashboard-locked", isOpen);
+
+    const searchContainer = document.getElementById("main-search-container-pl");
+    if (searchContainer) searchContainer.style.zIndex = isOpen ? "2000" : "1000";
+}
+
+function resetScanPillProgress_PL() {
+    scanPillState_PL = "idle";
+    scanPillPct_PL = 0;
+    scanPillStageText_PL = "";
+}
+
+function updateScanFloatingPill_PL() {
+    const pill = document.getElementById("scan-floating-pill-pl");
+    if (!pill) return;
+
+    if (!isScanPanelMinimized_PL) {
+        pill.style.display = "none";
+        return;
+    }
+
+    const titleEl = document.getElementById("scan-pill-title");
+    const subEl = document.getElementById("scan-pill-sub");
+    const uploadBtn = document.getElementById("scan-pill-upload-btn");
+    const progressTrack = document.getElementById("scan-pill-progress-track");
+    const progressBar = document.getElementById("scan-pill-progress-bar");
+
+    const count = currentScanFiles.length;
+    const fileWord = count === 1 ? "FILE" : "FILES";
+    const isBatch = currentScanMode === "batch";
+    if (isBatch && count > 0 && !isScanUploading_PL && scanPillState_PL === "idle") {
+        evaluateBatchScanQueue_PL();
+    }
+    const issueCount = isBatch ? currentScanFiles.filter((e) => e.status !== "OK").length : 0;
+    const canUploadNow = !isScanUploading_PL && count > 0 && issueCount === 0;
+
+    if (uploadBtn) {
+        uploadBtn.classList.remove("is-ready", "is-muted", "is-uploading", "is-done", "is-error");
+        uploadBtn.removeAttribute("title");
+        if (isScanUploading_PL || scanPillState_PL === "uploading") {
+            uploadBtn.classList.add("is-uploading");
+        } else if (scanPillState_PL === "done") {
+            uploadBtn.classList.add("is-done");
+        } else if (scanPillState_PL === "error") {
+            uploadBtn.classList.add("is-error", "is-ready");
+        } else if (canUploadNow) {
+            uploadBtn.classList.add("is-ready");
+        } else {
+            uploadBtn.classList.add("is-muted");
+        }
+    }
+
+    if (titleEl) {
+        if (isScanUploading_PL || scanPillState_PL === "uploading") {
+            titleEl.textContent = `UPLOADING... ${scanPillPct_PL}%`;
+        } else if (scanPillState_PL === "done") {
+            titleEl.textContent = "UPLOAD COMPLETE!";
+        } else if (scanPillState_PL === "error") {
+            titleEl.textContent = "UPLOAD FAILED";
+        } else if (count > 0) {
+            titleEl.textContent =
+                issueCount > 0
+                    ? `${count} ${fileWord} (${issueCount} ISSUE${issueCount > 1 ? "S" : ""})`
+                    : `${count} ${fileWord} READY`;
+        } else {
+            titleEl.textContent = "UPLOAD MINIMIZED";
+        }
+    }
+
+    if (subEl) {
+        if (isScanUploading_PL || scanPillState_PL === "uploading") {
+            subEl.textContent = scanPillStageText_PL || "Uploading...";
+        } else if (scanPillState_PL === "done") {
+            subEl.textContent = "All files uploaded successfully";
+        } else if (scanPillState_PL === "error") {
+            subEl.textContent = scanPillStageText_PL || "Click icon to retry or panel to inspect";
+        } else if (count > 0) {
+            if (issueCount > 0) {
+                subEl.textContent = "Batch Auto-Sort • Click to fix issues";
+            } else if (isBatch) {
+                subEl.textContent = "Batch Auto-Sort • Click icon to upload";
+            } else {
+                subEl.textContent = currentScanMaHD
+                    ? `${currentScanMaHD} • Click icon to upload`
+                    : "Click icon to upload";
+            }
+        } else {
+            subEl.textContent = isBatch
+                ? "Batch Auto-Sort • Click to restore"
+                : currentScanMaHD
+                  ? `${currentScanMaHD} • Click to restore`
+                  : "Click to restore";
+        }
+    }
+
+    if (progressTrack && progressBar) {
+        const showProgress =
+            isScanUploading_PL ||
+            scanPillState_PL === "uploading" ||
+            scanPillState_PL === "done" ||
+            scanPillState_PL === "error";
+        progressTrack.classList.toggle("is-visible", showProgress);
+        progressBar.classList.remove("is-done", "is-error");
+        if (scanPillState_PL === "done") progressBar.classList.add("is-done");
+        if (scanPillState_PL === "error") progressBar.classList.add("is-error");
+        progressBar.style.width = `${Math.max(0, Math.min(100, scanPillPct_PL))}%`;
+    }
+
+    pill.style.display = "flex";
+}
+
+function triggerPillUpload_PL(event) {
+    if (event) event.stopPropagation();
+    if (isScanUploading_PL) return;
+
+    if (currentScanFiles.length === 0) {
+        restoreScanPanel_PL();
+        return;
+    }
+
+    if (currentScanMode === "batch") {
+        evaluateBatchScanQueue_PL();
+        if (currentScanFiles.some((e) => e.status !== "OK")) {
+            restoreScanPanel_PL();
+            showToast_PL("⚠️ Please remove duplicate or unmatched files before uploading.", "error");
+            return;
+        }
+    }
+
+    startUploadScan_PL();
+}
+
+/**
+ * Thu gọn bảng Scan xuống góc màn hình để tra cứu Dashboard mà không mất hàng chờ
+ */
+function minimizeScanPanel_PL() {
+    if (!isScanUploading_PL) clearScanAutoCloseTimer_PL();
+    isScanPanelMinimized_PL = true;
+    setScanPanelVisibility_PL(false);
+    updateScanFloatingPill_PL();
+}
+
+/**
+ * Mở lại bảng Scan từ thanh thu gọn và khôi phục nguyên trạng hàng chờ
+ */
+function restoreScanPanel_PL() {
+    clearScanAutoCloseTimer_PL();
+    closeContextMenu_PL();
+    isScanPanelMinimized_PL = false;
+    if (!isScanUploading_PL) resetScanPillProgress_PL();
+    updateScanFloatingPill_PL();
+
+    applyScanPanelHeaderAndMode_PL(currentScanMode, currentScanMaHD);
+
+    if (currentScanMode === "batch") {
+        const infoBox = document.getElementById("scan-current-file-info");
+        if (infoBox) {
+            infoBox.style.display = "none";
+            infoBox.innerHTML = "";
+        }
+    } else {
+        renderExistingFiles_PL(currentScanMaHD);
+    }
+
+    setScanPanelVisibility_PL(true);
+    if (currentScanFiles.length > 0) {
+        updateScanQueueUI();
+    }
+}
+
+function syncScanUploadControlsState_PL() {
+    const lockCancel = isScanUploading_PL && isScanUploadLocked_PL;
+    const cancelBtn = document.getElementById("btn-cancel-scan-pl");
+    const closeBtn = document.getElementById("btn-close-scan-pl");
+    const pillCloseBtn = document.getElementById("scan-pill-close-btn");
+    const scanPanel = document.getElementById("scan-panel-pl");
+
+    if (scanPanel) {
+        scanPanel.classList.toggle("is-uploading-locked", isScanUploading_PL);
+    }
+
+    if (cancelBtn) {
+        cancelBtn.disabled = lockCancel;
+        cancelBtn.removeAttribute("title");
+    }
+    if (closeBtn) {
+        closeBtn.disabled = lockCancel;
+        closeBtn.removeAttribute("title");
+    }
+    if (pillCloseBtn) {
+        pillCloseBtn.disabled = lockCancel;
+        pillCloseBtn.removeAttribute("title");
+    }
+}
+
+function cancelActiveScanUpload_PL() {
+    if (!isScanUploading_PL || isScanUploadLocked_PL) return false;
+    if (scanUploadAbortController_PL && !scanUploadAbortController_PL.signal.aborted) {
+        scanUploadAbortController_PL.abort();
+    }
+    const statusText = document.getElementById("scan-status-text");
+    if (statusText) statusText.textContent = "CANCELLING...";
+    scanPillStageText_PL = "Cancelling...";
+    updateScanFloatingPill_PL();
+    return true;
+}
+
 /**
  * Mở bảng quản lý file Scan cho một mã hợp đồng cụ thể
  */
 function openScanPanel_PL(maHD) {
+    if (isScanUploading_PL) {
+        showToast_PL("⚠️ Upload in progress. Wait or cancel before switching contract.", "error");
+        return;
+    }
+    const preserveQueue = isScanPanelMinimized_PL && currentScanFiles.length > 0;
     clearScanAutoCloseTimer_PL();
     closeContextMenu_PL();
-    currentScanMode = "single";
-    currentScanMaHD = maHD;
+    isScanPanelMinimized_PL = false;
+    updateScanFloatingPill_PL();
 
-    const fileInput = document.getElementById("scan-file-input");
-    if (fileInput) fileInput.setAttribute("accept", ".pdf, .xls, .xlsx");
-
-    // Cập nhật tiêu đề bảng Scan
-    const title = document.getElementById("sp-header-title");
-    if (title) {
-        title.innerHTML = `
-            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">QUẢN LÝ FILE:</span><br>
-            <span style="color: #FFBA08; font-size: 13px; font-weight: 700;">${maHD}</span>
-        `;
+    if (!preserveQueue) {
+        removeScanFile_PL(null, true);
+        hideScanProgress_PL(true);
+    } else {
+        currentScanFiles.forEach((entry) => {
+            entry.targetMaHD = maHD;
+            entry.status = "OK";
+            entry.reason = "";
+        });
     }
 
+    applyScanPanelHeaderAndMode_PL("single", maHD);
     renderExistingFiles_PL(maHD);
+    setScanPanelVisibility_PL(true);
 
-    const scanPanel = document.getElementById("scan-panel-pl");
-    if (scanPanel) {
-        scanPanel.classList.add("active");
-        scanPanel.style.display = "flex";
+    if (preserveQueue) {
+        updateScanQueueUI();
     }
-
-    const list = document.getElementById("dropdown-field0-pl");
-    if (list) list.classList.add("list-dashboard-locked");
-
-    const searchContainer = document.getElementById("main-search-container-pl");
-    if (searchContainer) searchContainer.style.zIndex = "2000";
 }
 
 /**
  * Mở bảng upload hàng loạt khi kéo thả file trực tiếp vào Dashboard (Hợp đồng & Phụ lục)
  */
 function openBatchScanPanel_PL(droppedFiles) {
+    if (isScanUploading_PL) {
+        showToast_PL("⚠️ Upload in progress. Wait or cancel before adding files.", "error");
+        return;
+    }
+    const preserveQueue = isScanPanelMinimized_PL && currentScanFiles.length > 0;
     clearScanAutoCloseTimer_PL();
     closeContextMenu_PL();
-    removeScanFile_PL(null, true);
-    hideScanProgress_PL(true);
-    currentScanMode = "batch";
-    currentScanMaHD = "";
+    isScanPanelMinimized_PL = false;
+    updateScanFloatingPill_PL();
 
-    const fileInput = document.getElementById("scan-file-input");
-    if (fileInput) fileInput.setAttribute("accept", ".pdf");
-
-    const title = document.getElementById("sp-header-title");
-    if (title) {
-        title.innerHTML = `
-            <span style="color: #95A1AF; font-size: 10px; font-weight: 500; letter-spacing: 0.5px;">BATCH UPLOAD (CONTRACT & APPENDIX)</span><br>
-            <span style="color: #FFBA08; font-size: 13px; font-weight: 700;">DROP & AUTO-SORT</span>
-        `;
+    if (!preserveQueue) {
+        removeScanFile_PL(null, true);
+        hideScanProgress_PL(true);
     }
+
+    applyScanPanelHeaderAndMode_PL("batch", "");
 
     const infoBox = document.getElementById("scan-current-file-info");
     if (infoBox) {
@@ -110,20 +358,12 @@ function openBatchScanPanel_PL(droppedFiles) {
         infoBox.innerHTML = "";
     }
 
-    const scanPanel = document.getElementById("scan-panel-pl");
-    if (scanPanel) {
-        scanPanel.classList.add("active");
-        scanPanel.style.display = "flex";
-    }
-
-    const list = document.getElementById("dropdown-field0-pl");
-    if (list) list.classList.add("list-dashboard-locked");
-
-    const searchContainer = document.getElementById("main-search-container-pl");
-    if (searchContainer) searchContainer.style.zIndex = "2000";
+    setScanPanelVisibility_PL(true);
 
     if (droppedFiles && droppedFiles.length > 0) {
         handleFilesSelected(droppedFiles);
+    } else if (preserveQueue) {
+        updateScanQueueUI();
     }
 }
 
@@ -131,7 +371,18 @@ function openBatchScanPanel_PL(droppedFiles) {
  * Đóng bảng Scan và dọn dẹp hàng chờ upload
  */
 function closeScanPanel_PL() {
+    if (isScanUploading_PL) {
+        if (isScanUploadLocked_PL) return;
+        cancelActiveScanUpload_PL();
+        return;
+    }
     clearScanAutoCloseTimer_PL();
+    isScanPanelMinimized_PL = false;
+    isScanUploading_PL = false;
+    isScanUploadLocked_PL = false;
+    resetScanPillProgress_PL();
+    syncScanUploadControlsState_PL();
+    updateScanFloatingPill_PL();
     removeScanFile_PL(null, true);
     hideScanProgress_PL(true);
     currentScanMode = "single";
@@ -139,14 +390,7 @@ function closeScanPanel_PL() {
     const fileInput = document.getElementById("scan-file-input");
     if (fileInput) fileInput.setAttribute("accept", ".pdf, .xls, .xlsx");
 
-    const scanPanel = document.getElementById("scan-panel-pl");
-    if (scanPanel) scanPanel.classList.remove("active");
-
-    const list = document.getElementById("dropdown-field0-pl");
-    if (list) list.classList.remove("list-dashboard-locked");
-
-    const searchContainer = document.getElementById("main-search-container-pl");
-    if (searchContainer) searchContainer.style.zIndex = "1000";
+    setScanPanelVisibility_PL(false);
 }
 
 /**
@@ -1207,9 +1451,7 @@ function evaluateBatchScanQueue_PL() {
         entry.status = "OK";
         entry.targetMaHD = targetMaHD;
         entry.matchKey = resolvedKey;
-        entry.uploadFileName = parsedFile.isPL
-            ? normalizePlUploadFileName_PL(fileObj.name, targetMaHD)
-            : fileObj.name;
+        entry.uploadFileName = parsedFile.isPL ? normalizePlUploadFileName_PL(fileObj.name, targetMaHD) : fileObj.name;
         entry.existingFiles = [];
         entry.reason = targetMaHD;
     });
@@ -1321,13 +1563,11 @@ function updateScanQueueUI() {
                     : normalizePlUploadFileName_PL(f.name, currentScanMaHD);
                 const isRenamed = Boolean(effectiveName && effectiveName !== f.name);
                 const safeName = escapeHtmlAttr_PL(effectiveName || f.name);
-                const nameTitle = isRenamed
-                    ? escapeHtmlAttr_PL(`${f.name} -> ${effectiveName}`)
-                    : safeName;
+                const nameTitle = isRenamed ? escapeHtmlAttr_PL(`${f.name} -> ${effectiveName}`) : safeName;
 
                 let rowClass = "";
                 let subInfo = isNoDigital
-                    ? `<span>${extTag}</span><span style="opacity:0.35;">•</span><span>${formatScanBytes_PL(f.size)}</span><span style="opacity:0.35;">•</span><span class="scan-queue-sub-text" title="File > 20MB: được phép tải lên nhưng không số hóa">&gt;20MB (No digital)</span>`
+                    ? `<span>${extTag}</span><span style="opacity:0.35;">•</span><span>${formatScanBytes_PL(f.size)}</span><span style="opacity:0.35;">•</span><span class="scan-queue-sub-text">&gt;20MB (No digital)</span>`
                     : `<span>${extTag}</span><span style="opacity:0.35;">•</span><span>${formatScanBytes_PL(f.size)}</span>`;
                 let rightControls = "";
 
@@ -1346,7 +1586,7 @@ function updateScanQueueUI() {
                     if (entry.status === "OK") {
                         if (isNoDigital) {
                             rowClass = "is-no-digital";
-                            rightControls = `<span class="scan-status-pill is-no-digital" title="File > 20MB: được phép tải lên nhưng không số hóa"><i class="bi bi-exclamation-triangle-fill"></i> NO DIGITAL</span>`;
+                            rightControls = `<span class="scan-status-pill is-no-digital"><i class="bi bi-exclamation-triangle-fill"></i> NO DIGITAL</span>`;
                         } else {
                             rightControls = `<span class="scan-status-pill is-ok"><i class="bi bi-check-circle-fill"></i> OK</span>`;
                         }
@@ -1359,7 +1599,7 @@ function updateScanQueueUI() {
                     }
                 } else if (isNoDigital) {
                     rowClass = "is-no-digital";
-                    rightControls = `<span class="scan-status-pill is-no-digital" title="File > 20MB: được phép tải lên nhưng không số hóa"><i class="bi bi-exclamation-triangle-fill"></i> NO DIGITAL</span>`;
+                    rightControls = `<span class="scan-status-pill is-no-digital"><i class="bi bi-exclamation-triangle-fill"></i> NO DIGITAL</span>`;
                 } else {
                     rightControls = `<span class="scan-status-pill is-ok"><i class="bi bi-check-circle-fill"></i> OK</span>`;
                 }
@@ -1465,7 +1705,7 @@ function removeSingleScanFile_PL(index, event) {
  * Bắt đầu tiến trình upload nhiều file (Kết hợp nén PDF và giữ kết nối)
  */
 async function startUploadScan_PL() {
-    if (!currentScanFiles.length) return;
+    if (isScanUploading_PL || !currentScanFiles.length) return;
     const isBatch = currentScanMode === "batch";
 
     if (isBatch) {
@@ -1485,7 +1725,32 @@ async function startUploadScan_PL() {
     const percentText = document.getElementById("scan-percent-text");
     const statusText = document.getElementById("scan-status-text");
 
+    scanUploadAbortController_PL = new AbortController();
+    const uploadSignal = scanUploadAbortController_PL.signal;
+    const throwIfScanUploadAborted = () => {
+        if (uploadSignal.aborted) {
+            const err = new Error("Upload cancelled");
+            err.name = "AbortError";
+            throw err;
+        }
+    };
+    const setUploadLocked = (locked) => {
+        isScanUploadLocked_PL = Boolean(locked);
+        syncScanUploadControlsState_PL();
+    };
+
     showScanProgress_PL();
+    isScanUploading_PL = true;
+    isScanUploadLocked_PL = false;
+    syncScanUploadControlsState_PL();
+    scanPillState_PL = "uploading";
+    scanPillPct_PL = 0;
+    scanPillStageText_PL = "Starting upload...";
+    if (!isScanPanelMinimized_PL) {
+        minimizeScanPanel_PL();
+    } else {
+        updateScanFloatingPill_PL();
+    }
     btn.disabled = true;
 
     progressBar.classList.remove("finished");
@@ -1496,11 +1761,17 @@ async function startUploadScan_PL() {
     acquireKeepAlive("pl_scan_upload");
 
     const setStepProgress = (fileIdx, localPct, label) => {
+        if (uploadSignal.aborted) return;
         const overall = Math.round(((fileIdx + localPct / 100) / filesToUpload.length) * 100);
         const clamped = Math.max(0, Math.min(100, overall));
+        const stageText = `[${fileIdx + 1}/${filesToUpload.length}] ${label}`;
         progressBar.style.width = clamped + "%";
         percentText.textContent = clamped + "%";
-        statusText.textContent = `[${fileIdx + 1}/${filesToUpload.length}] ${label}`;
+        statusText.textContent = stageText;
+        scanPillState_PL = "uploading";
+        scanPillPct_PL = clamped;
+        scanPillStageText_PL = stageText;
+        updateScanFloatingPill_PL();
     };
 
     const bufferToBase64 = (buf) => {
@@ -1538,6 +1809,7 @@ async function startUploadScan_PL() {
     };
 
     const uploadLargeScanResumable_PL = async (fileObj, targetMaHD, uploadFileName, reportLocal) => {
+        throwIfScanUploadAborted();
         const mimeType = getScanMimeType(uploadFileName, fileObj.type);
         reportLocal(8, "INIT UPLOAD SESSION...");
         const session = await callBackend("getScanUploadSession_Backend", [
@@ -1547,6 +1819,7 @@ async function startUploadScan_PL() {
             mimeType,
             window.location.origin || ""
         ]);
+        throwIfScanUploadAborted();
         if (!session || !session.success || !session.uploadUrl) {
             throw new Error((session && session.error) || "Không thể khởi tạo phiên tải tệp lớn.");
         }
@@ -1556,6 +1829,10 @@ async function startUploadScan_PL() {
         let uploadedDriveId = "";
 
         for (let c = 0; c < totalChunks; c++) {
+            throwIfScanUploadAborted();
+            const isFinalChunk = c === totalChunks - 1;
+            if (isFinalChunk) setUploadLocked(true);
+
             const start = c * chunkSize;
             const end = Math.min(start + chunkSize, fileObj.size);
             const chunkBlob = fileObj.slice(start, end);
@@ -1566,7 +1843,8 @@ async function startUploadScan_PL() {
                 const resp = await fetch(session.uploadUrl, {
                     method: "PUT",
                     headers: { "Content-Range": `bytes ${start}-${end - 1}/${fileObj.size}` },
-                    body: chunkBlob
+                    body: chunkBlob,
+                    signal: isFinalChunk ? undefined : uploadSignal
                 });
 
                 if (resp.status !== 308 && resp.status !== 200 && resp.status !== 201) {
@@ -1579,18 +1857,18 @@ async function startUploadScan_PL() {
                     } catch (_) {}
                 }
             } catch (fetchErr) {
-                const isLastChunk = c === totalChunks - 1;
+                if (fetchErr && fetchErr.name === "AbortError") throw fetchErr;
                 const isCorsErr =
-                    fetchErr.name === "TypeError" ||
-                    (fetchErr.message && fetchErr.message.includes("Failed to fetch"));
-                if (isLastChunk && isCorsErr) {
+                    fetchErr.name === "TypeError" || (fetchErr.message && fetchErr.message.includes("Failed to fetch"));
+                if (isFinalChunk && isCorsErr) {
                     break;
                 }
                 throw fetchErr;
             }
         }
 
-        reportLocal(92, "SAVING TO SHEET...");
+        setUploadLocked(true);
+        reportLocal(92, "SAVING...");
         return await callBackend("finalizeScanUpload_Backend", [
             targetMaHD,
             uploadedDriveId,
@@ -1605,6 +1883,9 @@ async function startUploadScan_PL() {
 
     try {
         for (let i = 0; i < filesToUpload.length; i++) {
+            throwIfScanUploadAborted();
+            setUploadLocked(false);
+
             const entry = filesToUpload[i];
             const file = entry.file;
             const targetMaHD = isBatch ? entry.targetMaHD : currentScanMaHD;
@@ -1628,6 +1909,7 @@ async function startUploadScan_PL() {
 
                 setStepProgress(i, 5, "READING FILE...");
                 const rawBuffer = await readFileBufferSafe(file);
+                throwIfScanUploadAborted();
                 const uploadFileObj =
                     uploadFileName === file.name
                         ? file
@@ -1646,10 +1928,12 @@ async function startUploadScan_PL() {
                                 setStepProgress(i, Math.round(localPct * 0.6), stageLabel);
                             },
                             rawBuffer,
-                            targetMaHD
+                            targetMaHD,
+                            uploadSignal
                         );
                         base64Data = digitizedPack.base64Data;
                     } catch (digErr) {
+                        if (digErr && digErr.name === "AbortError") throw digErr;
                         console.warn(
                             `[Upload Digitize] Số hóa thất bại cho "${uploadFileName}", chuyển sang upload file gốc:`,
                             digErr
@@ -1663,7 +1947,9 @@ async function startUploadScan_PL() {
                     base64Data = bufferToBase64(rawBuffer);
                 }
 
-                setStepProgress(i, digitizedPack ? 72 : 60, "UPLOADING TO DRIVE...");
+                throwIfScanUploadAborted();
+                setUploadLocked(true);
+                setStepProgress(i, digitizedPack ? 72 : 60, "UPLOADING...");
                 res = await callBackend("uploadScanToDrive", [base64Data, targetMaHD, uploadFileName]);
             }
 
@@ -1712,6 +1998,10 @@ async function startUploadScan_PL() {
         statusText.textContent = "COMPLETE!";
         progressBar.classList.add("finished");
         progressBar.style.backgroundColor = "#2ECC71";
+        scanPillState_PL = "done";
+        scanPillPct_PL = 100;
+        scanPillStageText_PL = "All files uploaded successfully";
+        updateScanFloatingPill_PL();
 
         const msg =
             digitizedCount > 0
@@ -1725,10 +2015,26 @@ async function startUploadScan_PL() {
             closeScanPanel_PL();
         }, 900);
     } catch (e) {
-        statusText.textContent = "FAILED!";
-        progressBar.style.backgroundColor = "#ff4d4d";
-        alert(`Upload Error: ${e.message || e}`);
+        if (e && e.name === "AbortError") {
+            statusText.textContent = "CANCELLED";
+            progressBar.style.backgroundColor = "#95A1AF";
+            resetScanPillProgress_PL();
+            hideScanProgress_PL(true);
+            showToast_PL("⚠️ Upload cancelled. Remaining files stay in queue.", "error");
+        } else {
+            statusText.textContent = "FAILED!";
+            progressBar.style.backgroundColor = "#ff4d4d";
+            scanPillState_PL = "error";
+            scanPillStageText_PL = "Click icon to retry or panel to inspect";
+            updateScanFloatingPill_PL();
+            alert(`Upload Error: ${e.message || e}`);
+        }
     } finally {
+        isScanUploading_PL = false;
+        isScanUploadLocked_PL = false;
+        scanUploadAbortController_PL = null;
+        syncScanUploadControlsState_PL();
+        if (scanPillState_PL === "uploading") resetScanPillProgress_PL();
         releaseKeepAlive("pl_scan_upload");
         if (uploadedContracts.size > 0 && typeof publishAblyContractUpdate_Client === "function") {
             const list = Array.from(uploadedContracts);
@@ -1740,6 +2046,7 @@ async function startUploadScan_PL() {
         } else if (btn) {
             btn.disabled = true;
         }
+        updateScanFloatingPill_PL();
     }
 }
 
@@ -1975,21 +2282,18 @@ document.addEventListener("DOMContentLoaded", function () {
     // 1. KÍCH HOẠT SEARCH ENGINE CHO Ô FIELD0-PL (ĐÃ KHÔI PHỤC)
     const inputField0PL = document.getElementById("field0-pl");
     if (inputField0PL) {
-        inputField0PL.addEventListener(
-            "input",
-            debounce(() => {
-                const val = inputField0PL.value.trim();
-                // Nếu người dùng đang chủ động gõ tìm kiếm thì xóa vết hợp đồng cũ
-                if (val.toUpperCase() !== (window.selectedContractMaHD_PL || "").toUpperCase()) {
-                    window.selectedContractMaHD_PL = "";
-                    window.selectedRowDisplay_PL = "";
-                    window.activeSearchQuery_PL = val;
-                }
-                if (typeof filterField0_PL === "function") {
-                    filterField0_PL(true);
-                }
-            }, 150)
-        );
+        inputField0PL.addEventListener("input", () => {
+            const val = inputField0PL.value.trim();
+            // Nếu người dùng đang chủ động gõ tìm kiếm thì xóa vết hợp đồng cũ
+            if (val.toUpperCase() !== (window.selectedContractMaHD_PL || "").toUpperCase()) {
+                window.selectedContractMaHD_PL = "";
+                window.selectedRowDisplay_PL = "";
+                window.activeSearchQuery_PL = val;
+            }
+            if (typeof filterField0_PL === "function") {
+                filterField0_PL(true);
+            }
+        });
     }
 
     // 2. KÍCH HOẠT TOOLTIP NOTE KHI HOVER (DÒNG DỮ LIỆU + 2 DẤU CHẤM HĐ / PĐG)

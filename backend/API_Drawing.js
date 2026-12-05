@@ -588,7 +588,7 @@ function extractDataFromImages(imagesBase64Array, fileType = "UPDATE") {
     const tVisionStart = new Date().getTime();
     let pageTexts = fetchVisionTextBatch_(imagesBase64Array, visionKey);
     const tVisionDuration = ((new Date().getTime() - tVisionStart) / 1000).toFixed(2);
-    console.log(`[AI Extraction] [1/3] Cloud Vision OCR hoàn tất: ${tVisionDuration}s (${pageTexts.length} trang)`);
+    console.log(`[AI Extraction] [1/3] AI OCR hoàn tất: ${tVisionDuration}s (${pageTexts.length} trang)`);
 
     // --- CHỐT CHẶN BẢO VỆ: KIỂM CHUẨN TIÊU ĐỀ TRANG 1 TRƯỚC KHI GỌI GEMINI ---
     const page1Raw = pageTexts[0] || "";
@@ -743,10 +743,10 @@ ${combinedText}`;
 
     const tTotalDuration = ((new Date().getTime() - tTotalStart) / 1000).toFixed(2);
     console.log(
-      `[AI Extraction] [3/3] Gemini phân tích hoàn tất: ${tGeminiDuration}s | Bóc tách được: ${countItems} hạng mục`
+      `[AI Extraction] [3/3] AI phân tích hoàn tất: ${tGeminiDuration}s | Bóc tách được: ${countItems} hạng mục`
     );
     console.log(
-      `[AI Extraction] <<< TỔNG THỜI GIAN BACKEND: ${tTotalDuration}s (Vision: ${tVisionDuration}s + Gemini: ${tGeminiDuration}s)`
+      `[AI Extraction] <<< TỔNG THỜI GIAN BACKEND: ${tTotalDuration}s (OCR: ${tVisionDuration}s + AI: ${tGeminiDuration}s)`
     );
 
     return parsedData;
@@ -780,7 +780,7 @@ function fetchVisionTextBatch_(imagesBase64Array, apiKey) {
 
     const resJson = JSON.parse(res.getContentText());
     if (resJson.error) {
-      throw new Error("Vision API Error: " + resJson.error.message);
+      throw new Error("AI Error: " + resJson.error.message);
     }
     if (resJson.responses) {
       allResponses = allResponses.concat(resJson.responses);

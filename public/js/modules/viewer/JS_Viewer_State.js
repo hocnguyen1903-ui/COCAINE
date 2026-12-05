@@ -1328,6 +1328,53 @@
         });
 
         PL01_INDEX_STATE.ready = true;
+        schedulePl01Prewarm();
+    }
+
+    let pl01PrewarmEpoch = 0;
+
+    function schedulePl01Prewarm() {
+        const myEpoch = ++pl01PrewarmEpoch;
+        if (!PL01_DICT_STATE.ready) hydratePl01DictionaryFromCache();
+
+        const records = Array.from(PL01_INDEX_STATE.byFileId.values());
+        if (records.length === 0) return;
+
+        let rIdx = 0;
+        let pIdx = 0;
+
+        const scheduleNext = (fn) => {
+            if (typeof window.requestIdleCallback === "function") {
+                window.requestIdleCallback(fn, { timeout: 120 });
+            } else {
+                setTimeout(() => fn(null), 16);
+            }
+        };
+
+        const runSlice = (deadline) => {
+            if (myEpoch !== pl01PrewarmEpoch || !PL01_INDEX_STATE.ready) return;
+            const start = performance.now();
+            const budgetMs =
+                deadline && typeof deadline.timeRemaining === "function"
+                    ? Math.max(4, Math.min(10, deadline.timeRemaining() - 1))
+                    : 6;
+
+            while (rIdx < records.length) {
+                const pages = records[rIdx].pages;
+                while (pIdx < pages.length) {
+                    getCompiledBoqPage(pages[pIdx]);
+                    pIdx++;
+                    if (performance.now() - start >= budgetMs) {
+                        scheduleNext(runSlice);
+                        return;
+                    }
+                }
+                rIdx++;
+                pIdx = 0;
+            }
+        };
+
+        scheduleNext(runSlice);
     }
 
     async function syncPl01Indexes(forceRefresh = false) {
@@ -2806,9 +2853,17 @@
             (a, b) => b.pct - a.pct || b.scorePct - a.scorePct || b.count - a.count || a.firstPage - b.firstPage
         );
 
-        const bestTierMatches = rawMatches.filter((m) => m.pct === bestPct);
-        const hasLower75 = bestPct > 75 && rawMatches.some((m) => m.pct === 75);
-        const hasLower50 = bestPct > 50 && rawMatches.some((m) => m.pct === 50);
+        let count100 = 0;
+        let count75 = 0;
+        let count50 = 0;
+        rawMatches.forEach((m) => {
+            if (m.pct === 100) count100++;
+            else if (m.pct === 75) count75++;
+            else if (m.pct === 50) count50++;
+        });
+        const bestCount = bestPct === 100 ? count100 : bestPct === 75 ? count75 : count50;
+        const hasLower75 = bestPct > 75 && count75 > 0;
+        const hasLower50 = bestPct > 50 && count50 > 0;
         const hasLowerTier = hasLower75 || hasLower50;
 
         return {
@@ -2818,7 +2873,10 @@
             rawQuery: rawQuery.trim(),
             bestPct: bestPct,
             bestScorePct: bestScorePct,
-            bestCount: bestTierMatches.length,
+            bestCount: bestCount,
+            count100: count100,
+            count75: count75,
+            count50: count50,
             hasLowerTier: hasLowerTier,
             hasLower75: hasLower75,
             hasLower50: hasLower50,
