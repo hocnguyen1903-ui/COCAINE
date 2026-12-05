@@ -117,6 +117,13 @@
     // =========================================================================
     // TIỆN ÍCH CƠ BẢN & RAM LRU CACHE
     // =========================================================================
+    function isConstrainedMobile() {
+        if (typeof window === "undefined") return false;
+        const coarse = Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+        const narrow = (window.innerWidth || 0) > 0 && window.innerWidth <= 960;
+        return coarse || narrow;
+    }
+
     function scalesEqual(a, b) {
         return Math.abs(Number(a) - Number(b)) < 0.004;
     }
@@ -132,7 +139,8 @@
         S.SESSION_LRU_KEYS.unshift(fileId);
         S.SESSION_MANIFEST_CACHE[fileId] = manifest;
 
-        while (S.SESSION_LRU_KEYS.length > MAX_RAM_FILES) {
+        const maxRamFiles = isConstrainedMobile() ? 2 : MAX_RAM_FILES;
+        while (S.SESSION_LRU_KEYS.length > maxRamFiles) {
             const evictedId = S.SESSION_LRU_KEYS.pop();
             if (evictedId && evictedId !== S.currentFileId) {
                 delete S.SESSION_MANIFEST_CACHE[evictedId];
@@ -1336,6 +1344,8 @@
     function schedulePl01Prewarm() {
         const myEpoch = ++pl01PrewarmEpoch;
         if (!PL01_DICT_STATE.ready) hydratePl01DictionaryFromCache();
+        // Trên điện thoại, compile theo nhu cầu khi user gõ # thay vì prewarm toàn bộ index vào RAM
+        if (isConstrainedMobile()) return;
 
         const records = Array.from(PL01_INDEX_STATE.byFileId.values());
         if (records.length === 0) return;
@@ -3242,6 +3252,7 @@
     };
 
     BV.utils = {
+        isConstrainedMobile,
         scalesEqual,
         round1,
         startBackgroundKeepAlive,
