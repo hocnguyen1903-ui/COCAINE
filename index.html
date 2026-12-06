@@ -119,6 +119,7 @@
                         <input
                             type="email"
                             id="loginEmail"
+                            autocomplete="username"
                             placeholder="example@gmail.com"
                             oninput="clearUnregisteredNotice()"
                             style="border-radius: 8px; padding: 10px 15px; font-size: 14px; text-align: left"
@@ -187,6 +188,7 @@
                             <input
                                 type="password"
                                 id="loginPassword"
+                                autocomplete="current-password"
                                 placeholder="••••"
                                 style="
                                     border-radius: 8px;
@@ -212,6 +214,36 @@
                                     user-select: none;
                                 "
                             ></i>
+                        </div>
+                        <div
+                            id="savePasswordRow"
+                            style="display: flex; align-items: center; gap: 7px; margin-top: 6px; user-select: none"
+                        >
+                            <input
+                                type="checkbox"
+                                id="savePasswordCheckbox"
+                                checked
+                                style="
+                                    width: 14px;
+                                    height: 14px;
+                                    margin: 0;
+                                    padding: 0;
+                                    cursor: pointer;
+                                    accent-color: #ffba08;
+                                "
+                            />
+                            <label
+                                for="savePasswordCheckbox"
+                                style="
+                                    font-size: 11.5px;
+                                    color: #95a1af;
+                                    cursor: pointer;
+                                    margin: 0;
+                                    line-height: 1.2;
+                                    font-weight: 400;
+                                "
+                                >Remember me</label
+                            >
                         </div>
                         <span
                             id="passwordHintText"
