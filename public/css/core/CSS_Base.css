@@ -57,6 +57,8 @@ body::-webkit-scrollbar,
 #toastNotification-pl,
 .luxury-loader .loader-content,
 #loginOverlay .form-container,
+#maintenanceOverlay .maintenance-card,
+#maintenanceModalOverlay .maintenance-modal-card,
 .info-modal-content,
 .scan-delete-dialog {
     zoom: var(--prv-zoom, 1);
@@ -219,6 +221,100 @@ h1 {
     align-items: center;
     gap: 35px;
     height: 100%;
+}
+
+.header-right-group {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    height: 100%;
+}
+
+.header-theme-divider {
+    width: 1px;
+    height: 18px;
+    background: rgba(255, 255, 255, 0.14);
+    flex-shrink: 0;
+}
+
+.header-utility-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+#btn-theme-toggle,
+#btn-maintenance-toggle {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #ffba08;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    cursor: pointer;
+    flex-shrink: 0;
+    outline: none;
+    transition:
+        background-color 0.2s ease,
+        border-color 0.2s ease,
+        color 0.2s ease,
+        transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 0.2s ease;
+}
+
+#btn-theme-toggle:hover,
+#btn-maintenance-toggle:hover {
+    background: rgba(255, 186, 8, 0.14);
+    border-color: rgba(255, 186, 8, 0.55);
+    box-shadow: 0 0 12px rgba(255, 186, 8, 0.25);
+    transform: translateY(-1px);
+}
+
+#btn-theme-toggle:active,
+#btn-maintenance-toggle:active {
+    transform: scale(0.92);
+}
+
+#btn-maintenance-toggle.maintenance-active {
+    background: rgba(255, 77, 77, 0.18);
+    border-color: rgba(255, 77, 77, 0.75);
+    color: #ff6b6b;
+    box-shadow: 0 0 14px rgba(255, 77, 77, 0.38);
+    animation: maintenancePulse 2s ease-in-out infinite;
+}
+
+#btn-maintenance-toggle.maintenance-active:hover {
+    background: rgba(255, 77, 77, 0.28);
+    border-color: #ff4d4d;
+    box-shadow: 0 0 16px rgba(255, 77, 77, 0.55);
+}
+
+@keyframes maintenancePulse {
+    0%,
+    100% {
+        box-shadow: 0 0 10px rgba(255, 77, 77, 0.3);
+    }
+    50% {
+        box-shadow: 0 0 18px rgba(255, 77, 77, 0.65);
+    }
+}
+
+#btn-logout i {
+    color: rgba(255, 255, 255, 0.4);
+}
+
+#btn-logout .logout-txt {
+    color: rgba(255, 255, 255, 0.6);
+}
+
+#btn-logout:hover i,
+#btn-logout:hover .logout-txt {
+    color: #ffffff;
 }
 
 .menu a {
@@ -604,4 +700,272 @@ h1 {
         opacity: 1;
         transform: none !important;
     }
+}
+
+/* MÀN HÌNH BẢO TRÌ & MODAL QUẢN TRỊ BẢO TRÌ */
+#maintenanceOverlay.maintenance-overlay {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    z-index: 99999990 !important;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(2, 12, 24, 0.88);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+}
+
+.maintenance-card {
+    width: 480px !important;
+    max-width: calc(100vw - 32px) !important;
+    padding: 32px 28px !important;
+    font-family: "Poppins", "Segoe UI", Arial, sans-serif;
+    text-align: center;
+    transform: none !important;
+    opacity: 1 !important;
+    background: rgba(12, 27, 45, 0.94) !important;
+    border: 1.5px solid rgba(255, 186, 8, 0.45) !important;
+    border-radius: 14px !important;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.7) !important;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    animation: popIn_PL 0.35s ease-out;
+}
+
+.maintenance-logo {
+    width: 68px;
+    margin-bottom: 14px;
+}
+
+.maintenance-icon-badge {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background: rgba(255, 77, 77, 0.14);
+    border: 1px solid rgba(255, 77, 77, 0.45);
+    color: #ff6b6b;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+    margin-bottom: 14px;
+}
+
+.maintenance-title {
+    margin: 0 0 10px 0;
+    color: #ffba08;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+}
+
+.maintenance-desc {
+    margin: 0 0 14px 0;
+    color: #d6dde6;
+    font-size: 13.5px;
+    line-height: 1.55;
+    white-space: pre-line;
+}
+
+.maintenance-meta {
+    font-size: 11.5px;
+    color: #95a1af;
+    margin-bottom: 18px;
+    font-family: inherit;
+}
+
+.maintenance-actions {
+    display: flex;
+    width: 100%;
+    gap: 12px;
+    margin-top: 6px;
+}
+
+.maintenance-btn-primary,
+.maintenance-btn-secondary {
+    flex: 1;
+    height: 40px !important;
+    border-radius: 8px !important;
+    font-family: inherit !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.6px;
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+
+.maintenance-modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.75);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    z-index: 100000010;
+    display: none;
+    justify-content: center;
+    align-items: center;
+    opacity: 0;
+    transition: opacity 0.25s ease;
+}
+
+.maintenance-modal-card {
+    border: 1.5px solid rgba(255, 186, 8, 0.45);
+    width: 470px;
+    max-width: calc(100vw - 32px);
+    box-shadow: 0 0 28px rgba(0, 0, 0, 0.65);
+    background: rgba(12, 27, 45, 0.96);
+    border-radius: 15px;
+    padding: 26px 24px;
+    font-family: "Poppins", "Segoe UI", Arial, sans-serif;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+.maintenance-modal-icon {
+    color: #ffba08;
+    font-size: 30px;
+    margin-bottom: 8px;
+    filter: drop-shadow(0 0 8px rgba(255, 186, 8, 0.4));
+}
+
+.maintenance-modal-title {
+    color: #ffba08;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 1.8px;
+    margin-bottom: 12px;
+    text-transform: uppercase;
+}
+
+.maintenance-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    margin-bottom: 8px;
+}
+
+.maintenance-status-badge.status-off {
+    background: rgba(46, 204, 113, 0.14);
+    border: 1px solid rgba(46, 204, 113, 0.4);
+    color: #2ecc71;
+}
+
+.maintenance-status-badge.status-on {
+    background: rgba(255, 77, 77, 0.16);
+    border: 1px solid rgba(255, 77, 77, 0.5);
+    color: #ff6b6b;
+}
+
+.maintenance-status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.maintenance-modal-meta {
+    font-size: 11px;
+    color: #95a1af;
+    margin-bottom: 14px;
+}
+
+.maintenance-modal-field {
+    width: 100%;
+    text-align: left;
+    margin: 8px 0 18px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.maintenance-modal-field label {
+    font-size: 11.5px;
+    color: #d6dde6;
+    font-weight: 600;
+    margin: 0;
+}
+
+.maintenance-modal-field label i {
+    color: #ffba08;
+    margin-right: 4px;
+}
+
+.maintenance-modal-field textarea {
+    width: 100%;
+    box-sizing: border-box;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-family: inherit;
+    resize: vertical;
+    min-height: 76px;
+    background: rgba(0, 0, 0, 0.35);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    outline: none;
+    transition: border-color 0.2s ease;
+}
+
+.maintenance-modal-field textarea:focus {
+    border-color: rgba(255, 186, 8, 0.65);
+}
+
+.maintenance-modal-footer {
+    display: flex;
+    width: 100%;
+    gap: 10px;
+}
+
+.maintenance-modal-cancel,
+.maintenance-modal-save,
+.maintenance-modal-action {
+    height: 40px !important;
+    border-radius: 8px !important;
+    font-family: inherit !important;
+    font-size: 11.5px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.4px;
+    white-space: nowrap;
+    padding: 0 12px !important;
+}
+
+.maintenance-modal-cancel {
+    flex: 0.8;
+}
+
+.maintenance-modal-save {
+    flex: 1.1;
+}
+
+.maintenance-modal-action {
+    flex: 1.3;
+}
+
+.maintenance-modal-action.is-turn-on {
+    background: linear-gradient(135deg, #e74c3c, #c0392b) !important;
+    color: #ffffff !important;
+    border-color: rgba(255, 107, 107, 0.5) !important;
+}
+
+.maintenance-modal-action.is-turn-off {
+    background: linear-gradient(135deg, #2ecc71, #27ae60) !important;
+    color: #ffffff !important;
+    border-color: rgba(46, 204, 113, 0.5) !important;
 }

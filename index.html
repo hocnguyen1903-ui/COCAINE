@@ -19,6 +19,15 @@
         <!-- THƯ VIỆN LÕI CHO BCONS DOCUMENT VIEWER -->
         <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
         <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+        <!-- KHÔI PHỤC THEME TRƯỚC KHI RENDER CSS (CHỐNG CHỚP MÀN HÌNH) -->
+        <script>
+            try {
+                if (localStorage.getItem("ken_theme") === "light") {
+                    document.documentElement.setAttribute("data-theme", "light");
+                }
+            } catch (_) {}
+        </script>
+
         <!-- 1. CORE CSS (Nền tảng, Form, Nút & Modal dùng chung) -->
         <link rel="stylesheet" href="public/css/core/CSS_Base.css" />
         <link rel="stylesheet" href="public/css/core/CSS_Forms.css" />
@@ -28,6 +37,9 @@
         <link rel="stylesheet" href="public/css/modules/CSS_Tab_PL.css?v=20261204e" />
         <link rel="stylesheet" href="public/css/modules/CSS_Viewer.css" />
         <link rel="stylesheet" href="public/css/modules/CSS_Drawing.css" />
+
+        <!-- 3. THEME OVERRIDE CSS (Tách riêng Light Mode) -->
+        <link rel="stylesheet" href="public/css/core/CSS_Theme_Light.css?v=20261208g" />
 
         <script src="https://cdn.ably.com/lib/ably.min-2.js"></script>
     </head>
@@ -326,6 +338,37 @@
                 </div>
             </div>
         </div>
+        <!-- MÀN HÌNH KHÓA BẢO TRÌ HỆ THỐNG (CHẶN USER THƯỜNG KHI ADMIN BẬT BẢO TRÌ) -->
+        <div id="maintenanceOverlay" class="luxury-loader maintenance-overlay" style="display: none">
+            <div class="form-container maintenance-card">
+                <img src="https://i.postimg.cc/W4v0Vv2C/logo.png" class="maintenance-logo" alt="BCONS" />
+                <div class="maintenance-icon-badge">
+                    <i class="bi bi-tools"></i>
+                </div>
+                <h2 class="maintenance-title">SYSTEM UNDER MAINTENANCE</h2>
+                <p id="maintenanceOverlayMsg" class="maintenance-desc">
+                    The system is currently undergoing maintenance and upgrades. Please check back in a few minutes.
+                </p>
+                <div id="maintenanceOverlayMeta" class="maintenance-meta" style="display: none"></div>
+                <div class="maintenance-actions">
+                    <button
+                        type="button"
+                        id="btnRetryMaintenance"
+                        class="submit-button maintenance-btn-primary"
+                        onclick="retryMaintenanceCheck_Core()"
+                    >
+                        <i class="bi bi-arrow-clockwise"></i> RETRY
+                    </button>
+                    <button
+                        type="button"
+                        class="btn-secondary-luxury maintenance-btn-secondary"
+                        onclick="performLogout()"
+                    >
+                        <i class="bi bi-box-arrow-left"></i> LOG OUT
+                    </button>
+                </div>
+            </div>
+        </div>
         <div id="contractLoading" class="luxury-loader" style="display: none">
             <div class="loader-content">
                 <img src="https://i.postimg.cc/W4v0Vv2C/logo.png" class="bcons-logo-img-pulse" />
@@ -354,36 +397,15 @@
                         font-size: 14px;
                         transition: all 0.2s ease-in-out;
                     "
-                    onmouseover="
-                        this.querySelector('i').style.color = '#ffffff';
-                        this.querySelector('.logout-txt').style.color = '#ffffff';
-                    "
-                    onmouseout="
-                        this.querySelector('i').style.color = 'rgba(255,255,255,0.4)';
-                        this.querySelector('.logout-txt').style.color = 'rgba(255,255,255,0.6)';
-                    "
                 >
-                    <!-- Icon đăng xuất (Mặc định mờ nhẹ, khi hover sáng màu trắng đồng bộ) -->
+                    <!-- Icon đăng xuất (Mặc định mờ nhẹ, khi hover sáng màu theo theme) -->
                     <i
                         class="bi bi-box-arrow-left"
-                        style="
-                            font-size: 15px;
-                            color: rgba(255, 255, 255, 0.4);
-                            transition: color 0.2s;
-                            position: relative;
-                            top: 0.5px;
-                        "
+                        style="font-size: 15px; transition: color 0.2s; position: relative; top: 0.5px"
                     ></i>
 
                     <!-- Chữ Log out mờ nhẹ -->
-                    <span
-                        class="logout-txt"
-                        style="
-                            color: rgba(255, 255, 255, 0.6);
-                            font-weight: 500;
-                            transition: color 0.2s;
-                            letter-spacing: 0.3px;
-                        "
+                    <span class="logout-txt" style="font-weight: 500; transition: color 0.2s; letter-spacing: 0.3px"
                         >Log out,</span
                     >
 
@@ -487,28 +509,50 @@
                 </div>
             </div>
 
-            <div class="menu">
-                <a href="javascript:void(0)" id="btn-about" onclick="openTab('tab-about')" class="active"
-                    ><b>ABOUT</b></a
-                >
-                <a href="javascript:void(0)" id="btn-hd" onclick="openTab('tab-hdtcxd')">CONTRACT</a>
-                <a href="javascript:void(0)" id="btn-pl" onclick="openTab('tab-plhd')">EXTENSIONS</a>
-                <a href="javascript:void(0)" id="btn-tbkq" onclick="openTab('tab-tbkq')">NOTICES</a>
-                <a href="javascript:void(0)" id="btn-drawing" onclick="openTab('tab-drawing')">DRAWING</a>
-                <div class="header-dropdown">
-                    <a href="javascript:void(0)"><b>RESOURCE</b></a>
-                    <div class="dropdown-menu-content">
-                        <a
-                            href="https://docs.google.com/spreadsheets/d/1y73SqPevgBN7s0_uhUhYQoGD1OXDbDgvHHXbLQD1EH0"
-                            target="_blank"
-                            >DATABASE</a
-                        >
-                        <a
-                            href="https://drive.google.com/drive/folders/1pyq3zmQHligiYxr2MqvEr9aijByqqkhB?usp=sharing"
-                            target="_blank"
-                            >DRIVE</a
-                        >
+            <div class="header-right-group">
+                <div class="menu">
+                    <a href="javascript:void(0)" id="btn-about" onclick="openTab('tab-about')" class="active"
+                        ><b>ABOUT</b></a
+                    >
+                    <a href="javascript:void(0)" id="btn-hd" onclick="openTab('tab-hdtcxd')">CONTRACT</a>
+                    <a href="javascript:void(0)" id="btn-pl" onclick="openTab('tab-plhd')">EXTENSIONS</a>
+                    <a href="javascript:void(0)" id="btn-tbkq" onclick="openTab('tab-tbkq')">NOTICES</a>
+                    <a href="javascript:void(0)" id="btn-drawing" onclick="openTab('tab-drawing')">DRAWING</a>
+                    <div class="header-dropdown">
+                        <a href="javascript:void(0)"><b>RESOURCE</b></a>
+                        <div class="dropdown-menu-content">
+                            <a
+                                href="https://docs.google.com/spreadsheets/d/1y73SqPevgBN7s0_uhUhYQoGD1OXDbDgvHHXbLQD1EH0"
+                                target="_blank"
+                                >DATABASE</a
+                            >
+                            <a
+                                href="https://drive.google.com/drive/folders/1pyq3zmQHligiYxr2MqvEr9aijByqqkhB?usp=sharing"
+                                target="_blank"
+                                >DRIVE</a
+                            >
+                        </div>
                     </div>
+                </div>
+                <span class="header-theme-divider" aria-hidden="true"></span>
+                <div class="header-utility-actions">
+                    <button
+                        type="button"
+                        id="btn-theme-toggle"
+                        onclick="toggleTheme()"
+                        aria-label="Chuyển chế độ Sáng / Tối"
+                    >
+                        <i class="bi bi-sun-fill" id="themeToggleIcon"></i>
+                    </button>
+                    <button
+                        type="button"
+                        id="btn-maintenance-toggle"
+                        style="display: none"
+                        onclick="openMaintenanceModal_Core()"
+                        aria-label="Chế độ Bảo trì (Admin)"
+                    >
+                        <i class="bi bi-tools" id="maintenanceToggleIcon"></i>
+                    </button>
                 </div>
             </div>
         </div>
@@ -3264,6 +3308,64 @@
                         onclick="submitChangePassword()"
                     >
                         UPDATE PASSWORD
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- MODAL QUẢN TRỊ CHẾ ĐỘ BẢO TRÌ (CHỈ DÀNH CHO ADMIN) -->
+        <div
+            id="maintenanceModalOverlay"
+            class="maintenance-modal-overlay"
+            style="display: none"
+            onclick="if (event.target === this) closeMaintenanceModal_Core();"
+        >
+            <div class="scan-delete-dialog maintenance-modal-card">
+                <div class="maintenance-modal-icon">
+                    <i class="bi bi-tools"></i>
+                </div>
+                <div class="maintenance-modal-title">SYSTEM MAINTENANCE</div>
+                <div id="maintenanceStatusBadge" class="maintenance-status-badge status-off">
+                    <span class="maintenance-status-dot"></span>
+                    <span id="maintenanceStatusLabel">SYSTEM ONLINE</span>
+                </div>
+                <div id="maintenanceModalMeta" class="maintenance-modal-meta" style="display: none"></div>
+
+                <div class="maintenance-modal-field">
+                    <label for="maintenanceMessageInput">
+                        <i class="bi bi-chat-left-text-fill"></i> Message shown to users
+                    </label>
+                    <textarea
+                        id="maintenanceMessageInput"
+                        rows="3"
+                        placeholder="The system is currently undergoing maintenance and upgrades. Please check back in a few minutes."
+                    ></textarea>
+                </div>
+
+                <div class="maintenance-modal-footer">
+                    <button
+                        type="button"
+                        class="btn-secondary-luxury maintenance-modal-cancel"
+                        onclick="closeMaintenanceModal_Core()"
+                    >
+                        CANCEL
+                    </button>
+                    <button
+                        type="button"
+                        id="maintenanceUpdateMsgBtn"
+                        class="btn-secondary-luxury maintenance-modal-save"
+                        style="display: none"
+                        onclick="submitMaintenanceMode_Core(true)"
+                    >
+                        UPDATE
+                    </button>
+                    <button
+                        type="button"
+                        id="maintenanceActionBtn"
+                        class="submit-button maintenance-modal-action"
+                        onclick="toggleMaintenanceMode_Core()"
+                    >
+                        ENABLE MAINTENANCE
                     </button>
                 </div>
             </div>

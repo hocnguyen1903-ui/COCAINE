@@ -8,6 +8,71 @@ const EXPORT_FOLDER_ID = "1pyq3zmQHligiYxr2MqvEr9aijByqqkhB";
 var GLOBAL_STAFF_NAME = "UNKNOWN";
 var GLOBAL_STAFF_ROLE = "USER"; // Mặc định quyền của phiên làm việc là USER
 
+// --- CẤU HÌNH TRẠNG THÁI BẢO TRÌ HỆ THỐNG ---
+const MAINTENANCE_PROP_KEY = "SYSTEM_MAINTENANCE_STATE";
+const DEFAULT_MAINTENANCE_MESSAGE =
+  "The system is currently undergoing maintenance and upgrades. Please check back in a few minutes.";
+const LEGACY_DEFAULT_MAINTENANCE_MESSAGE = "Hệ thống đang được bảo trì và nâng cấp. Vui lòng quay lại sau ít phút.";
+
+/**
+ * Đọc trạng thái bảo trì hệ thống từ ScriptProperties.
+ */
+function getMaintenanceState_() {
+  const fallback = {
+    enabled: false,
+    message: DEFAULT_MAINTENANCE_MESSAGE,
+    updatedAt: null,
+    updatedBy: ""
+  };
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty(MAINTENANCE_PROP_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    const rawMsg = parsed && typeof parsed.message === "string" ? parsed.message.trim() : "";
+    const normalizedMsg =
+      !rawMsg || rawMsg === LEGACY_DEFAULT_MAINTENANCE_MESSAGE ? DEFAULT_MAINTENANCE_MESSAGE : rawMsg;
+    return {
+      enabled: Boolean(parsed && parsed.enabled),
+      message: normalizedMsg,
+      updatedAt: parsed && parsed.updatedAt ? parsed.updatedAt : null,
+      updatedBy: parsed && parsed.updatedBy ? String(parsed.updatedBy) : ""
+    };
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function getMaintenanceStatus() {
+  return getMaintenanceState_();
+}
+
+/**
+ * Bật / tắt chế độ bảo trì hệ thống (chỉ ADMIN).
+ */
+function setMaintenanceMode(payload) {
+  if (GLOBAL_STAFF_ROLE !== "ADMIN") {
+    throw new Error("BẢO MẬT: Chỉ ADMIN mới có quyền bật/tắt chế độ bảo trì!");
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    const prev = getMaintenanceState_();
+    const enabled = Boolean(payload && payload.enabled);
+    const rawMsg = payload && typeof payload.message === "string" ? payload.message.trim() : "";
+    const nextState = {
+      enabled: enabled,
+      message: rawMsg || (enabled ? prev.message || DEFAULT_MAINTENANCE_MESSAGE : DEFAULT_MAINTENANCE_MESSAGE),
+      updatedAt: new Date().toISOString(),
+      updatedBy: GLOBAL_STAFF_NAME || "ADMIN"
+    };
+    PropertiesService.getScriptProperties().setProperty(MAINTENANCE_PROP_KEY, JSON.stringify(nextState));
+    return nextState;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 // --- CẤU HÌNH KHÓA TRUYỀN TIN THỜI GIAN THỰC ABLY ---
 const ABLY_API_KEY = "GNetjA.Fp7ryA:mZOogyAfJeLjEL-J3WN-893xuKX-_vZvj25jv0AR8RU";
 
@@ -264,7 +329,7 @@ function loginUser(mail, password) {
   const token = signSessionToken_(targetMail);
   cache.put("USER_AUTH_" + targetMail, `${matchedName}|${role}`, 1800);
 
-  return { success: true, token: token, name: matchedName, role: role };
+  return { success: true, token: token, name: matchedName, role: role, maintenance: getMaintenanceState_() };
 }
 
 function approveUser_InApp(mail) {
@@ -733,7 +798,7 @@ function getSystemData(token) {
 
   const useSbDb = isSupabaseDbEnabled_();
   const useSbCalc = isSupabaseCalcEnabled_();
-  const baseRanges = ["DATABCONS!A3:B", "DATAGOITHAU!B12:T", "DATAGOITHAU!N3:N", "DATANTP!C3:D"];
+  const baseRanges = ["DATABCONS!A3:B", "DATABCONS!R3:R", "DATAGOITHAU!B12:T", "DATAGOITHAU!N3:N", "DATANTP!C3:D"];
   if (!useSbCalc) baseRanges.push("X!A4:V");
   const ranges = useSbDb ? baseRanges : ["User_Registry!A2:E"].concat(baseRanges);
 
@@ -748,10 +813,11 @@ function getSystemData(token) {
   const offset = useSbDb ? 0 : 1;
   const userRegistryData = useSbDb ? [] : valueRanges[0]?.values || [];
   const dataBcons = valueRanges[offset]?.values || [];
-  const dataGoiThau = valueRanges[offset + 1]?.values || [];
-  const dataWarranty = valueRanges[offset + 2]?.values || [];
-  const dataNTP = valueRanges[offset + 3]?.values || [];
-  const dataX = useSbCalc ? [] : valueRanges[offset + 4]?.values || [];
+  const dataLocations = valueRanges[offset + 1]?.values || [];
+  const dataGoiThau = valueRanges[offset + 2]?.values || [];
+  const dataWarranty = valueRanges[offset + 3]?.values || [];
+  const dataNTP = valueRanges[offset + 4]?.values || [];
+  const dataX = useSbCalc ? [] : valueRanges[offset + 5]?.values || [];
 
   // 1. LẤY DANH SÁCH USER CHỜ PHÊ DUYỆT (PENDING)
   let pendingUsers = [];
@@ -768,7 +834,7 @@ function getSystemData(token) {
     });
   }
 
-  // 2. LẤY DATA DỰ ÁN CHO HỢP ĐỒNG (TỪ DATABCONS)
+  // 2. LẤY DATA DỰ ÁN & DANH SÁCH MÃ CÔNG TY BÊN A (TỪ DATABCONS)
   const reversedBcons = [...dataBcons].reverse();
   const projectHD = reversedBcons
     .map((r) => {
@@ -779,6 +845,16 @@ function getSystemData(token) {
       };
     })
     .filter((i) => i && i.display);
+
+  const seenLocations = new Set();
+  const locationsList = [];
+  dataLocations.forEach((r) => {
+    const code = (r[0] || "").toString().trim();
+    if (code && !seenLocations.has(code)) {
+      seenLocations.add(code);
+      locationsList.push(code);
+    }
+  });
 
   // 3. LẤY DATA GÓI THẦU & BẢO HÀNH
   const packHD = dataGoiThau
@@ -841,8 +917,10 @@ function getSystemData(token) {
   return {
     hd: { project: projectHD, pack: packHD, warranty: warrantyHD, contractor: contractorHD },
     pl: { field0: field0PL },
+    locations: locationsList,
     pendingUsers: pendingUsers,
-    currentUserRole: GLOBAL_STAFF_ROLE ? GLOBAL_STAFF_ROLE.toUpperCase().trim() : "USER"
+    currentUserRole: GLOBAL_STAFF_ROLE ? GLOBAL_STAFF_ROLE.toUpperCase().trim() : "USER",
+    maintenance: getMaintenanceState_()
   };
 }
 
@@ -871,7 +949,8 @@ function doPost(e) {
     "registerUser",
     "requestPasswordResetOtp",
     "resetPasswordWithOtp",
-    "resetPasswordByCredentials"
+    "resetPasswordByCredentials",
+    "getMaintenanceStatus"
   ];
 
   if (!publicActions.includes(action)) {
@@ -882,15 +961,44 @@ function doPost(e) {
         JSON.stringify({ status: "error", message: authError.message })
       ).setMimeType(ContentService.MimeType.JSON);
     }
+
+    if (GLOBAL_STAFF_ROLE !== "ADMIN") {
+      const maintState = getMaintenanceState_();
+      if (maintState.enabled) {
+        return ContentService.createTextOutput(
+          JSON.stringify({
+            status: "error",
+            code: "MAINTENANCE_MODE",
+            message: "MAINTENANCE_MODE: " + maintState.message,
+            maintenance: maintState
+          })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
+    }
   } else {
     if (token) {
       try {
         authenticateAndGetName(token);
       } catch (ignored) {}
     }
+    if (action === "registerUser") {
+      const maintState = getMaintenanceState_();
+      if (maintState.enabled) {
+        return ContentService.createTextOutput(
+          JSON.stringify({
+            status: "error",
+            code: "MAINTENANCE_MODE",
+            message: "MAINTENANCE_MODE: " + maintState.message,
+            maintenance: maintState
+          })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
+    }
   }
 
   const routes = {
+    getMaintenanceStatus: () => getMaintenanceStatus(),
+    setMaintenanceMode: () => setMaintenanceMode(payload),
     loginUser: () => loginUser(payload?.mail, payload?.password),
     registerUser: () => registerUser(payload?.mail, payload?.name, payload?.password),
     requestPasswordResetOtp: () => requestPasswordResetOtp(payload?.mail),

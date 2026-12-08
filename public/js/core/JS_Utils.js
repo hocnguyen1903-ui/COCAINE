@@ -3,15 +3,42 @@
 // ==========================================================================
 
 /**
- * 1. Hàm đổ dữ liệu chi nhánh (Location)
+ * 1. Hàm đổ dữ liệu chi nhánh (Location) - ưu tiên lấy động từ DATABCONS!R3:R qua SYSTEM_DATA.locations
  */
+function getActiveLocationsList() {
+    const dynamic =
+        typeof SYSTEM_DATA !== "undefined" && SYSTEM_DATA && Array.isArray(SYSTEM_DATA.locations)
+            ? SYSTEM_DATA.locations.map((v) => String(v || "").trim()).filter(Boolean)
+            : [];
+    return dynamic.length > 0 ? dynamic : LIST_LOCATIONS;
+}
+
 window.setupLocation = function (selectId, onchangeFunc) {
     const loc = document.getElementById(selectId);
-    if (loc) {
-        loc.innerHTML = LIST_LOCATIONS.map((o) => `<option value="${o}">${o}</option>`).join("");
-        if (typeof onchangeFunc === "function") loc.onchange = onchangeFunc;
-        console.log("✅ Location Ready: " + selectId);
+    if (!loc) return;
+    const prevVal = loc.value;
+    const list = getActiveLocationsList();
+    loc.innerHTML = "";
+    list.forEach((o) => {
+        const opt = document.createElement("option");
+        opt.value = o;
+        opt.textContent = o;
+        loc.appendChild(opt);
+    });
+    if (prevVal && list.includes(prevVal)) {
+        loc.value = prevVal;
     }
+    if (typeof onchangeFunc === "function") loc.onchange = onchangeFunc;
+    if (prevVal && prevVal !== loc.value && typeof loc.onchange === "function") {
+        loc.onchange();
+    }
+};
+
+window.refreshLocationDropdowns = function () {
+    ["locationDropdown-hd", "locationDropdown-pl", "locationDropdown-tb"].forEach((id) => {
+        const loc = document.getElementById(id);
+        if (loc) window.setupLocation(id, loc.onchange);
+    });
 };
 
 /**
@@ -674,4 +701,53 @@ function bindFormValidationClear(formId, getFieldsConfig) {
     form.addEventListener("input", handler);
     form.addEventListener("change", handler);
     form.dataset.validationBound = "1";
+}
+
+/**
+ * 10. Chuyển đổi giao diện Sáng / Tối (lưu trạng thái vào localStorage)
+ */
+const THEME_STORAGE_KEY = "ken_theme";
+
+window.isLightTheme = function () {
+    return document.documentElement.getAttribute("data-theme") === "light";
+};
+
+function syncThemeToggleButton() {
+    const btn = document.getElementById("btn-theme-toggle");
+    const icon = document.getElementById("themeToggleIcon");
+    const isLight = window.isLightTheme();
+    if (icon) {
+        icon.className = isLight ? "bi bi-moon-stars-fill" : "bi bi-sun-fill";
+    }
+    if (btn) {
+        const label = isLight ? "Chuyển sang chế độ Tối" : "Chuyển sang chế độ Sáng";
+        btn.setAttribute("aria-label", label);
+    }
+}
+
+window.applyTheme = function (theme) {
+    const next = theme === "light" ? "light" : "dark";
+    if (next === "light") {
+        document.documentElement.setAttribute("data-theme", "light");
+    } else {
+        document.documentElement.removeAttribute("data-theme");
+    }
+    try {
+        localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch (_) {}
+    syncThemeToggleButton();
+
+    if (window.__BconsDrawing && typeof window.__BconsDrawing.applyMindmapTheme === "function") {
+        window.__BconsDrawing.applyMindmapTheme();
+    }
+};
+
+window.toggleTheme = function () {
+    window.applyTheme(window.isLightTheme() ? "dark" : "light");
+};
+
+if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", syncThemeToggleButton);
+} else {
+    syncThemeToggleButton();
 }
