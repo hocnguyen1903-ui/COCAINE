@@ -36,9 +36,13 @@ function getNextRowAfterLastData_SO(sheet, startRow, colB, colE) {
 function getContractTemplateId_HD(type) {
   const ids = {
     BCONS: "1DghIQwP3P5YmsHPKjyw1Uw1ZnOskLKAN3yR18TAgkZM",
-    DBCONS: "1gQ1RqteS09IURX4O63KcQZ1BbpHMBMiEtD7jtO31l3Y"
+    DBCONS: "1gQ1RqteS09IURX4O63KcQZ1BbpHMBMiEtD7jtO31l3Y",
+    CTYA: "13Qlnya4asZuC4S4DAcZ4Fd4GVVsd4Te_QHk6TjjCbZQ"
   };
-  return ids[type];
+  const key = String(type || "")
+    .trim()
+    .toUpperCase();
+  return ids[key] || ids[type];
 }
 
 function createExportedDocCopy_(templateId, name, folderErrMsg, copyErrMsg) {

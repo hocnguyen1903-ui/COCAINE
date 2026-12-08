@@ -29,6 +29,24 @@ function initTabHD() {
     setupLocation("locationDropdown-hd", updateContractNo_HD);
     setupLuxuryCalendar("#dateDisplay-hd", "dateDisplay-hd", () => updateContractNo_HD());
     bindFormValidationClear("dataForm-hd", getRequiredFieldsConfig_HD);
+
+    const form = document.getElementById("dataForm-hd");
+    if (form && !form.dataset.radioSyncBound) {
+        form.dataset.radioSyncBound = "1";
+        // Đồng bộ trạng thái thực tế ngay trước khi click để tránh lệch wasChecked khi reset/ẩn trường
+        form.addEventListener("pointerdown", (e) => {
+            const label = e.target.closest(".radio-label");
+            const radio = label?.querySelector('input[type="radio"]');
+            if (radio) {
+                radio.wasChecked = radio.checked;
+            }
+        });
+        form.addEventListener("reset", () => {
+            form.querySelectorAll('input[type="radio"]').forEach((r) => {
+                r.wasChecked = false;
+            });
+        });
+    }
 }
 
 /**
@@ -60,6 +78,10 @@ function clearForm_HD() {
     document.getElementById("draftContractCheckbox-hd").checked = false;
     document.getElementById("pl01Checkbox-hd").checked = false;
     document.getElementById("field8-hd").value = "";
+    document.querySelectorAll('#dataForm-hd input[type="radio"]').forEach((r) => {
+        r.checked = false;
+        r.wasChecked = false;
+    });
     clearFormFieldErrors("dataForm-hd");
 
     // Reset Lịch về hôm nay
@@ -96,7 +118,10 @@ function checkField5_HD() {
     if (val && val !== "0") showFieldSmoothly("radio-guarantee-container-hd");
     else {
         closeSmoothly("radio-guarantee-container-hd");
-        document.querySelectorAll('input[name="option-hd"]').forEach((r) => (r.checked = false));
+        document.querySelectorAll('input[name="option-hd"]').forEach((r) => {
+            r.checked = false;
+            r.wasChecked = false;
+        });
     }
 }
 

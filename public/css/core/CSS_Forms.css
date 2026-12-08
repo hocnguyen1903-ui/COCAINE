@@ -123,6 +123,7 @@ input.field-error-blink:not([type="checkbox"]):not([type="radio"]):not([type="fi
     cursor: pointer;
     font-size: 14px;
     color: white;
+    user-select: none;
 }
 
 .radio-label input[type="radio"] {
