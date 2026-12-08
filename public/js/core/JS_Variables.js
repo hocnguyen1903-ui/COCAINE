@@ -3,7 +3,8 @@
 // ==========================================================================
 let SYSTEM_DATA = {
     hd: { project: [], pack: [], contractor: [], warranty: [] },
-    pl: { field0: [] }
+    pl: { field0: [] },
+    locations: []
 };
 
 let isDrawingLibsLoaded = false;
@@ -239,6 +240,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (typeof closeCancelTransferModal_PL === "function") closeCancelTransferModal_PL();
             if (typeof cancelDeleteScan_PL === "function") cancelDeleteScan_PL();
             if (typeof closeChangePasswordModal === "function") closeChangePasswordModal();
+            if (typeof closeMaintenanceModal_Core === "function") closeMaintenanceModal_Core();
 
             const hasOpenPanel =
                 document.getElementById("edit-panel-pl")?.classList.contains("active") ||

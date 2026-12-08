@@ -421,6 +421,7 @@ async function loadSystemData(isSilent = false) {
     const name = localStorage.getItem("bcons_staff_identity");
     const displayEl = document.getElementById("staffNameDisplay");
     if (displayEl && name) displayEl.textContent = name;
+    syncMaintenanceButtonUI_Core();
 
     // 1. NẠP DỮ LIỆU TỪ CACHE LOCALSTORAGE KHI MỞ TRANG (không ghi đè RAM khi đồng bộ ngầm)
     if (!isSilent) {
@@ -431,6 +432,7 @@ async function loadSystemData(isSilent = false) {
                 SYSTEM_DATA = cachedData;
                 PRECOMPUTED_PL_DATA = null;
                 pendingUsersList_PL = cachedData.pendingUsers || [];
+                if (typeof refreshLocationDropdowns === "function") refreshLocationDropdowns();
 
                 if (INITIALIZED_TABS["tab-plhd"] && typeof executeFilter_PL === "function") {
                     executeFilter_PL(false, false, true);
@@ -451,6 +453,11 @@ async function loadSystemData(isSilent = false) {
                     }
                     updateBellBadge();
                 }
+                if (cachedData.maintenance) {
+                    applyMaintenanceState_Core(cachedData.maintenance);
+                } else {
+                    syncMaintenanceButtonUI_Core();
+                }
             }
         } catch (cacheErr) {
             console.warn("Lỗi đọc cache khởi động:", cacheErr);
@@ -464,7 +471,9 @@ async function loadSystemData(isSilent = false) {
 
     // Tiết kiệm API trên localhost: dùng cache nếu mới tải trong vòng DEV_CACHE_TTL_MS
     if (!isSilent && hasFreshDevSystemCache_Core() && typeof SYSTEM_DATA !== "undefined" && SYSTEM_DATA) {
+        syncMaintenanceButtonUI_Core();
         if (name) initAblyRealtimeConnection();
+        checkMaintenanceStatus_Core(true);
         return;
     }
 
@@ -480,12 +489,18 @@ async function loadSystemData(isSilent = false) {
             SYSTEM_DATA = sysData;
             PRECOMPUTED_PL_DATA = null;
             pendingUsersList_PL = sysData.pendingUsers || [];
+            if (typeof refreshLocationDropdowns === "function") refreshLocationDropdowns();
 
             localStorage.setItem("bcons_cached_system_data", JSON.stringify(sysData));
             localStorage.setItem("bcons_cached_system_data_ts", String(Date.now()));
 
             if (sysData.currentUserRole) {
                 localStorage.setItem("bcons_staff_role", sysData.currentUserRole);
+            }
+            if (sysData.maintenance) {
+                applyMaintenanceState_Core(sysData.maintenance);
+            } else {
+                syncMaintenanceButtonUI_Core();
             }
 
             if (INITIALIZED_TABS["tab-plhd"] && typeof executeFilter_PL === "function") {
@@ -512,7 +527,10 @@ async function loadSystemData(isSilent = false) {
     } catch (error) {
         console.error("Lỗi đồng bộ ngầm máy chủ:", error);
         const hasCache = !!localStorage.getItem("bcons_cached_system_data");
-        if (!hasCache && (!error.message || !error.message.includes("UNAUTHORIZED"))) {
+        if (
+            !hasCache &&
+            (!error.message || (!error.message.includes("UNAUTHORIZED") && !error.message.includes("MAINTENANCE_MODE")))
+        ) {
             showToast_PL("⚠️ Lỗi kết nối máy chủ, vui lòng kiểm tra mạng!", "error");
         }
     }
@@ -667,7 +685,8 @@ async function callBackend(action, data = {}, retries = 1) {
         "registerUser",
         "requestPasswordResetOtp",
         "resetPasswordWithOtp",
-        "resetPasswordByCredentials"
+        "resetPasswordByCredentials",
+        "getMaintenanceStatus"
     ];
 
     // Chỉ chặn ở Client nếu là hành động GHI mà chưa đăng nhập
@@ -704,7 +723,8 @@ async function callBackend(action, data = {}, retries = 1) {
         "callCloudVisionApiBatch",
         "saveDriveCacheFast",
         "overwritePdfFile_Backend",
-        "getPdfOverwriteSession_Backend"
+        "getPdfOverwriteSession_Backend",
+        "setMaintenanceMode"
     ];
 
     if (writeActions.includes(action)) {
@@ -742,6 +762,17 @@ async function callBackend(action, data = {}, retries = 1) {
             }
 
             if (res.status === "error") {
+                if (res.code === "MAINTENANCE_MODE" || (res.message && res.message.includes("MAINTENANCE_MODE:"))) {
+                    const fallbackMsg = (res.message || "").replace(/^MAINTENANCE_MODE:\s*/i, "").trim();
+                    const maintState = res.maintenance || {
+                        enabled: true,
+                        message: fallbackMsg || DEFAULT_MAINTENANCE_MSG_CORE
+                    };
+                    applyMaintenanceState_Core(maintState);
+                    if (localStorage.getItem("bcons_session_token")) {
+                        initAblyRealtimeConnection();
+                    }
+                }
                 if (res.message && res.message.includes("UNAUTHORIZED")) {
                     localStorage.removeItem("bcons_session_token");
                     localStorage.removeItem("bcons_staff_identity");
@@ -876,7 +907,13 @@ async function performLogin() {
             if (displayEl) displayEl.textContent = res.name;
 
             document.getElementById("loginOverlay").style.setProperty("display", "none", "important");
-            showToast_PL(`Chào sếp ${res.name}, đăng nhập thành công!`, "success");
+            syncMaintenanceButtonUI_Core();
+            if (res.maintenance) {
+                applyMaintenanceState_Core(res.maintenance);
+            }
+            if (!res.maintenance?.enabled || isCurrentUserAdmin_Core()) {
+                showToast_PL(`Chào sếp ${res.name}, đăng nhập thành công!`, "success");
+            }
 
             localStorage.removeItem("bcons_cached_system_data_ts");
             loadSystemData();
@@ -1959,7 +1996,9 @@ function hasBlockingOverlayOpen() {
         "data-delete-confirm-overlay",
         "scan-delete-confirm-overlay",
         "cancel-transfer-confirm-overlay",
-        "changePasswordModal"
+        "changePasswordModal",
+        "maintenanceOverlay",
+        "maintenanceModalOverlay"
     ];
     return overlayIds.some((id) => {
         const el = document.getElementById(id);
@@ -2353,6 +2392,30 @@ function initAblyRealtimeConnection() {
             }
         });
 
+        // 3. Đăng ký nhận thông báo Chế độ Bảo trì Hệ thống Realtime
+        ablyChannel.subscribe("maintenance_update", (message) => {
+            const maintInfo = typeof message.data === "string" ? JSON.parse(message.data) : message.data;
+            if (!maintInfo) return;
+
+            const wasBlocked = isMaintenanceOverlayVisible_Core();
+            applyMaintenanceState_Core(maintInfo);
+
+            const isSameTab = maintInfo.clientId && maintInfo.clientId === ABLY_TAB_CLIENT_ID;
+            if (!isSameTab) {
+                if (isCurrentUserAdmin_Core()) {
+                    showToast_PL(
+                        maintInfo.enabled
+                            ? `🛠️ <b>${maintInfo.staffName || "Admin"}</b> vừa bật chế độ bảo trì.`
+                            : `✅ <b>${maintInfo.staffName || "Admin"}</b> vừa tắt chế độ bảo trì.`,
+                        maintInfo.enabled ? "error" : "success"
+                    );
+                } else if (!maintInfo.enabled && wasBlocked) {
+                    showToast_PL("✅ Hệ thống đã hoàn tất bảo trì!", "success");
+                    loadSystemData(true);
+                }
+            }
+        });
+
         console.log("⚡ [Realtime] Cổng kết nối WebSockets Ably đã sẵn sàng!");
     } catch (e) {
         console.error("[Realtime Error] Lỗi kết nối hệ thống thời gian thực Ably: " + e.message);
@@ -2476,4 +2539,262 @@ function drawFallbackFavicon(favicon, count) {
     drawFaviconBadge(ctx, count);
 
     favicon.href = canvas.toDataURL("image/png");
+}
+
+// ==========================================================================
+// QUẢN TRỊ CHẾ ĐỘ BẢO TRÌ HỆ THỐNG (ADMIN ONLY)
+// ==========================================================================
+const DEFAULT_MAINTENANCE_MSG_CORE =
+    "The system is currently undergoing maintenance and upgrades. Please check back in a few minutes.";
+const LEGACY_MAINTENANCE_MSG_CORE = "Hệ thống đang được bảo trì và nâng cấp. Vui lòng quay lại sau ít phút.";
+let SYSTEM_MAINTENANCE_STATE = {
+    enabled: false,
+    message: DEFAULT_MAINTENANCE_MSG_CORE,
+    updatedAt: null,
+    updatedBy: ""
+};
+let isMaintenanceSubmitting_Core = false;
+
+function isCurrentUserAdmin_Core() {
+    return (localStorage.getItem("bcons_staff_role") || "").toUpperCase().trim() === "ADMIN";
+}
+
+function formatMaintenanceTime_Core(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleString("en-GB", {
+        hour: "2-digit",
+        minute: "2-digit",
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour12: false
+    });
+}
+
+function buildMaintenanceMetaText_Core(state) {
+    if (!state || !state.updatedAt) return "";
+    const timeStr = formatMaintenanceTime_Core(state.updatedAt);
+    const byStr = state.updatedBy ? ` by ${state.updatedBy}` : "";
+    return timeStr ? `Updated at ${timeStr}${byStr}` : "";
+}
+
+function isMaintenanceOverlayVisible_Core() {
+    const el = document.getElementById("maintenanceOverlay");
+    return Boolean(el && window.getComputedStyle(el).display !== "none");
+}
+
+function syncMaintenanceButtonUI_Core() {
+    const btn = document.getElementById("btn-maintenance-toggle");
+    if (!btn) return;
+    if (!isCurrentUserAdmin_Core()) {
+        btn.style.display = "none";
+        btn.classList.remove("maintenance-active");
+        return;
+    }
+    btn.style.display = "inline-flex";
+    const isOn = Boolean(SYSTEM_MAINTENANCE_STATE && SYSTEM_MAINTENANCE_STATE.enabled);
+    btn.classList.toggle("maintenance-active", isOn);
+    const label = isOn ? "Maintenance Mode: ON" : "Maintenance Mode: OFF";
+    btn.setAttribute("aria-label", label);
+}
+
+function syncMaintenanceModalContent_Core() {
+    const badge = document.getElementById("maintenanceStatusBadge");
+    const statusLabel = document.getElementById("maintenanceStatusLabel");
+    const metaEl = document.getElementById("maintenanceModalMeta");
+    const msgInput = document.getElementById("maintenanceMessageInput");
+    const updateBtn = document.getElementById("maintenanceUpdateMsgBtn");
+    const actionBtn = document.getElementById("maintenanceActionBtn");
+    if (!badge || !statusLabel || !actionBtn) return;
+
+    const isOn = Boolean(SYSTEM_MAINTENANCE_STATE.enabled);
+    badge.classList.toggle("status-on", isOn);
+    badge.classList.toggle("status-off", !isOn);
+    statusLabel.textContent = isOn ? "MAINTENANCE MODE ACTIVE" : "SYSTEM ONLINE";
+
+    if (metaEl) {
+        const metaText = isOn ? buildMaintenanceMetaText_Core(SYSTEM_MAINTENANCE_STATE) : "";
+        metaEl.textContent = metaText;
+        metaEl.style.display = metaText ? "block" : "none";
+    }
+
+    if (msgInput && document.activeElement !== msgInput) {
+        msgInput.value = SYSTEM_MAINTENANCE_STATE.message || DEFAULT_MAINTENANCE_MSG_CORE;
+    }
+    if (updateBtn) {
+        updateBtn.style.display = isOn ? "inline-flex" : "none";
+        updateBtn.style.alignItems = "center";
+        updateBtn.style.justifyContent = "center";
+    }
+
+    actionBtn.classList.toggle("is-turn-off", isOn);
+    actionBtn.classList.toggle("is-turn-on", !isOn);
+    actionBtn.textContent = isOn ? "DISABLE MAINTENANCE" : "ENABLE MAINTENANCE";
+}
+
+function applyMaintenanceState_Core(state) {
+    if (!state || typeof state !== "object") return;
+    const rawMsg = typeof state.message === "string" ? state.message.trim() : "";
+    const normalizedMsg = !rawMsg || rawMsg === LEGACY_MAINTENANCE_MSG_CORE ? DEFAULT_MAINTENANCE_MSG_CORE : rawMsg;
+    SYSTEM_MAINTENANCE_STATE = {
+        enabled: Boolean(state.enabled),
+        message: normalizedMsg,
+        updatedAt: state.updatedAt || null,
+        updatedBy: state.updatedBy || ""
+    };
+
+    if (typeof SYSTEM_DATA !== "undefined" && SYSTEM_DATA) {
+        SYSTEM_DATA.maintenance = { ...SYSTEM_MAINTENANCE_STATE };
+    }
+
+    syncMaintenanceButtonUI_Core();
+
+    const modal = document.getElementById("maintenanceModalOverlay");
+    if (modal && window.getComputedStyle(modal).display !== "none") {
+        if (isCurrentUserAdmin_Core()) {
+            syncMaintenanceModalContent_Core();
+        } else {
+            closeMaintenanceModal_Core();
+        }
+    }
+
+    const overlay = document.getElementById("maintenanceOverlay");
+    if (!overlay) return;
+
+    const hasSession = Boolean(localStorage.getItem("bcons_session_token"));
+    const shouldBlock = SYSTEM_MAINTENANCE_STATE.enabled && !isCurrentUserAdmin_Core() && hasSession;
+
+    if (shouldBlock) {
+        const msgEl = document.getElementById("maintenanceOverlayMsg");
+        const metaEl = document.getElementById("maintenanceOverlayMeta");
+        if (msgEl) msgEl.textContent = SYSTEM_MAINTENANCE_STATE.message;
+        if (metaEl) {
+            const metaText = buildMaintenanceMetaText_Core(SYSTEM_MAINTENANCE_STATE);
+            metaEl.textContent = metaText;
+            metaEl.style.display = metaText ? "block" : "none";
+        }
+        overlay.style.display = "flex";
+    } else {
+        overlay.style.display = "none";
+    }
+}
+
+async function checkMaintenanceStatus_Core(isSilent = true) {
+    try {
+        const state = await callBackend("getMaintenanceStatus", {});
+        if (state) {
+            const wasBlocked = isMaintenanceOverlayVisible_Core();
+            applyMaintenanceState_Core(state);
+            if (!state.enabled && wasBlocked && !isSilent) {
+                showToast_PL("✅ Hệ thống đã mở lại hoạt động!", "success");
+                loadSystemData(true);
+            }
+            return state;
+        }
+    } catch (err) {
+        if (!isSilent) {
+            showToast_PL("⚠️ Không kiểm tra được trạng thái bảo trì!", "error");
+        }
+    }
+    return null;
+}
+
+async function retryMaintenanceCheck_Core() {
+    const btn = document.getElementById("btnRetryMaintenance");
+    if (btn) btn.disabled = true;
+    try {
+        const state = await checkMaintenanceStatus_Core(false);
+        if (state && state.enabled && !isCurrentUserAdmin_Core()) {
+            showToast_PL("🛠️ Hệ thống vẫn đang trong thời gian bảo trì.", "error");
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function openMaintenanceModal_Core() {
+    if (!isCurrentUserAdmin_Core()) {
+        showToast_PL("⛔ Chỉ tài khoản ADMIN mới có quyền truy cập tính năng bảo trì!", "error");
+        return;
+    }
+    const modal = document.getElementById("maintenanceModalOverlay");
+    if (!modal) return;
+    syncMaintenanceModalContent_Core();
+    modal.style.display = "flex";
+    setTimeout(() => {
+        modal.style.opacity = "1";
+    }, 10);
+}
+
+function closeMaintenanceModal_Core() {
+    const modal = document.getElementById("maintenanceModalOverlay");
+    if (!modal || window.getComputedStyle(modal).display === "none") return;
+    modal.style.opacity = "0";
+    setTimeout(() => {
+        modal.style.display = "none";
+    }, 220);
+}
+
+function publishAblyMaintenanceUpdate_Client(state) {
+    if (!ablyChannel) initAblyRealtimeConnection();
+    if (ablyChannel && state) {
+        const staffName = localStorage.getItem("bcons_staff_identity") || "ADMIN";
+        ablyChannel.publish("maintenance_update", {
+            enabled: Boolean(state.enabled),
+            message: state.message || DEFAULT_MAINTENANCE_MSG_CORE,
+            updatedAt: state.updatedAt || new Date().toISOString(),
+            updatedBy: state.updatedBy || staffName,
+            staffName: staffName,
+            clientId: ABLY_TAB_CLIENT_ID
+        });
+    }
+}
+
+async function submitMaintenanceMode_Core(nextEnabled) {
+    if (!isCurrentUserAdmin_Core()) {
+        showToast_PL("⛔ Chỉ tài khoản ADMIN mới có quyền thực hiện!", "error");
+        return;
+    }
+    if (isMaintenanceSubmitting_Core) return;
+    isMaintenanceSubmitting_Core = true;
+
+    const actionBtn = document.getElementById("maintenanceActionBtn");
+    const updateBtn = document.getElementById("maintenanceUpdateMsgBtn");
+    if (actionBtn) actionBtn.disabled = true;
+    if (updateBtn) updateBtn.disabled = true;
+
+    const msgInput = document.getElementById("maintenanceMessageInput");
+    const customMessage = msgInput ? msgInput.value.trim() : "";
+
+    try {
+        const res = await callBackend("setMaintenanceMode", {
+            enabled: Boolean(nextEnabled),
+            message: customMessage || DEFAULT_MAINTENANCE_MSG_CORE
+        });
+        if (res) {
+            applyMaintenanceState_Core(res);
+            persistSystemDataCache_Core();
+            publishAblyMaintenanceUpdate_Client(res);
+            syncMaintenanceModalContent_Core();
+            showToast_PL(
+                res.enabled
+                    ? "🛠️ Đã bật chế độ bảo trì toàn hệ thống!"
+                    : "✅ Đã tắt chế độ bảo trì, hệ thống hoạt động bình thường.",
+                res.enabled ? "error" : "success"
+            );
+            closeMaintenanceModal_Core();
+        }
+    } catch (err) {
+        showToast_PL("❌ " + (err.message || "Không thể cập nhật trạng thái bảo trì!"), "error");
+    } finally {
+        isMaintenanceSubmitting_Core = false;
+        if (actionBtn) actionBtn.disabled = false;
+        if (updateBtn) updateBtn.disabled = false;
+    }
+}
+
+function toggleMaintenanceMode_Core() {
+    submitMaintenanceMode_Core(!SYSTEM_MAINTENANCE_STATE.enabled);
 }
