@@ -215,7 +215,9 @@ input.field-error-blink:not([type="checkbox"]):not([type="radio"]):not([type="fi
     position: absolute;
     right: 20px;
     opacity: 0;
-    transition: opacity 0.8s ease-out 0.5s;
+    transition:
+        opacity 0.8s ease-out 0.5s,
+        color 0.25s ease;
     transform: none !important;
     pointer-events: auto;
     cursor: pointer;
@@ -228,6 +230,8 @@ input.field-error-blink:not([type="checkbox"]):not([type="radio"]):not([type="fi
     transform: none !important;
 }
 
+.location-date-container:hover .date-display,
+.location-date-container.calendar-open .date-display,
 .date-display:hover,
 .date-display.text-open {
     color: #ffc000 !important;
@@ -235,7 +239,9 @@ input.field-error-blink:not([type="checkbox"]):not([type="radio"]):not([type="fi
 
 .date-display.different-date,
 .date-display.different-date:hover,
-.date-display.different-date.text-open {
+.date-display.different-date.text-open,
+.location-date-container:has(.different-date):hover .date-display,
+.location-date-container:has(.different-date).calendar-open .date-display {
     color: #2ecc71 !important;
     text-shadow: none !important;
 }

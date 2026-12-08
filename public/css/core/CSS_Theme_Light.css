@@ -352,6 +352,8 @@ html[data-theme="light"] .date-display {
     color: var(--lt-navy);
 }
 
+html[data-theme="light"] .location-date-container:hover .date-display,
+html[data-theme="light"] .location-date-container.calendar-open .date-display,
 html[data-theme="light"] .date-display:hover,
 html[data-theme="light"] .date-display.text-open {
     color: var(--lt-navy) !important;
@@ -359,7 +361,9 @@ html[data-theme="light"] .date-display.text-open {
 
 html[data-theme="light"] .date-display.different-date,
 html[data-theme="light"] .date-display.different-date:hover,
-html[data-theme="light"] .date-display.different-date.text-open {
+html[data-theme="light"] .date-display.different-date.text-open,
+html[data-theme="light"] .location-date-container:has(.different-date):hover .date-display,
+html[data-theme="light"] .location-date-container:has(.different-date).calendar-open .date-display {
     color: var(--lt-green) !important;
 }
 

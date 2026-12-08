@@ -540,9 +540,22 @@ function showFieldSmoothly(id) {
     const el = document.getElementById(id);
     if (el) {
         clearTimeout(el._closeTimer);
-        el.style.display = el.classList.contains("radio-container") ? "flex" : "block";
+        const targetDisplay = el.classList.contains("radio-container") ? "flex" : "block";
+        if (el.style.display === targetDisplay && !el.classList.contains("field-closing")) {
+            return;
+        }
+        el.style.display = targetDisplay;
         el.classList.remove("field-closing");
         el.classList.add("field-opening");
+        el.addEventListener(
+            "animationend",
+            (e) => {
+                if (e.target === el && !el.classList.contains("field-closing")) {
+                    el.classList.remove("field-opening");
+                }
+            },
+            { once: true }
+        );
     }
 }
 
