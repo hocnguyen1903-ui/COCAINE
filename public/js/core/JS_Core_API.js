@@ -2605,7 +2605,6 @@ function syncMaintenanceModalContent_Core() {
     const statusLabel = document.getElementById("maintenanceStatusLabel");
     const metaEl = document.getElementById("maintenanceModalMeta");
     const msgInput = document.getElementById("maintenanceMessageInput");
-    const updateBtn = document.getElementById("maintenanceUpdateMsgBtn");
     const actionBtn = document.getElementById("maintenanceActionBtn");
     if (!badge || !statusLabel || !actionBtn) return;
 
@@ -2622,11 +2621,6 @@ function syncMaintenanceModalContent_Core() {
 
     if (msgInput && document.activeElement !== msgInput) {
         msgInput.value = SYSTEM_MAINTENANCE_STATE.message || DEFAULT_MAINTENANCE_MSG_CORE;
-    }
-    if (updateBtn) {
-        updateBtn.style.display = isOn ? "inline-flex" : "none";
-        updateBtn.style.alignItems = "center";
-        updateBtn.style.justifyContent = "center";
     }
 
     actionBtn.classList.toggle("is-turn-off", isOn);
@@ -2761,9 +2755,7 @@ async function submitMaintenanceMode_Core(nextEnabled) {
     isMaintenanceSubmitting_Core = true;
 
     const actionBtn = document.getElementById("maintenanceActionBtn");
-    const updateBtn = document.getElementById("maintenanceUpdateMsgBtn");
     if (actionBtn) actionBtn.disabled = true;
-    if (updateBtn) updateBtn.disabled = true;
 
     const msgInput = document.getElementById("maintenanceMessageInput");
     const customMessage = msgInput ? msgInput.value.trim() : "";
@@ -2791,7 +2783,6 @@ async function submitMaintenanceMode_Core(nextEnabled) {
     } finally {
         isMaintenanceSubmitting_Core = false;
         if (actionBtn) actionBtn.disabled = false;
-        if (updateBtn) updateBtn.disabled = false;
     }
 }
 
