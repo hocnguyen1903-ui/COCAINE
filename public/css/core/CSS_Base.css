@@ -112,6 +112,10 @@ body::-webkit-scrollbar,
     justify-content: center !important;
 }
 
+#dataForm-hd {
+    gap: 4px;
+}
+
 .form-container {
     background-color: rgba(48, 56, 68, 0.2);
     backdrop-filter: blur(60px);
@@ -125,9 +129,6 @@ body::-webkit-scrollbar,
     box-sizing: border-box;
     position: relative;
     opacity: 0;
-    will-change: transform, opacity;
-    transform: translate3d(0, 0, 0);
-    backface-visibility: hidden;
 }
 
 #tab-hdtcxd label {
@@ -150,7 +151,10 @@ body::-webkit-scrollbar,
     width: 95px;
     overflow: hidden;
     white-space: nowrap;
-    transition: width 1s cubic-bezier(0.22, 1, 0.36, 1);
+    transition:
+        width 1s cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 0.25s ease,
+        box-shadow 0.25s ease;
     will-change: width;
 }
 
@@ -461,13 +465,25 @@ h1 {
 .tab-content.tab-anim-done .form-container {
     opacity: 1;
     animation: none;
+    will-change: auto;
 }
 
 .field-opening {
-    animation: fieldFadeIn 0.5s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+    animation: fieldFadeIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
 }
 .field-closing {
-    animation: fieldFadeOut 0.5s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+    animation: fieldFadeOut 0.22s cubic-bezier(0.4, 0, 1, 1) forwards !important;
+    pointer-events: none;
+}
+
+#radio-guarantee-container-hd.field-opening,
+#radio-payment-container-hd.field-opening {
+    animation: radioGroupFadeIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+#radio-guarantee-container-hd.field-closing,
+#radio-payment-container-hd.field-closing {
+    animation: radioGroupFadeOut 0.22s cubic-bezier(0.4, 0, 1, 1) forwards !important;
+    pointer-events: none;
 }
 
 .pl-item-appear {
@@ -664,31 +680,51 @@ h1 {
         opacity: 0;
         max-height: 0px;
         overflow: hidden;
-        margin-top: 0px;
-        margin-bottom: 0px;
     }
     100% {
         opacity: 1;
-        max-height: 75px;
+        max-height: 48px;
         overflow: visible;
-        margin-top: 5px;
-        margin-bottom: 5px;
     }
 }
 @keyframes fieldFadeOut {
     0% {
         opacity: 1;
-        max-height: 75px;
+        max-height: 48px;
         overflow: hidden;
-        margin-top: 5px;
-        margin-bottom: 5px;
     }
     100% {
         opacity: 0;
         max-height: 0px;
         overflow: hidden;
+    }
+}
+@keyframes radioGroupFadeIn {
+    0% {
+        opacity: 0;
+        max-height: 0px;
+        margin-top: -4px;
+        overflow: hidden;
+    }
+    100% {
+        opacity: 1;
+        max-height: 62px;
         margin-top: 0px;
-        margin-bottom: 0px;
+        overflow: visible;
+    }
+}
+@keyframes radioGroupFadeOut {
+    0% {
+        opacity: 1;
+        max-height: 62px;
+        margin-top: 0px;
+        overflow: hidden;
+    }
+    100% {
+        opacity: 0;
+        max-height: 0px;
+        margin-top: -4px;
+        overflow: hidden;
     }
 }
 @keyframes itemAppearElite {
