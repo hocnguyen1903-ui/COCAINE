@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+const fs = require("fs");
 const readline = require("readline");
 const { execFileSync, execSync } = require("child_process");
 
@@ -110,7 +111,14 @@ async function main() {
 
     runGit(["commit", "-m", commitMsg], true);
     if (backendChanged) {
-      execSync("node gdp.js", { stdio: "inherit" });
+      execSync("npx clasp push --force", { stdio: "inherit" });
+      const gdpSrc = fs.readFileSync("gdp.js", "utf8");
+      const depMatch = gdpSrc.match(/const\s+DEPLOYMENT_ID\s*=\s*["']([^"']+)["']/);
+      if (depMatch) {
+        execSync(`npx clasp deploy -i ${depMatch[1]} -d "Quick update"`, { stdio: "inherit" });
+      } else {
+        execSync("node gdp.js", { stdio: "inherit" });
+      }
     } else {
       console.log("⏭️ Thư mục backend/ không có thay đổi — bỏ qua bước deploy GAS.");
     }
