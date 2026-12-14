@@ -1,5 +1,7 @@
 # KEN — Bcons Contract & Drawing Management Web App
 
+Nếu đã có quyền đọc `D:/Projects/AGENTS.md` và nội dung chưa được nạp, đọc [quy tắc chung](../AGENTS.md) trước khi làm việc trong COCAINE.
+
 ## 1. Architecture
 
 - **Frontend:** Vanilla HTML/CSS/JS SPA (`index.html` + `public/`), hosted on GitHub Pages. Calls backend via `fetch()` POST `{action, data, token}` to the Google Apps Script Web App (`doPost`). API URL is in `public/js/core/JS_Variables.js`.
@@ -32,25 +34,16 @@
 - `.agents/`: Antigravity lifecycle hooks (`hooks.json`, `format-hook.js`, `post-edit-hook.js`, `backup-hook.js`, `safety-hook.js`, `session-start-hook.js`, `stop-verify-hook.js`, `hook-utils.js`).
 - `.githooks/`: Git hooks (`pre-commit`, `pre-commit.js`) + `.prettierrc.json`, `.prettierignore`.
 
-## 3. Token-Saving Rules (MANDATORY)
+## 3. Đọc và sửa mã KEN
 
-1. Never read dump/backup files (e.g. `dump_du_lieu.txt`) or `node_modules/`.
-2. For a feature/bugfix, read only that module's files + its matching `backend/API_*.js`.
-3. For long files, use targeted `grep` or line ranges instead of reading the whole file.
-4. If something is not in the File Map, use targeted `grep` by function/action name, then update Section 2.
-5. When adding/renaming/deleting files, update Section 2.
-6. Do not rename a `doPost` action without updating both `backend/Code.js` and `public/js/`.
+1. Khi sửa một tính năng hoặc lỗi, đọc module liên quan và file `backend/API_*.js` tương ứng.
+2. Nếu chưa có mục trong File Map, tìm theo tên hàm hoặc action rồi cập nhật mục 2 khi cần. Cập nhật mục 2 khi thêm, đổi tên hoặc xóa file của dự án.
+3. Khi đổi tên action `doPost`, cập nhật cả `backend/Code.js` và nơi gọi trong `public/js/`.
 
-## 4. Response Style (MANDATORY)
+## 4. Báo kết quả và thao tác dữ liệu
 
-- Reply to the user in Vietnamese; keep code identifiers in English.
-- Sửa code/báo kết quả: tối đa 1–4 dòng, không preamble, không recap, không closing fluff. Không trích dẫn deployment ID hay link dẫn file/dòng code; sau khi sửa chỉ nêu ngắn gọn đã khắc phục/làm được gì (hoặc lỗi gì nếu thất bại).
-- Không liệt kê chi tiết CSS/pixel/code từng dòng/internals của function, trừ khi user yêu cầu.
-- User hỏi giải thích ("tại sao/như thế nào"): trả lời đủ ý nhưng vẫn súc tích, không lan man.
-- Nhiều phương án: ghi phương án đề xuất trước, đánh dấu "(Recommended)"; mỗi phương án 1 dòng + trade-off ngắn.
-- Chỉ hỏi khi bị chặn; còn lại nêu giả định rồi làm.
-- Gặp lỗi hoặc không verify được: nói thẳng 1 dòng (lỗi gì / chưa kiểm tra gì), không đoán, không im lặng.
-- Thao tác nguy hiểm (xóa/ghi đè hàng loạt Sheets/Drive): hỏi xác nhận 1 dòng, chờ user trả lời có/không.
+- Báo kết quả sửa KEN ngắn gọn. Chỉ đi vào chi tiết CSS, pixel hoặc nội bộ hàm khi người dùng cần. Tránh đưa deployment ID hoặc liên kết từng dòng mã vào phần báo cáo sửa lỗi thông thường.
+- Xác nhận với người dùng trước khi xóa hoặc ghi đè hàng loạt dữ liệu trên Sheets hoặc Drive.
 
 ## 5. Commands
 
