@@ -87,23 +87,21 @@ function getLatestContractNumber_HD(targetYear, ss) {
   const lastRow = sheet.getLastRow();
   if (lastRow < 3) return "00";
 
-  // Đọc Cột B (Ngày ký) đến Cột E (Số HĐ): data[i][0] = Cột B, data[i][3] = Cột E
-  const data = sheet.getRange(3, 2, lastRow - 2, 4).getDisplayValues();
+  // Chỉ đọc Cột E (Số HĐ) để xét các mã hợp đồng có dạng "STT/YYYY..."
+  const data = sheet.getRange(3, 5, lastRow - 2, 1).getDisplayValues();
   let maxStt = 0;
 
   for (let i = 0; i < data.length; i++) {
-    const strDate = (data[i][0] || "").toString().trim();
-    const valHD = (data[i][3] || "").toString().replace(/\s+/g, "");
+    const valHD = (data[i][0] || "").toString().replace(/\s+/g, "");
 
-    // Chỉ bắt HĐ gốc dạng "STT/YYYY/..." hoặc "STT/..." (tự động loại các dòng "PLxx - ...")
-    const match = valHD.match(/^(\d+)\/(?:(\d{4})\/)?/);
+    // Chỉ bắt HĐ gốc có năm ngay sau dấu / đầu tiên (vd: "05/2026/...") và khớp targetYear
+    const match = valHD.match(/^(\d+)\/(\d{4})(?!\d)/);
     if (!match) continue;
 
     const stt = parseInt(match[1], 10);
     const stringYear = match[2];
-    const isSameYear = stringYear ? stringYear === year : strDate.includes(year);
 
-    if (isSameYear && stt > maxStt) {
+    if (stringYear === year && stt > maxStt) {
       maxStt = stt;
     }
   }
