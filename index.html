@@ -538,20 +538,21 @@
                 <div class="header-utility-actions">
                     <button
                         type="button"
-                        id="btn-data-sync"
-                        onclick="syncDataManually_Core()"
-                        title="Đồng bộ dữ liệu"
-                        aria-label="Đồng bộ dữ liệu"
+                        id="btn-theme-toggle"
+                        onclick="toggleTheme()"
+                        aria-label="Chuyển sang chế độ Sáng"
+                        data-tip="Light"
                     >
-                        <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+                        <i class="bi bi-sun-fill" id="themeToggleIcon" aria-hidden="true"></i>
                     </button>
                     <button
                         type="button"
-                        id="btn-theme-toggle"
-                        onclick="toggleTheme()"
-                        aria-label="Chuyển chế độ Sáng / Tối"
+                        id="btn-data-sync"
+                        onclick="syncDataManually_Core()"
+                        aria-label="Đồng bộ dữ liệu"
+                        data-tip="Sync"
                     >
-                        <i class="bi bi-sun-fill" id="themeToggleIcon"></i>
+                        <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
                     </button>
                     <button
                         type="button"

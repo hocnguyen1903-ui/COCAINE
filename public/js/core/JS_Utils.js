@@ -722,6 +722,7 @@ function syncThemeToggleButton() {
     if (btn) {
         const label = isLight ? "Chuyển sang chế độ Tối" : "Chuyển sang chế độ Sáng";
         btn.setAttribute("aria-label", label);
+        btn.setAttribute("data-tip", isLight ? "Dark" : "Light");
     }
 }
 
