@@ -593,34 +593,6 @@
     will-change: width;
 }
 
-/* 7. TOOLTIP NỘI BỘ DOCK PREVIEW */
-#pl-dock-preview-panel [data-tip] {
-    position: relative;
-}
-
-#pl-dock-preview-panel [data-tip]::after {
-    content: attr(data-tip);
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
-    bottom: 135%;
-    background: #011222;
-    color: #ffba08;
-    padding: 2px 6px;
-    border-radius: 2px;
-    font-size: 9.5px;
-    font-weight: 500;
-    white-space: nowrap;
-    pointer-events: none;
-    display: none;
-    z-index: 1000;
-    border: 1px solid rgba(255, 186, 8, 0.45);
-}
-
-#pl-dock-preview-panel [data-tip]:hover::after {
-    display: block;
-}
-
 /* CHẾ ĐỘ TOÀN MÀN HÌNH SẮC NÉT 1:1 */
 #pl-dock-preview-panel:fullscreen,
 #pl-dock-preview-panel:-webkit-full-screen {

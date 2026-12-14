@@ -1212,6 +1212,7 @@ html[data-theme="light"] #pl-dock-preview-panel .loader-subtext {
     color: rgba(3, 28, 53, 0.5);
 }
 
+html[data-theme="light"] .header-utility-actions [data-tip]::after,
 html[data-theme="light"] #pl-dock-preview-panel [data-tip]::after {
     background: var(--lt-navy);
     color: #ffba08;

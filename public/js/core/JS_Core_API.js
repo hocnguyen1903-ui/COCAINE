@@ -567,7 +567,6 @@ async function syncDataManually_Core() {
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
     button.setAttribute("aria-label", "Đang đồng bộ dữ liệu");
-    button.title = "Đang đồng bộ dữ liệu";
     try {
         localStorage.removeItem("bcons_cached_system_data");
         localStorage.removeItem("bcons_cached_system_data_ts");
@@ -593,7 +592,6 @@ async function syncDataManually_Core() {
         button.disabled = false;
         button.removeAttribute("aria-busy");
         button.setAttribute("aria-label", "Đồng bộ dữ liệu");
-        button.title = "Đồng bộ dữ liệu";
     }
 }
 
