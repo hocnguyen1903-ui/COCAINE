@@ -7,6 +7,8 @@ let ablyRealtime = null;
 let ablyChannel = null;
 const ABLY_TAB_CLIENT_ID = "tab_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
 let deferredSilentReloadTimer = null;
+let systemDataRequestId = 0;
+let appliedSystemDataRequestId = 0;
 
 const DEV_CACHE_TTL_MS = 10 * 60 * 1000;
 
@@ -380,7 +382,7 @@ function finishContractLoading(isSuccess = true) {
     contractLoaderRafId = requestAnimationFrame(finishTick);
 }
 
-async function loadSystemData(isSilent = false) {
+async function loadSystemData(isSilent = false, forceRefresh = false) {
     let token = localStorage.getItem("bcons_session_token");
     if (token && !token.startsWith("BCONS2.")) {
         localStorage.removeItem("bcons_session_token");
@@ -396,7 +398,7 @@ async function loadSystemData(isSilent = false) {
         } else {
             showLoginUI();
         }
-        return;
+        return false;
     }
 
     // Nếu đang mở các panel chỉnh sửa/bàn giao/scan thì hoãn đồng bộ ngầm chờ đóng panel
@@ -404,14 +406,14 @@ async function loadSystemData(isSilent = false) {
         document.getElementById("edit-panel-pl")?.classList.contains("active") ||
         document.getElementById("transfer-panel-pl")?.classList.contains("active") ||
         document.getElementById("scan-panel-pl")?.classList.contains("active");
-    if (isPanelActive && isSilent) {
+    if (isPanelActive && isSilent && !forceRefresh) {
         if (!deferredSilentReloadTimer) {
             deferredSilentReloadTimer = setTimeout(() => {
                 deferredSilentReloadTimer = null;
                 loadSystemData(true);
             }, 2000);
         }
-        return;
+        return false;
     }
     if (deferredSilentReloadTimer) {
         clearTimeout(deferredSilentReloadTimer);
@@ -423,8 +425,9 @@ async function loadSystemData(isSilent = false) {
     if (displayEl && name) displayEl.textContent = name;
     syncMaintenanceButtonUI_Core();
 
-    // 1. NẠP DỮ LIỆU TỪ CACHE LOCALSTORAGE KHI MỞ TRANG (không ghi đè RAM khi đồng bộ ngầm)
-    if (!isSilent) {
+    // DEV đọc trực tiếp từ GAS khi mở trang để phản ánh thay đổi trên Sheet TEST.
+    const useStartupCache = !isSilent && !forceRefresh && !isLocalDevHost_Core();
+    if (useStartupCache) {
         try {
             const cachedRaw = localStorage.getItem("bcons_cached_system_data");
             if (cachedRaw) {
@@ -469,23 +472,29 @@ async function loadSystemData(isSilent = false) {
         runSystemStartupLoader(loading, 2500);
     }
 
-    // Tiết kiệm API trên localhost: dùng cache nếu mới tải trong vòng DEV_CACHE_TTL_MS
-    if (!isSilent && hasFreshDevSystemCache_Core() && typeof SYSTEM_DATA !== "undefined" && SYSTEM_DATA) {
-        syncMaintenanceButtonUI_Core();
-        if (name) initAblyRealtimeConnection();
-        checkMaintenanceStatus_Core(true);
-        return;
-    }
-
     // Nếu đang ở Tab Drawing (ví dụ vừa đăng nhập xong tại tab này), kích hoạt tải dự án Drawing
-    if (activeTabId === "tab-drawing" && typeof fetchActiveProjectsForDrawing === "function") {
+    if (!forceRefresh && activeTabId === "tab-drawing" && typeof fetchActiveProjectsForDrawing === "function") {
         fetchActiveProjectsForDrawing();
     }
 
     // 3. TẢI DỮ LIỆU TƯƠI MỚI NGẦM TRONG NỀN TỪ MÁY CHỦ (ĐÃ ĐÍNH KÈM TOKEN)
+    const requestId = ++systemDataRequestId;
     try {
         const sysData = await callBackend("getSystemData");
+        if (localStorage.getItem("bcons_session_token") !== token) return false;
+        if (requestId < appliedSystemDataRequestId) return true;
         if (sysData) {
+            appliedSystemDataRequestId = requestId;
+            if (forceRefresh && typeof currentPreviewFileId_PL !== "undefined" && currentPreviewFileId_PL) {
+                const previewId = currentPreviewFileId_PL;
+                const hasPreviewLink = (data) =>
+                    data?.pl?.field0?.some((item) =>
+                        String(item.scanId || "")
+                            .split(";;")
+                            .some((entry) => entry.split("|", 1)[0].trim() === previewId)
+                    );
+                if (hasPreviewLink(SYSTEM_DATA) && !hasPreviewLink(sysData)) closePreviewModal_PL(true);
+            }
             SYSTEM_DATA = sysData;
             PRECOMPUTED_PL_DATA = null;
             pendingUsersList_PL = sysData.pendingUsers || [];
@@ -509,6 +518,14 @@ async function loadSystemData(isSilent = false) {
             if (INITIALIZED_TABS["tab-plhd"] && typeof updateContractNo_PL === "function") {
                 updateContractNo_PL();
             }
+            if (
+                forceRefresh &&
+                document.getElementById("scan-panel-pl")?.classList.contains("active") &&
+                typeof currentScanMaHD !== "undefined" &&
+                currentScanMaHD
+            ) {
+                renderExistingFiles_PL(currentScanMaHD);
+            }
 
             if (name) {
                 const bellContainer = document.getElementById("bellNotificationContainer");
@@ -523,16 +540,60 @@ async function loadSystemData(isSilent = false) {
                 updateBellBadge();
                 initAblyRealtimeConnection();
             }
+            return true;
         }
     } catch (error) {
         console.error("Lỗi đồng bộ ngầm máy chủ:", error);
-        const hasCache = !!localStorage.getItem("bcons_cached_system_data");
+        const hasCache = (useStartupCache || isSilent) && !!localStorage.getItem("bcons_cached_system_data");
         if (
+            !forceRefresh &&
             !hasCache &&
             (!error.message || (!error.message.includes("UNAUTHORIZED") && !error.message.includes("MAINTENANCE_MODE")))
         ) {
             showToast_PL("⚠️ Lỗi kết nối máy chủ, vui lòng kiểm tra mạng!", "error");
         }
+    }
+    return false;
+}
+
+async function syncDataManually_Core() {
+    const button = document.getElementById("btn-data-sync");
+    if (!button || button.disabled) return;
+    if (!localStorage.getItem("bcons_session_token")?.startsWith("BCONS2.")) {
+        showLoginUI();
+        return;
+    }
+
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    button.setAttribute("aria-label", "Đang đồng bộ dữ liệu");
+    button.title = "Đang đồng bộ dữ liệu";
+    try {
+        localStorage.removeItem("bcons_cached_system_data");
+        localStorage.removeItem("bcons_cached_system_data_ts");
+        localStorage.removeItem("bcons_cached_drawing_projects");
+
+        const requests = [["dữ liệu hợp đồng", loadSystemData(true, true)]];
+        if (typeof fetchActiveProjectsForDrawing === "function") {
+            requests.push(["danh mục dự án bản vẽ", fetchActiveProjectsForDrawing()]);
+        }
+        const index = window.BconsViewer?.pl01Index;
+        if (index) {
+            requests.push(["chỉ mục PL01", Promise.resolve(index.state.syncPromise).then(() => index.sync(true))]);
+        }
+
+        const results = await Promise.allSettled(requests.map(([, request]) => request));
+        const missing = requests.filter((_, i) => results[i].status !== "fulfilled" || !results[i].value);
+        if (missing.length) {
+            showToast_PL(`Chưa tải được ${missing.map(([label]) => label).join(", ")}. Vui lòng thử lại.`, "error");
+        } else {
+            showToast_PL("Đã đồng bộ dữ liệu mới.", "success");
+        }
+    } finally {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+        button.setAttribute("aria-label", "Đồng bộ dữ liệu");
+        button.title = "Đồng bộ dữ liệu";
     }
 }
 
@@ -2350,7 +2411,7 @@ function initAblyRealtimeConnection() {
         if (ablyRealtime) return; // Đã kết nối, không khởi tạo lại
 
         ablyRealtime = new Ably.Realtime(ABLY_CLIENT_KEY);
-        ablyChannel = ablyRealtime.channels.get("bcons_notification");
+        ablyChannel = ablyRealtime.channels.get(IS_LOCAL_DEV ? "bcons_notification_dev" : "bcons_notification");
 
         // 1. Đăng ký nhận thông báo Đăng ký Nhân viên mới
         ablyChannel.subscribe("new_registration", (message) => {

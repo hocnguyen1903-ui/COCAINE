@@ -190,6 +190,7 @@ html[data-theme="light"] .header-theme-divider {
     background: rgba(3, 28, 53, 0.12);
 }
 
+html[data-theme="light"] #btn-data-sync,
 html[data-theme="light"] #btn-theme-toggle,
 html[data-theme="light"] #btn-maintenance-toggle {
     background: rgba(3, 28, 53, 0.05);
@@ -197,6 +198,7 @@ html[data-theme="light"] #btn-maintenance-toggle {
     color: var(--lt-navy);
 }
 
+html[data-theme="light"] #btn-data-sync:hover:not(:disabled),
 html[data-theme="light"] #btn-theme-toggle:hover,
 html[data-theme="light"] #btn-maintenance-toggle:hover {
     background: var(--lt-gold-fill);

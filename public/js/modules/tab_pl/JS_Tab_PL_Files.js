@@ -1198,7 +1198,7 @@ function parseContractMaHD_PL(maHD) {
         return null;
     }
 
-    const m = contractRaw.match(/^(\d+)\s*\/\s*(\d{4})\s*\/\s*H[ĐD]TCXD\s*-\s*([^\/\s]+)(?:\/(.*))?$/i);
+    const m = contractRaw.match(/^(\d+)\s*\/\s*(\d{4})\s*\/\s*H[ĐÐD]TCXD\s*-\s*([^\/\s]+)(?:\/(.*))?$/i);
     if (!m) return null;
 
     const normProj =

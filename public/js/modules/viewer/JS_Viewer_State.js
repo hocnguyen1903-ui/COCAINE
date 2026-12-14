@@ -54,7 +54,7 @@
     // =========================================================================
     // HẰNG SỐ & STATE DÙNG CHUNG CHO TOÀN BỘ VIEWER
     // =========================================================================
-    const DB_NAME = "Bcons_Prv_Cache_DB";
+    const DB_NAME = IS_LOCAL_DEV ? "Bcons_Prv_Cache_DB_DEV" : "Bcons_Prv_Cache_DB";
     const PAGE_STORE = "page_bitmaps";
     const PDF_STORE = "pdf_binaries";
     const STORE_NAME = "manifests_v13_vision";

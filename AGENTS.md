@@ -28,7 +28,7 @@ Nếu đã có quyền đọc `D:/Projects/AGENTS.md` và nội dung chưa đư�
   - `drawing/JS_Drawing_{State,Mindmap,Upload,Tasks}.js` (`DRAWING`)
   - `viewer/JS_Viewer_{State,Search,Pipeline,UI}.js`: PDF reader, invisible text layer, AI search, PL01 page jump.
 - `public/css/`: `core/` (`CSS_Base`, `CSS_Forms`, `CSS_Components`, `CSS_Theme_Light`), `modules/` (`CSS_Tab_PL`, `CSS_Viewer`, `CSS_Drawing`).
-- `gdp.js`, `release.js`, `sync.js`: clasp push/deploy, release (`npm run release`), và sync (`npm run sync`).
+- `gdp.js`, `release.js`, `sync.js`: deploy GAS DEV cùng bộ tính đóng gói từ Edge Functions, release (`npm run release`), và sync (`npm run sync`).
 - `docs/SUPABASE_MIGRATION_PLAN.md`: lộ trình chuyển 8 sheet ẩn sang Supabase (Postgres + Edge Functions), gồm checklist làm tay và 5 phase triển khai.
 - `supabase/`: `deploy.js`, Edge Functions (`health`, `calc-contracts-summary`, `calc-tbkqtt`, `calc-hdtcxd`, `calc-plhd`, `_shared/`) và migrations (`0001_init_core_tables.sql`, `0002_seed_bcons_signers.sql`).
 - `.agents/`: Antigravity lifecycle hooks (`hooks.json`, `format-hook.js`, `post-edit-hook.js`, `backup-hook.js`, `safety-hook.js`, `session-start-hook.js`, `stop-verify-hook.js`, `hook-utils.js`).
@@ -48,7 +48,7 @@ Nếu đã có quyền đọc `D:/Projects/AGENTS.md` và nội dung chưa đư�
 ## 5. Commands
 
 - **Frontend:** open `index.html` with VS Code Live Server (or GitHub Pages).
-- **Deploy backend (DEV):** `node gdp.js` (runs `npx clasp push`; updates the fixed DEV deployment only if code changed). Khi dev có sửa `backend/`, tự động chạy `node gdp.js` lên GAS DEV để test, không cần hỏi.
+- **Deploy backend (DEV):** `node gdp.js` với Node.js 22.13 trở lên. Script đóng gói bộ tính vào thư mục tạm và cập nhật GAS DEV nếu mã thay đổi. Khi dev có sửa `backend/`, tự động chạy lệnh này để test, không cần hỏi.
 - **Deploy Supabase Edge Functions:** `npm run deploy:sb` (hoặc `npm run deploy:sb -- <fn-name>` để deploy 1 hàm; thêm `--yes` khi chạy non-interactive).
 - **Release `dev` → `main`:** `npm run release` / `npm run rl` (tự chạy trong Terminal; merge `dev` sang `main`, giữ cấu hình Prod, deploy GAS `MAIN`, push GitHub `origin/main` và quay lại `dev`; `rl` tự xác nhận `-y`).
 - **Sync giữa các máy:** `npm run sync` / `npm run sy` (tự chạy trong Terminal; đẩy `origin/dev` khi rời máy hoặc kéo `origin/dev` + fast-forward `main` khi sang máy khác; `sy` tự commit nhanh với `-y`; `npm run sr` chạy gộp `sy` rồi `rl`).

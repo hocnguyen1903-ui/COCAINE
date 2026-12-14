@@ -15,7 +15,7 @@ function getJsonCacheName_Viewer_(fileName) {
 
 function getFolderForFile_Viewer_(fileId) {
   if (!fileId || String(fileId).indexOf("local_") === 0) {
-    return DriveApp.getRootFolder();
+    return IS_DEV_BACKEND ? DriveApp.getFolderById(getIndexRootFolderId_Viewer_()) : DriveApp.getRootFolder();
   }
   const file = DriveApp.getFileById(fileId);
   const parents = file.getParents();
@@ -97,6 +97,7 @@ function saveDriveCacheFast(fileId, fileName, jsonDataString) {
   const scriptCache = CacheService.getScriptCache();
   try {
     const folder = getFolderForFile_Viewer_(fileId);
+    assertDevDriveItem_Backend_(folder);
     const targetJsonName = getJsonCacheName_Viewer_(fileName);
     let targetFile = findFileByName_Viewer_(folder, targetJsonName);
 
@@ -189,6 +190,7 @@ function makeFilePublicAndGetLink(fileId) {
       return { success: false, error: "File cục bộ chưa có trên Drive" };
     }
     const file = DriveApp.getFileById(fileId);
+    assertDevDriveItem_Backend_(file);
     file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
     return {
       success: true,
@@ -514,7 +516,7 @@ function getPdfBase64Chunk(fileId, chunkIndex) {
 const PL01_INDEX_FOLDER_ID_VIEWER = "1MwHH66jXjXZycSYvyAmC9DeVq0XvKwgW";
 
 function getIndexRootFolderId_Viewer_() {
-  return PL01_INDEX_FOLDER_ID_VIEWER;
+  return IS_DEV_BACKEND ? "1I1qi-vF_KVk-CV8mzQN1bJBjCPwXgHuC" : PL01_INDEX_FOLDER_ID_VIEWER;
 }
 
 function getIndexFileName_Viewer_(year) {
@@ -2185,6 +2187,7 @@ function deleteDigitizedJsonForFile_Viewer_(fileId, optFileName) {
 
   try {
     const file = DriveApp.getFileById(fileId);
+    assertDevDriveItem_Backend_(file);
     const resolvedName = (optFileName || file.getName() || "").normalize("NFC");
     const cleanBase = resolvedName.replace(/\.pdf$/i, "").trim();
     if (!cleanBase) return;
@@ -2197,6 +2200,7 @@ function deleteDigitizedJsonForFile_Viewer_(fileId, optFileName) {
     const parents = file.getParents();
     while (parents.hasNext()) {
       const folder = parents.next();
+      assertDevDriveItem_Backend_(folder);
       candidateNames.forEach((name) => {
         const files = folder.getFilesByName(name);
         while (files.hasNext()) {

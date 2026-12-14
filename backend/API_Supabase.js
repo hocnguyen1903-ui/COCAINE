@@ -24,13 +24,76 @@ function getSupabaseConfig_() {
 }
 
 function isSupabaseDbEnabled_() {
+  // DEV ghi user, bản vẽ và công việc vào Sheet TEST khi chưa có Supabase riêng.
+  if (IS_DEV_BACKEND) return false;
   const cfg = getSupabaseConfig_();
   return Boolean(cfg.useDb && cfg.url && cfg.serviceRoleKey);
 }
 
 function isSupabaseCalcEnabled_() {
+  if (IS_DEV_BACKEND) return true;
   const cfg = getSupabaseConfig_();
   return Boolean(cfg.useCalc && cfg.edgeBaseUrl && cfg.internalApiKey);
+}
+
+function readDevCalculationRanges_(ranges, valueRenderOption) {
+  const result = Sheets.Spreadsheets.Values.batchGet(SHEET_ID, {
+    ranges: ranges,
+    valueRenderOption: valueRenderOption,
+    dateTimeRenderOption: "FORMATTED_STRING"
+  });
+  return (result.valueRanges || []).map((range) => range.values || []);
+}
+
+function calculateInDev_Backend_(fnName, payload) {
+  // gdp.js đóng gói các hàm tính dùng chung khi deploy DEV.
+  if (typeof KEN_DEV_CALCULATORS === "undefined") throw new Error("DEV chưa được deploy kèm bộ tính toán.");
+  const calculators = KEN_DEV_CALCULATORS;
+  const input = payload || {};
+  switch (fnName) {
+    case "calc-contracts-summary": {
+      const isExport = input.mode === "export";
+      const ranges = ["SO HDTCXD BCONS - NTP!B4:S"];
+      if (isExport) ranges.push("DATABCONS!A3:B");
+      const [contracts = [], projects = []] = readDevCalculationRanges_(ranges, "UNFORMATTED_VALUE");
+      const { buildSummaryRows, buildField0List, buildExportPayload } = calculators.summary;
+      const rows = buildSummaryRows(contracts);
+      if (isExport) {
+        const filter = Array.isArray(input.filteredA) ? input.filteredA : [];
+        const exported = buildExportPayload(
+          rows,
+          projects,
+          filter,
+          Boolean(input.groupByProject),
+          Boolean(input.contractsOnly)
+        );
+        return { ok: true, ...exported };
+      }
+      return { ok: true, field0: buildField0List(rows) };
+    }
+    case "calc-hdtcxd": {
+      const [contractors = [], projects = [], packages = []] = readDevCalculationRanges_(
+        ["DATANTP!C3:Q", "DATABCONS!A2:AB", "DATAGOITHAU!A3:T"],
+        "FORMATTED_VALUE"
+      );
+      return { ok: true, ...calculators.hdtcxd.computeHdtcxdPayload(input, contractors, projects, packages) };
+    }
+    case "calc-tbkqtt": {
+      const [projects = []] = readDevCalculationRanges_(["DATABCONS!A2:W"], "FORMATTED_VALUE");
+      return { ok: true, ...calculators.tbkqtt.computeTbkqttPayload(input, projects) };
+    }
+    case "calc-plhd": {
+      const [contracts = []] = readDevCalculationRanges_(["SO HDTCXD BCONS - NTP!B4:M"], "UNFORMATTED_VALUE");
+      const [contractors = [], projects = []] = readDevCalculationRanges_(
+        ["DATANTP!C5:Q", "DATABCONS!A3:AA"],
+        "FORMATTED_VALUE"
+      );
+      const { computePlhdPayload, FALLBACK_SIGNERS } = calculators.plhd;
+      return { ok: true, ...computePlhdPayload(input, contracts, contractors, projects, FALLBACK_SIGNERS) };
+    }
+    default:
+      throw new Error("DEV chưa có bộ tính toán cho " + fnName + ".");
+  }
 }
 
 /**
@@ -55,6 +118,7 @@ function buildSupabaseQueryString_(queryParams) {
  * Gọi Supabase PostgREST (/rest/v1/...) bằng Service Role Key.
  */
 function callSupabaseRest_(tablePath, method, payload, queryParams, extraHeaders) {
+  if (IS_DEV_BACKEND) throw new Error("DEV đang sử dụng Sheet TEST cho dữ liệu ứng dụng.");
   const cfg = getSupabaseConfig_();
   if (!cfg.url || !cfg.serviceRoleKey) {
     throw new Error("Chưa cấu hình SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY trong Script Properties.");
@@ -118,6 +182,7 @@ function callSupabaseRest_(tablePath, method, payload, queryParams, extraHeaders
  * Gọi Supabase Edge Function (/functions/v1/<fnName>) với xác thực x-internal-key.
  */
 function callEdgeFunction_(fnName, payload) {
+  if (IS_DEV_BACKEND) return calculateInDev_Backend_(fnName, payload);
   const cfg = getSupabaseConfig_();
   if (!cfg.edgeBaseUrl || !cfg.internalApiKey) {
     throw new Error("Chưa cấu hình SUPABASE_EDGE_BASE_URL hoặc INTERNAL_API_KEY trong Script Properties.");

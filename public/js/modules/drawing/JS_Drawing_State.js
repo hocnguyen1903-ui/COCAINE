@@ -155,9 +155,9 @@
         }
     }
 
-    function fetchActiveProjectsForDrawing(forceRefresh = false) {
+    async function fetchActiveProjectsForDrawing(forceRefresh = false) {
         const sessionTok = localStorage.getItem("bcons_session_token");
-        if (!sessionTok || !sessionTok.startsWith("BCONS2.")) return;
+        if (!sessionTok || !sessionTok.startsWith("BCONS2.")) return false;
 
         const input = document.getElementById("drawing-project-search");
         const syncBtnIcon = document.querySelector("#btn-sync-drawing i");
@@ -171,19 +171,22 @@
             input.placeholder = "Project";
         }
 
-        callBackend("getActiveProjectFolders_Backend")
-            .then((folderNames) => {
-                if (folderNames && Array.isArray(folderNames) && folderNames.length > 0) {
-                    S.activeDrawingProjects = folderNames;
-                    S.isDrawingListLoaded = true;
-                    localStorage.setItem("bcons_cached_drawing_projects", JSON.stringify(folderNames));
-                }
-                if (syncBtnIcon) syncBtnIcon.classList.remove("spinning");
-            })
-            .catch((err) => {
-                console.error("Lỗi cập nhật ngầm danh sách dự án Drawing:", err);
-                if (syncBtnIcon) syncBtnIcon.classList.remove("spinning");
-            });
+        try {
+            const folderNames = await callBackend("getActiveProjectFolders_Backend");
+            if (!Array.isArray(folderNames) || localStorage.getItem("bcons_session_token") !== sessionTok) return false;
+            S.activeDrawingProjects = folderNames;
+            S.isDrawingListLoaded = true;
+            localStorage.setItem("bcons_cached_drawing_projects", JSON.stringify(folderNames));
+            if (input && document.getElementById("drawing-project-drop")?.classList.contains("show")) {
+                filterProject_Drawing(input);
+            }
+            return true;
+        } catch (err) {
+            console.error("Lỗi cập nhật ngầm danh sách dự án Drawing:", err);
+            return false;
+        } finally {
+            if (syncBtnIcon) syncBtnIcon.classList.remove("spinning");
+        }
     }
 
     function filterProject_Drawing(input) {
