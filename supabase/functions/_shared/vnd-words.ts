@@ -45,7 +45,6 @@ export function numberToVndWords(num: number): string {
     } else if (chuc > 1) {
       parts.push(digits[chuc] + " mươi");
       if (donvi === 1) parts.push("mốt");
-      else if (donvi === 4) parts.push("tư");
       else if (donvi === 5) parts.push("lăm");
       else if (donvi > 0) parts.push(digits[donvi]);
     } else if (donvi > 0) {
@@ -73,5 +72,6 @@ export function numberToVndWords(num: number): string {
 
   let result = groupTexts.join(", ");
   result = result.charAt(0).toUpperCase() + result.slice(1);
-  return "Bằng chữ: " + result + " đồng chẵn./.";
+  const suffix = Math.abs(n) % 1000 === 0 ? " đồng chẵn./." : " đồng./.";
+  return "Bằng chữ: " + result + suffix;
 }
