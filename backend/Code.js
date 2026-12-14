@@ -1,8 +1,31 @@
-const SHEET_ID = "1y73SqPevgBN7s0_uhUhYQoGD1OXDbDgvHHXbLQD1EH0";
+const PROD_SHEET_ID = "1y73SqPevgBN7s0_uhUhYQoGD1OXDbDgvHHXbLQD1EH0";
+const DEV_SCRIPT_ID = "1y--mhtap792H4Pm07uPJJEFKja4IM7R9vmVIf0RoBc1BcWqTjyaMWtqy";
+const IS_DEV_BACKEND = ScriptApp.getScriptId() === DEV_SCRIPT_ID;
+const SHEET_ID = IS_DEV_BACKEND ? "15EZK7puKwaJWbiN0ll5GinFHTYJQl_7H61Ib0ZL9liM" : PROD_SHEET_ID;
 const SHEET_NAME_TBKQ = "TBKQTT";
 const SHEET_NAME_SO_TB = "SO THONG BAO";
-const MASTER_FOLDER_ID = "1zStGfH5eitVgbxHF-bhrQGE4NWoKlCpw";
-const EXPORT_FOLDER_ID = "1pyq3zmQHligiYxr2MqvEr9aijByqqkhB";
+const DEV_DRIVE_FOLDER_ID = "1keIaU_ST2-dBlT_nyfRu_5w7iymSa4mb";
+const MASTER_FOLDER_ID = IS_DEV_BACKEND ? "1Y0j2937DXnnnxJWkthVcNKl5VwD0g-6v" : "1zStGfH5eitVgbxHF-bhrQGE4NWoKlCpw";
+const EXPORT_FOLDER_ID = IS_DEV_BACKEND ? "1spwdtf9PpLYcW11UFgW84FQnd3dcBona" : "1pyq3zmQHligiYxr2MqvEr9aijByqqkhB";
+const ABLY_CHANNEL_NAME = IS_DEV_BACKEND ? "bcons_notification_dev" : "bcons_notification";
+
+function assertDevDriveItem_Backend_(item) {
+  if (!IS_DEV_BACKEND) return;
+
+  // Link trong Sheet TEST có thể vẫn trỏ tới Drive MAIN, nên kiểm tra tổ tiên của tệp thực tế.
+  const pending = [item];
+  const visited = new Set();
+  while (pending.length > 0) {
+    const current = pending.pop();
+    const id = current.getId();
+    if (id === DEV_DRIVE_FOLDER_ID) return;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const parents = current.getParents();
+    while (parents.hasNext()) pending.push(parents.next());
+  }
+  throw new Error("DEV chỉ cho phép thay đổi tệp trong thư mục KEN DEV. Hãy tải lên bản sao để thử.");
+}
 
 // --- ĐỊNH DANH TOÀN CỤC CHO THIẾT BỊ ĐANG GỌI API ---
 var GLOBAL_STAFF_NAME = "UNKNOWN";
@@ -416,7 +439,7 @@ function registerUser(mail, name, password) {
     }
     sbCreateUser_(targetMail, targetName, hashPassword_(cleanPassword));
     try {
-      const ablyUrl = "https://rest.ably.io/channels/bcons_notification/messages";
+      const ablyUrl = `https://rest.ably.io/channels/${ABLY_CHANNEL_NAME}/messages`;
       const ablyPayload = {
         name: "new_registration",
         data: { mail: targetMail, name: targetName }
@@ -464,7 +487,7 @@ function registerUser(mail, name, password) {
       .setValues([[targetMail, targetName, hashedPassword, "PENDING", "USER"]]);
 
     try {
-      const ablyUrl = "https://rest.ably.io/channels/bcons_notification/messages";
+      const ablyUrl = `https://rest.ably.io/channels/${ABLY_CHANNEL_NAME}/messages`;
       const ablyPayload = {
         name: "new_registration",
         data: { mail: targetMail, name: targetName }
@@ -555,6 +578,11 @@ function requestPasswordResetOtp(mail) {
     throw new Error("Tài khoản đang chờ phê duyệt hoặc đã bị khóa, không thể đặt lại mật khẩu!");
   }
 
+  const recipient = IS_DEV_BACKEND
+    ? PropertiesService.getScriptProperties().getProperty("DEV_OTP_RECIPIENT")
+    : targetMail;
+  if (!recipient) throw new Error("DEV chưa xác định được hộp thư nhận mã thử.");
+
   const otp = generateNumericOtp_(6);
   const otpPayload = {
     otpHash: hashPassword_(otp),
@@ -567,8 +595,10 @@ function requestPasswordResetOtp(mail) {
   cache.put(limitKey, String(sentCount + 1), 900);
 
   MailApp.sendEmail({
-    to: targetMail,
-    subject: "[KEN - BCONS] Mã xác thực đặt lại mật khẩu",
+    to: recipient,
+    subject: IS_DEV_BACKEND
+      ? "[KEN DEV] Mã xác thực thử đặt lại mật khẩu"
+      : "[KEN - BCONS] Mã xác thực đặt lại mật khẩu",
     htmlBody: `
       <div style="font-family: Arial, sans-serif; color: #222; line-height: 1.6;">
         <p>Chào <b>${uName}</b>,</p>
@@ -1144,6 +1174,7 @@ function keepSystemWarm_Trigger() {
   }
 
   try {
+    if (IS_DEV_BACKEND) return;
     const sbCfg = getSupabaseConfig_();
     if (sbCfg.edgeBaseUrl && sbCfg.internalApiKey) {
       callEdgeFunction_("health", {});

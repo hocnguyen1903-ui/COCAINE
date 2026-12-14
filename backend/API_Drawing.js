@@ -209,6 +209,7 @@ function renameAndRouteDrawingFile_Backend(payload) {
     }
 
     const file = DriveApp.getFileById(fileId);
+    assertDevDriveItem_Backend_(file);
     file.setName(newFileName);
 
     const cleanName = removeVietnameseDiacritics(nameWithoutExt);
@@ -311,6 +312,7 @@ function deleteDrawingFileAndTasks_Backend(fileId) {
     let projectCode = "";
     try {
       const file = DriveApp.getFileById(fileId);
+      assertDevDriveItem_Backend_(file);
       const name = file.getName();
       const parts = name.split("_");
       if (parts.length >= 2) {

@@ -922,11 +922,11 @@ const ROOT_FOLDER_ID = "1SmlwbdIfTTQAaGTl2sEtRU-KFEYmx9Xc";
 
 function resolveScanProjectFolder_PL_(maHD) {
   let projectName = "DEFAULT";
-  const match = String(maHD || "").match(/HĐTCXD-([^\/\s]+)/i);
+  const match = String(maHD || "").match(/H[ĐÐD]TCXD\s*-\s*([^\/\s]+)/i);
   if (match) {
     projectName = match[1].trim().toUpperCase();
   }
-  const rootFolder = DriveApp.getFolderById(ROOT_FOLDER_ID);
+  const rootFolder = DriveApp.getFolderById(IS_DEV_BACKEND ? "1qB2MDI_xhpEkoAEaOljSRTDuJKqtG3-6" : ROOT_FOLDER_ID);
   const folderIterator = rootFolder.getFoldersByName(projectName);
   if (folderIterator.hasNext()) {
     return { folder: folderIterator.next(), created: false };
@@ -1061,6 +1061,7 @@ function finalizeScanUpload_Backend(maHD, fileId, fileName, targetFolderId) {
       for (let attempt = 0; attempt < 2 && !resolvedId; attempt++) {
         if (attempt > 0) Utilities.sleep(1000);
         const folder = DriveApp.getFolderById(targetFolderId);
+        assertDevDriveItem_Backend_(folder);
         const iter = folder.getFilesByName(fileName);
         let newestTime = 0;
         while (iter.hasNext()) {
@@ -1077,6 +1078,7 @@ function finalizeScanUpload_Backend(maHD, fileId, fileName, targetFolderId) {
     if (!resolvedId) {
       throw new Error("Không tìm thấy tệp đã tải lên trên Google Drive.");
     }
+    if (IS_DEV_BACKEND) assertDevDriveItem_Backend_(DriveApp.getFileById(resolvedId));
 
     try {
       DriveApp.getFileById(resolvedId).setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
@@ -1128,7 +1130,9 @@ function deleteContractRow_Backend(maHD) {
     if (fileIds.length > 0) {
       fileIds.forEach((id) => {
         try {
-          DriveApp.getFileById(id).setTrashed(true);
+          const file = DriveApp.getFileById(id);
+          assertDevDriveItem_Backend_(file);
+          file.setTrashed(true);
         } catch (e) {}
       });
     }
@@ -1149,6 +1153,7 @@ function deleteScanFilePermanently(maHD, fileIdToDelete) {
     const cleanMaHD = String(maHD || "").trim();
     const cleanFileId = String(fileIdToDelete || "").trim();
     if (!cleanFileId || !cleanMaHD) throw new Error("Thông tin yêu cầu không hợp lệ.");
+    if (IS_DEV_BACKEND) assertDevDriveItem_Backend_(DriveApp.getFileById(cleanFileId));
 
     const ss = SpreadsheetApp.openById(SHEET_ID);
     const sheetLog = ss.getSheetByName("SO HDTCXD BCONS - NTP");
@@ -1375,6 +1380,7 @@ function overwritePdfFile_Backend(fileId, base64Data) {
     if (!fileId || !base64Data) throw new Error("Thiếu fileId hoặc dữ liệu PDF.");
 
     const targetId = String(fileId).trim();
+    if (IS_DEV_BACKEND) assertDevDriveItem_Backend_(DriveApp.getFileById(targetId));
     const ss = SpreadsheetApp.openById(SHEET_ID);
 
     // CHỐNG IDOR: Xác minh fileId có tồn tại trong hệ thống quản lý trước khi ghi đè
@@ -1434,6 +1440,7 @@ function getPdfOverwriteSession_Backend(fileId, fileSize, clientOrigin) {
   try {
     if (!fileId || !fileSize) throw new Error("Thiếu fileId hoặc kích thước tệp.");
     const targetId = String(fileId).trim();
+    if (IS_DEV_BACKEND) assertDevDriveItem_Backend_(DriveApp.getFileById(targetId));
 
     // 1. CHỐNG IDOR SIÊU TỐC (~150ms) qua Google Sheets REST API v4 / Supabase
     const useSbDb = isSupabaseDbEnabled_();

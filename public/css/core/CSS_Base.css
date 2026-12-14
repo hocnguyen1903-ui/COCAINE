@@ -248,6 +248,7 @@ h1 {
     flex-shrink: 0;
 }
 
+#btn-data-sync,
 #btn-theme-toggle,
 #btn-maintenance-toggle {
     width: 32px;
@@ -271,6 +272,7 @@ h1 {
         box-shadow 0.2s ease;
 }
 
+#btn-data-sync:hover:not(:disabled),
 #btn-theme-toggle:hover,
 #btn-maintenance-toggle:hover {
     background: rgba(255, 186, 8, 0.14);
@@ -279,9 +281,32 @@ h1 {
     transform: translateY(-1px);
 }
 
+#btn-data-sync:active:not(:disabled),
 #btn-theme-toggle:active,
 #btn-maintenance-toggle:active {
     transform: scale(0.92);
+}
+
+#btn-data-sync:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+}
+
+#btn-data-sync:disabled {
+    cursor: wait;
+    opacity: 0.7;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    #btn-data-sync[aria-busy="true"] i {
+        animation: spinDataSync 0.9s linear infinite;
+    }
+}
+
+@keyframes spinDataSync {
+    to {
+        transform: rotate(360deg);
+    }
 }
 
 #btn-maintenance-toggle.maintenance-active {
