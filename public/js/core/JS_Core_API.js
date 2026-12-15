@@ -576,9 +576,23 @@ async function syncDataManually_Core() {
         if (typeof fetchActiveProjectsForDrawing === "function") {
             requests.push(["danh mục dự án bản vẽ", fetchActiveProjectsForDrawing()]);
         }
-        const index = window.BconsViewer?.pl01Index;
+        const viewer = window.BconsViewer;
+        const index = viewer?.pl01Index;
+        const indexRefresh = index
+            ? Promise.resolve(index.state.syncPromise).then(async () => {
+                  await index.clearLocal();
+                  return index.sync(true);
+              })
+            : Promise.resolve(true);
         if (index) {
-            requests.push(["chỉ mục PL01", Promise.resolve(index.state.syncPromise).then(() => index.sync(true))]);
+            requests.push(["chỉ mục PL01", indexRefresh]);
+        }
+        if (viewer?.syncDigitizedCache) {
+            // Để gợi ý PRV sau khi mở lại lấy từ chỉ mục vừa tải.
+            requests.push([
+                "dữ liệu số hóa PDF",
+                indexRefresh.catch(() => false).then(() => viewer.syncDigitizedCache())
+            ]);
         }
 
         const results = await Promise.allSettled(requests.map(([, request]) => request));

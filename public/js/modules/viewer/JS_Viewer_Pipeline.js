@@ -109,6 +109,7 @@
             "https:" + slashes + "www.googleapis.com/drive/v3/files/" + fileId + "?alt=media&supportsAllDrives=true";
         const res = await fetch(mediaUrl, {
             method: "GET",
+            cache: "no-cache",
             headers: { Authorization: "Bearer " + token },
             signal: S.activeFetchAbortController ? S.activeFetchAbortController.signal : undefined
         });
@@ -332,11 +333,6 @@
 
     function getKnownJsonId(fileId) {
         if (!fileId || String(fileId).indexOf("local_") === 0) return "";
-        const rec =
-            BV.pl01Index && BV.pl01Index.state && BV.pl01Index.state.byFileId
-                ? BV.pl01Index.state.byFileId.get(fileId)
-                : null;
-        if (rec && rec.jsonId) return String(rec.jsonId).trim();
         const map = loadJsonIdMap();
         return map[fileId] ? String(map[fileId]).trim() : "";
     }
@@ -345,11 +341,6 @@
         if (!fileId || !jsonId || String(fileId).indexOf("local_") === 0) return;
         const cleanJsonId = String(jsonId).trim();
         if (!cleanJsonId) return;
-        const rec =
-            BV.pl01Index && BV.pl01Index.state && BV.pl01Index.state.byFileId
-                ? BV.pl01Index.state.byFileId.get(fileId)
-                : null;
-        if (rec) rec.jsonId = cleanJsonId;
         const map = loadJsonIdMap();
         if (map[fileId] !== cleanJsonId) {
             map[fileId] = cleanJsonId;
@@ -359,11 +350,6 @@
 
     function clearKnownJsonId(fileId) {
         if (!fileId) return;
-        const rec =
-            BV.pl01Index && BV.pl01Index.state && BV.pl01Index.state.byFileId
-                ? BV.pl01Index.state.byFileId.get(fileId)
-                : null;
-        if (rec) rec.jsonId = "";
         const map = loadJsonIdMap();
         if (map[fileId]) {
             delete map[fileId];
@@ -382,6 +368,7 @@
         let token = await getDriveTokenAsync();
         let res = await fetch(url, {
             method: "GET",
+            cache: "no-cache",
             headers: { Authorization: "Bearer " + token },
             signal: signal
         });
@@ -390,6 +377,7 @@
             token = await getDriveTokenAsync();
             res = await fetch(url, {
                 method: "GET",
+                cache: "no-cache",
                 headers: { Authorization: "Bearer " + token },
                 signal: signal
             });
@@ -409,13 +397,13 @@
             slashes +
             "www.googleapis.com/drive/v3/files/" +
             encodeURIComponent(fileId) +
-            "?fields=parents,size&supportsAllDrives=true";
+            "?fields=name,parents,size&supportsAllDrives=true";
         try {
             const info = await fetchDriveJsonWithRetry(metaUrl);
             const size = Number(info && info.size ? info.size : 0) || 0;
             if (size > 0) knownFileSizeMap.set(fileId, size);
             const parentId = Array.isArray(info && info.parents) && info.parents.length > 0 ? info.parents[0] : "";
-            return { parentId: parentId, size: size };
+            return { parentId, size, name: info?.name || "" };
         } catch (err) {
             if (err && err.status === 404) {
                 driveDirectDeniedIds.add(fileId);
@@ -426,7 +414,10 @@
 
     async function findJsonCacheIdDirect(fileId, fileName) {
         if (!fileId || String(fileId).indexOf("local_") === 0 || driveDirectDeniedIds.has(fileId)) return "";
-        const cleanBase = String(fileName || "")
+        const { parentId, name } = await fetchDriveMetaDirect(fileId);
+        if (!parentId) return "";
+
+        const cleanBase = String(name || fileName || "")
             .normalize("NFC")
             .replace(/\.pdf$/i, "")
             .trim();
@@ -442,7 +433,7 @@
                 return "name = '" + escapeDriveQueryStr(n) + "'";
             })
             .join(" or ");
-        const q = "trashed = false and (" + nameClauses + ")";
+        const q = "trashed = false and '" + escapeDriveQueryStr(parentId) + "' in parents and (" + nameClauses + ")";
 
         const slashes = String.fromCharCode(47, 47);
         const listUrl =
@@ -451,20 +442,8 @@
             "www.googleapis.com/drive/v3/files?q=" +
             encodeURIComponent(q) +
             "&fields=files(id,name,parents)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=10";
-        let files = [];
         const data = await fetchDriveJsonWithRetry(listUrl);
-        files = Array.isArray(data && data.files) ? data.files : [];
-        if (files.length === 0) return "";
-
-        // Trùng tên ở nhiều thư mục -> lọc theo thư mục cha của PDF để không lấy nhầm manifest
-        if (files.length > 1) {
-            const meta = await fetchDriveMetaDirect(fileId);
-            const sameFolder = files.filter(function (f) {
-                return Array.isArray(f.parents) && f.parents.indexOf(meta.parentId) !== -1;
-            });
-            if (sameFolder.length === 0) return "";
-            files = sameFolder;
-        }
+        const files = Array.isArray(data?.files) ? data.files.filter((file) => file.parents?.includes(parentId)) : [];
 
         const preferred = files.find(function (f) {
             return f && f.name && String(f.name).normalize("NFC").indexOf("[Số hóa]") === 0;
@@ -486,6 +465,7 @@
         let token = await getDriveTokenAsync();
         let res = await fetch(mediaUrl, {
             method: "GET",
+            cache: "no-cache",
             headers: { Authorization: "Bearer " + token },
             signal: signal
         });
@@ -494,6 +474,7 @@
             token = await getDriveTokenAsync();
             res = await fetch(mediaUrl, {
                 method: "GET",
+                cache: "no-cache",
                 headers: { Authorization: "Bearer " + token },
                 signal: signal
             });
@@ -504,14 +485,21 @@
         return await res.text();
     }
 
+    async function readDigitizedManifest(data, fileId, allowMissingId = false) {
+        const manifest = await ST.decompressManifest(data);
+        if (!Array.isArray(manifest?.pages) || !manifest.pages.length) return null;
+        if (manifest.fileId === fileId) return manifest;
+        // Các bản số hóa cũ không có ID chỉ được dùng sau khi tìm theo thư mục của PDF.
+        return allowMissingId && !manifest.fileId ? { ...manifest, fileId } : null;
+    }
+
     async function fetchDriveCacheAdaptive(fileId, fileName) {
         const knownJsonId = getKnownJsonId(fileId);
         if (knownJsonId) {
             try {
-                const rawText = await fetchDriveTextDirect(knownJsonId);
-                const trimmed = rawText ? rawText.trim() : "";
-                if (trimmed.startsWith("GZ:") || trimmed.startsWith("{") || trimmed.startsWith("[")) {
-                    return { found: true, isOptimizing: false, jsonId: knownJsonId, data: rawText };
+                const manifest = await readDigitizedManifest(await fetchDriveTextDirect(knownJsonId), fileId);
+                if (manifest) {
+                    return { found: true, manifest };
                 }
                 clearKnownJsonId(fileId);
             } catch (directErr) {
@@ -527,11 +515,10 @@
             try {
                 const foundJsonId = await findJsonCacheIdDirect(fileId, fileName);
                 if (foundJsonId) {
-                    const rawText = await fetchDriveTextDirect(foundJsonId);
-                    const trimmed = rawText ? rawText.trim() : "";
-                    if (trimmed.startsWith("GZ:") || trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                    const manifest = await readDigitizedManifest(await fetchDriveTextDirect(foundJsonId), fileId, true);
+                    if (manifest) {
                         rememberKnownJsonId(fileId, foundJsonId);
-                        return { found: true, isOptimizing: false, jsonId: foundJsonId, data: rawText };
+                        return { found: true, manifest };
                     }
                 }
             } catch (searchErr) {
@@ -541,19 +528,54 @@
             }
         }
 
+        const res = await fetchDriveCacheFromFolder(fileId, fileName);
+        if (!res?.found) return res || { found: false, isOptimizing: false };
+        const manifest = await readDigitizedManifest(res.data, fileId, true);
+        if (!manifest) throw new Error("Dữ liệu số hóa không khớp PDF đang mở.");
+        if (res.jsonId) rememberKnownJsonId(fileId, res.jsonId);
+        return { found: true, manifest };
+    }
+
+    function fetchDriveCacheFromFolder(fileId, fileName) {
         return new Promise(function (resolve, reject) {
-            googleScriptRun
-                .withSuccessHandler(function (res) {
-                    if (res && res.found) {
-                        if (res.jsonId) rememberKnownJsonId(fileId, res.jsonId);
-                        resolve(res);
-                    } else {
-                        resolve(res || { found: false, isOptimizing: false });
-                    }
-                })
-                .withFailureHandler(reject)
-                .getDriveCacheFast(fileId, fileName);
+            googleScriptRun.withSuccessHandler(resolve).withFailureHandler(reject).getDriveCacheFast(fileId, fileName);
         });
+    }
+
+    async function syncDigitizedCache() {
+        const { currentFileId, currentFileName, currentSessionEpoch } = S;
+        await ST.clearLocalDocumentCache();
+        if (currentSessionEpoch !== S.currentSessionEpoch) return true;
+        if (
+            !currentFileId ||
+            String(currentFileId).startsWith("local_") ||
+            !S.isDocumentReady ||
+            !shouldDigitizeDoc(currentFileName, currentFileId)
+        ) {
+            return true;
+        }
+
+        const res = await fetchDriveCacheFromFolder(currentFileId, currentFileName);
+        if (currentSessionEpoch !== S.currentSessionEpoch) return true;
+        if (!res?.found || !res.data) return false;
+
+        const manifest = await readDigitizedManifest(res.data, currentFileId, true);
+        if (currentSessionEpoch !== S.currentSessionEpoch) return true;
+        if (!manifest) return false;
+
+        const persisted = await ST.saveLocalManifest(currentFileId, manifest);
+        if (currentSessionEpoch !== S.currentSessionEpoch) return persisted;
+
+        const searchInput = document.getElementById("ai-search-input");
+        const query = (S.activePl01Context?.rawQuery || searchInput?.value || "").trim();
+        await loadFile(currentFileId, currentFileName, manifest.pdfByteLength / (1024 * 1024), null, manifest);
+        if (S.currentFileId !== currentFileId || S.currentSessionEpoch !== currentSessionEpoch + 1) return persisted;
+        if (!S.isDocumentReady || !S.currentPdfDoc) return false;
+        if (query && searchInput) {
+            searchInput.value = query;
+            await SR.executeSearch({ overrideQuery: query, silentNotFound: true });
+        }
+        return persisted;
     }
 
     function saveDriveCacheAdaptive(fileId, fileName, jsonString) {
@@ -633,14 +655,7 @@
                 if (myEpoch !== S.currentSessionEpoch) return;
 
                 if (res && res.found) {
-                    try {
-                        S.currentManifest = await ST.decompressManifest(res.data);
-                    } catch (decompErr) {
-                        console.error("Lỗi giải nén manifest từ Drive:", decompErr);
-                        showViewerLoadError(fileId, fileName, "Lỗi giải nén dữ liệu số hóa");
-                        return;
-                    }
-                    if (myEpoch !== S.currentSessionEpoch) return;
+                    S.currentManifest = res.manifest;
                     if (S.currentLoaderPct < 55) U.updateLoaderProgress(55);
 
                     if (typeof window.markScanFileDigitized_PL === "function") {
@@ -903,9 +918,8 @@
         try {
             const res = await fetchDriveCacheAdaptive(fileId, S.currentFileName);
             if (epoch !== S.currentSessionEpoch) return;
-            if (res && res.found && res.data) {
-                const freshManifest = await ST.decompressManifest(res.data);
-                if (epoch !== S.currentSessionEpoch) return;
+            if (res?.found) {
+                const freshManifest = res.manifest;
                 S.currentManifest = freshManifest;
                 ST.putSessionCache(fileId, freshManifest);
                 ST.saveLocalManifest(fileId, freshManifest);
@@ -944,7 +958,6 @@
                 pdfData = await prefetchedPdfPromise;
                 if (epoch !== S.currentSessionEpoch) throw new Error("ABORTED");
                 if (
-                    isFromLocalCache &&
                     pdfData &&
                     S.currentManifest &&
                     S.currentManifest.pdfByteLength &&
@@ -1021,21 +1034,25 @@
         return preloadPromise;
     }
 
-    async function ocrPagePairWithVision(pdf, candidateNums, ctx, canvas, skippedBlankPages, maxBudgetRemaining) {
-        const SCAN_AI_SCALE = 2.85;
-        const pairData = [];
+    async function renderScanPage(page, ctx, canvas) {
+        const baseViewport = page.getViewport({ scale: 1 });
+        const scale = Math.min(2.85, 3200 / Math.max(1, baseViewport.width, baseViewport.height));
+        const viewport = page.getViewport({ scale });
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        await page.render({ canvasContext: ctx, viewport, intent: "print" }).promise;
+        return viewport;
+    }
+
+    async function ocrPagesWithVision(pdf, candidateNums, ctx, canvas, skippedBlankPages, maxBudgetRemaining) {
+        const pageBatch = [];
 
         for (let i = 0; i < candidateNums.length; i++) {
-            if (pairData.length >= maxBudgetRemaining) break;
+            if (pageBatch.length >= maxBudgetRemaining) break;
             const pNum = candidateNums[i];
             const page = await pdf.getPage(pNum);
-            const baseVp = page.getViewport({ scale: 1.0 });
-            const pageScale = Math.min(SCAN_AI_SCALE, 3200 / Math.max(1, baseVp.width, baseVp.height));
-            const viewport = page.getViewport({ scale: pageScale });
-
-            canvas.width = viewport.width;
-            canvas.height = viewport.height;
-            await page.render({ canvasContext: ctx, viewport: viewport, intent: "print" }).promise;
+            const viewport = await renderScanPage(page, ctx, canvas);
+            const pageScale = viewport.scale;
             page.cleanup();
 
             if (isScannedPageBlank(canvas)) {
@@ -1051,16 +1068,22 @@
                 height: U.round1(viewport.height / pageScale),
                 textItems: []
             };
-            pairData.push({ pNum: pNum, pageData: pageData, jpeg: aiJpegImg, scale: pageScale });
+            pageBatch.push({ pNum: pNum, pageData: pageData, jpeg: aiJpegImg, scale: pageScale });
         }
 
-        if (pairData.length === 0) return [];
+        if (pageBatch.length === 0) return [];
 
-        const visionResults = await callVisionApiBatchAsync(pairData.map((item) => item.jpeg));
-        for (let i = 0; i < pairData.length; i++) {
-            const item = pairData[i];
+        const visionResults = await callVisionApiBatchAsync(pageBatch.map((item) => item.jpeg));
+        if (
+            !Array.isArray(visionResults) ||
+            visionResults.length !== pageBatch.length ||
+            visionResults.some((p) => !p)
+        ) {
+            throw new Error("Cloud Vision trả về thiếu kết quả số hóa.");
+        }
+        for (let i = 0; i < pageBatch.length; i++) {
+            const item = pageBatch[i];
             const visionRes = visionResults[i];
-            if (!visionRes) continue;
 
             const rot = visionRes.rotation || 0;
             item.pageData.rotation = rot;
@@ -1070,7 +1093,7 @@
                 item.pageData.height = origW;
             }
             if (visionRes.words && visionRes.words.length > 0) {
-                const sc = item.scale || SCAN_AI_SCALE;
+                const sc = item.scale;
                 item.pageData.textItems = visionRes.words.map(function (w) {
                     return [
                         w.str.trim(),
@@ -1084,7 +1107,7 @@
                 console.warn(`[AI OCR] Trang ${item.pNum} trả về 0 từ (words=[]).`);
             }
         }
-        return pairData;
+        return pageBatch;
     }
 
     function throwIfAborted(signal) {
@@ -1116,7 +1139,7 @@
                 U.updateProcessProgress(Math.min(42, scanPct), "Đang số hóa tài liệu...");
             }
 
-            const pairData = await ocrPagePairWithVision(
+            const pairData = await ocrPagesWithVision(
                 pdf,
                 candidateNums,
                 ctx,
@@ -1202,7 +1225,7 @@
                 U.updateProcessProgress(Math.min(42, scanPct), "Đang số hóa phụ lục...");
             }
 
-            const pairData = await ocrPagePairWithVision(
+            const pairData = await ocrPagesWithVision(
                 pdf,
                 candidateNums,
                 ctx,
@@ -1240,6 +1263,92 @@
         }
 
         return { appendixStartPage, appendixPages };
+    }
+
+    async function collectContractBodyPages(
+        pdf,
+        ctx,
+        canvas,
+        skippedBlankPages,
+        { appendixStartPage, appendixPages, isPlDoc, onPage, signal }
+    ) {
+        const bodyPages = [];
+        const preScanned = new Map(appendixPages.map((p) => [p.pageNum, p]));
+        const pendingOcrPages = [];
+        const bodyBatchSize = 8;
+        const useBodyVision = !isPlDoc && typeof IS_LOCAL_DEV !== "undefined" && IS_LOCAL_DEV;
+
+        async function flushBodyOcr() {
+            if (pendingOcrPages.length === 0) return;
+            throwIfAborted(signal);
+            const batch = await ocrPagesWithVision(pdf, pendingOcrPages, ctx, canvas, skippedBlankPages, bodyBatchSize);
+            throwIfAborted(signal);
+            pendingOcrPages.length = 0;
+            bodyPages.push(...batch.map((item) => item.pageData));
+        }
+
+        // DEV dùng Vision cho thân hợp đồng từ trang 4. MAIN chỉ lấy lớp chữ có sẵn của phần thân.
+        for (let pageNum = 1; pageNum < appendixStartPage; pageNum++) {
+            throwIfAborted(signal);
+            const shouldOcrBody = useBodyVision && pageNum > 3;
+            const scanned = preScanned.get(pageNum);
+            if (scanned && (useBodyVision || isPlDoc)) {
+                if (useBodyVision && !shouldOcrBody) scanned.textItems = [];
+                continue;
+            }
+            if (skippedBlankPages.has(pageNum)) continue;
+
+            if (shouldOcrBody) {
+                pendingOcrPages.push(pageNum);
+                if (pendingOcrPages.length === bodyBatchSize) await flushBodyOcr();
+            } else {
+                const page = await pdf.getPage(pageNum);
+                try {
+                    const textItems = [];
+                    if (!useBodyVision) {
+                        const content = await page.getTextContent().catch(() => null);
+                        for (const item of content?.items || []) {
+                            const text = (item.str || "").trim();
+                            if (!text) continue;
+                            textItems.push([
+                                text,
+                                U.round1(item.transform[4]),
+                                U.round1(item.transform[5]),
+                                U.round1(item.width),
+                                U.round1(item.height)
+                            ]);
+                        }
+                    }
+                    if (!scanned && textItems.length === 0) {
+                        const thumb = page.getViewport({ scale: 0.22 });
+                        canvas.width = thumb.width;
+                        canvas.height = thumb.height;
+                        await page.render({ canvasContext: ctx, viewport: thumb, intent: "display" }).promise;
+                        if (isScannedPageBlank(canvas)) {
+                            skippedBlankPages.add(pageNum);
+                            continue;
+                        }
+                    }
+                    const viewport = page.getViewport({ scale: 1 });
+                    const data = {
+                        pageNum,
+                        pdfPageNum: pageNum,
+                        width: U.round1(viewport.width),
+                        height: U.round1(viewport.height),
+                        rotation: 0,
+                        textItems
+                    };
+                    // Các trang đã quét khi dò nhưng nằm trước PL01 dùng dữ liệu gốc trên MAIN.
+                    if (scanned) Object.assign(scanned, data);
+                    else bodyPages.push(data);
+                } finally {
+                    page.cleanup();
+                }
+            }
+            onPage(pageNum);
+        }
+        await flushBodyOcr();
+        return bodyPages;
     }
 
     // =========================================================================
@@ -1328,62 +1437,19 @@
                         "color: #69f0ae; font-weight: bold;"
                     );
 
-                    // GIAI ĐOẠN 3: Thân Hợp Đồng + Lọc trang trắng (scale 0.22)
+                    // GIAI ĐOẠN 3: Xử lý phần thân theo môi trường và lọc trang trắng.
                     U.updateProcessProgress(45, "Đang xử lý tài liệu...");
-                    const contractEndPage = appendixStartPage - 1;
-                    const preScannedPages = new Set(appendixPages.map((p) => p.pageNum));
-                    const bodyPages = [];
-
-                    for (let pageNum = 1; pageNum <= contractEndPage; pageNum++) {
-                        if (preScannedPages.has(pageNum)) continue;
-
-                        const page = await pdf.getPage(pageNum);
-                        const viewport = page.getViewport({ scale: 1.0 });
-
-                        let textItems = [];
-                        try {
-                            const tc = await page.getTextContent();
-                            if (tc && tc.items) {
-                                textItems = tc.items
-                                    .map((it) => [
-                                        (it.str || "").trim(),
-                                        U.round1(it.transform[4]),
-                                        U.round1(it.transform[5]),
-                                        U.round1(it.width),
-                                        U.round1(it.height)
-                                    ])
-                                    .filter((it) => it[0].length > 0);
-                            }
-                        } catch (tcErr) {}
-
-                        if (textItems.length === 0) {
-                            const thumbVp = page.getViewport({ scale: 0.22 });
-                            canvas.width = thumbVp.width;
-                            canvas.height = thumbVp.height;
-                            await page.render({ canvasContext: ctx, viewport: thumbVp, intent: "display" }).promise;
-                            if (isScannedPageBlank(canvas)) {
-                                skippedBlankPages.add(pageNum);
-                                page.cleanup();
-                                continue;
+                    const bodyPages = await collectContractBodyPages(pdf, ctx, canvas, skippedBlankPages, {
+                        appendixStartPage,
+                        appendixPages,
+                        isPlDoc,
+                        onPage: (pageNum) => {
+                            if (pageNum % 5 === 0) {
+                                const pct = 45 + Math.round((pageNum / Math.max(1, appendixStartPage - 1)) * 35);
+                                U.updateProcessProgress(pct, "Đang xử lý tài liệu...");
                             }
                         }
-
-                        bodyPages.push({
-                            pageNum: pageNum,
-                            pdfPageNum: pageNum,
-                            width: U.round1(viewport.width),
-                            height: U.round1(viewport.height),
-                            rotation: 0,
-                            textItems: textItems
-                        });
-
-                        page.cleanup();
-
-                        if (pageNum % 5 === 0) {
-                            const pct = 45 + Math.round((pageNum / Math.max(1, contractEndPage)) * 35);
-                            U.updateProcessProgress(pct, "Đang xử lý tài liệu...");
-                        }
-                    }
+                    });
 
                     manifest.pages.push(...bodyPages);
                     manifest.pages.sort((a, b) => a.pageNum - b.pageNum);
@@ -1851,8 +1917,8 @@
         }
     }
 
-    async function loadFile(fileId, fileName, sizeMB, pl01Context = null) {
-        if (S.currentFileId === fileId && S.currentManifest && S.isDocumentReady) {
+    async function loadFile(fileId, fileName, sizeMB, pl01Context = null, freshManifest = null) {
+        if (!freshManifest && S.currentFileId === fileId && S.currentManifest?.fileId === fileId && S.isDocumentReady) {
             S.pendingPl01Context = pl01Context || null;
             if (BV.ui.applyPl01SearchContextIfAny) await BV.ui.applyPl01SearchContextIfAny();
             return;
@@ -1889,7 +1955,7 @@
         S.pendingPl01Context = pl01Context || null;
         S.activePl01Context = null;
 
-        if (BV.ui.resetPl01VariantsUI) BV.ui.resetPl01VariantsUI();
+        BV.ui.resetPl01VariantsUI?.(true);
 
         const fnEl = document.getElementById("preview-file-name") || document.getElementById("prv-file-name");
         if (fnEl) fnEl.textContent = S.currentFileName;
@@ -1915,10 +1981,11 @@
 
         const isDirectDoc = !shouldDigitizeDoc(S.currentFileName, fileId);
 
-        let cachedManifest = ST.getSessionCache(fileId);
-        if (!cachedManifest) {
-            cachedManifest = await ST.getLocalManifest(fileId);
+        let cachedManifest = freshManifest || ST.getSessionCache(fileId);
+        if (cachedManifest?.fileId !== fileId) {
+            const localManifest = await ST.getLocalManifest(fileId);
             if (myEpoch !== S.currentSessionEpoch) return;
+            cachedManifest = localManifest?.fileId === fileId ? localManifest : null;
             if (cachedManifest) ST.putSessionCache(fileId, cachedManifest);
         }
 
@@ -1935,6 +2002,38 @@
             if (myEpoch !== S.currentSessionEpoch) return;
         }
 
+        if (freshManifest) {
+            ST.putSessionCache(fileId, freshManifest);
+            await Promise.all([ST.deleteLocalPdfBinary(fileId), ST.clearFilePageBitmaps(fileId)]);
+            if (myEpoch !== S.currentSessionEpoch) return;
+        } else if (
+            typeof IS_LOCAL_DEV !== "undefined" &&
+            IS_LOCAL_DEV &&
+            !isDirectDoc &&
+            cachedManifest?.pdfByteLength
+        ) {
+            // Kiểm tra bản trên Drive TEST trước khi dùng PDF và ảnh trang trong cache.
+            let driveSize = 0;
+            try {
+                driveSize = (await fetchDriveMetaDirect(fileId)).size;
+            } catch (error) {
+                if (error.name === "AbortError" || myEpoch !== S.currentSessionEpoch) return;
+                const remote = await fetchDriveCacheAdaptive(fileId, S.currentFileName).catch(() => null);
+                driveSize = remote?.manifest?.pdfByteLength;
+            }
+            if (myEpoch !== S.currentSessionEpoch) return;
+            if (driveSize && driveSize !== cachedManifest.pdfByteLength) {
+                cachedManifest = null;
+                delete S.SESSION_MANIFEST_CACHE[fileId];
+                await Promise.all([
+                    ST.deleteLocalManifest(fileId),
+                    ST.deleteLocalPdfBinary(fileId),
+                    ST.clearFilePageBitmaps(fileId)
+                ]);
+                if (myEpoch !== S.currentSessionEpoch) return;
+            }
+        }
+
         if (cachedManifest) {
             S.currentManifest = cachedManifest;
             if (!isDirectDoc && typeof window.markScanFileDigitized_PL === "function") {
@@ -1949,10 +2048,12 @@
             ]);
             if (myEpoch !== S.currentSessionEpoch) return;
 
-            const binPromise = hasBin ? Promise.resolve(hasBin) : null;
+            const currentBin =
+                hasBin && (!cachedManifest.pdfByteLength || hasBin.byteLength === cachedManifest.pdfByteLength);
+            const binPromise = currentBin ? Promise.resolve(hasBin) : null;
 
             try {
-                if (firstPageBmp) {
+                if (firstPageBmp && currentBin) {
                     if (S.isPanelTransitioning) {
                         U.showLoading("LOADING DOCUMENT", 85);
                     }
@@ -1967,8 +2068,10 @@
                         await BV.ui.applyPl01SearchContextIfAny();
                     }
                 } else {
-                    if (!hasBin || S.isPanelTransitioning) {
-                        U.showLoading("LOADING DOCUMENT", hasBin ? 80 : 5);
+                    if (firstPageBmp) await ST.clearFilePageBitmaps(fileId);
+                    if (myEpoch !== S.currentSessionEpoch) return;
+                    if (!currentBin || S.isPanelTransitioning) {
+                        U.showLoading("LOADING DOCUMENT", currentBin ? 80 : 5);
                     }
                     await ensurePdfPreloaded(fileId, 95, true, binPromise);
                     await BV.ui.renderSlicedDocument();
@@ -2052,62 +2155,20 @@
             manifest.appendixStartPage = appendixStartPage;
             manifest.sourcePageCount = sourcePageCount;
 
-            // 2. Xử lý thân HĐ & lọc trang trắng
+            // 2. Xử lý phần thân theo môi trường và lọc trang trắng.
             report(52, "SCANNING CONTRACT PAGES...");
-            const contractEndPage = appendixStartPage - 1;
-            const preScannedPages = new Set(appendixPages.map((p) => p.pageNum));
-            const bodyPages = [];
-
-            for (let pageNum = 1; pageNum <= contractEndPage; pageNum++) {
-                throwIfAborted(signal);
-                if (preScannedPages.has(pageNum)) continue;
-
-                const page = await pdf.getPage(pageNum);
-                const viewport = page.getViewport({ scale: 1.0 });
-
-                let textItems = [];
-                try {
-                    const tc = await page.getTextContent();
-                    if (tc && tc.items) {
-                        textItems = tc.items
-                            .map((it) => [
-                                (it.str || "").trim(),
-                                U.round1(it.transform[4]),
-                                U.round1(it.transform[5]),
-                                U.round1(it.width),
-                                U.round1(it.height)
-                            ])
-                            .filter((it) => it[0].length > 0);
-                    }
-                } catch (tcErr) {}
-
-                if (textItems.length === 0) {
-                    const thumbVp = page.getViewport({ scale: 0.22 });
-                    canvas.width = thumbVp.width;
-                    canvas.height = thumbVp.height;
-                    await page.render({ canvasContext: ctx, viewport: thumbVp, intent: "display" }).promise;
-                    if (isScannedPageBlank(canvas)) {
-                        skippedBlankPages.add(pageNum);
-                        page.cleanup();
-                        continue;
+            const bodyPages = await collectContractBodyPages(pdf, ctx, canvas, skippedBlankPages, {
+                appendixStartPage,
+                appendixPages,
+                isPlDoc,
+                signal,
+                onPage: (pageNum) => {
+                    if (pageNum % 4 === 0) {
+                        const pct = 52 + Math.round((pageNum / Math.max(1, appendixStartPage - 1)) * 18);
+                        report(Math.min(70, pct), "SCANNING CONTRACT PAGES...");
                     }
                 }
-
-                bodyPages.push({
-                    pageNum: pageNum,
-                    pdfPageNum: pageNum,
-                    width: U.round1(viewport.width),
-                    height: U.round1(viewport.height),
-                    rotation: 0,
-                    textItems: textItems
-                });
-                page.cleanup();
-
-                if (pageNum % 4 === 0) {
-                    const pct = 52 + Math.round((pageNum / Math.max(1, contractEndPage)) * 18);
-                    report(Math.min(70, pct), "SCANNING CONTRACT PAGES...");
-                }
-            }
+            });
 
             manifest.pages.push(...bodyPages);
             manifest.pages.sort((a, b) => a.pageNum - b.pageNum);
@@ -2239,6 +2300,7 @@
         ensurePdfPreloaded,
         isPdgFile,
         shouldDigitizeDoc,
+        syncDigitizedCache,
         loadFile
     };
 })();

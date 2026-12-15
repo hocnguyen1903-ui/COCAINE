@@ -142,6 +142,7 @@
         if (!rawQuery || !rawQuery.trim() || !S.currentFileId || !S.currentManifest) return [];
 
         const preferPl01 = Boolean(options && options.preferPl01);
+        const pl01Only = Boolean(options && options.pl01Only);
         const preferPage = options && options.preferPage ? Number(options.preferPage) : 0;
         const preferKeyText = options && options.preferKeyText ? String(options.preferKeyText) : "";
         const preferContext = options && options.preferContext ? String(options.preferContext) : "";
@@ -274,6 +275,7 @@
 
         S.currentManifest.pages.forEach(function (p) {
             if (!p.textItems || p.textItems.length === 0) return;
+            if (pl01Only && p.pageNum < appendixStart) return;
             const isAppendixPage = p.pageNum >= appendixStart || p.textItems.length > 250;
             const matchedIndicesInA = new Set();
 
@@ -664,7 +666,11 @@
                                         const prevLastChar = (prevItem[0] || "").trim().slice(-1);
                                         let prevEndedJoiner = /[-–—,(/:+]$/.test(prevLastChar);
                                         if (!prevEndedJoiner) {
-                                            for (let jOff = 1; jOff <= 2 && currentItemIdx + jOff < p.textItems.length; jOff++) {
+                                            for (
+                                                let jOff = 1;
+                                                jOff <= 2 && currentItemIdx + jOff < p.textItems.length;
+                                                jOff++
+                                            ) {
                                                 const jIt = p.textItems[currentItemIdx + jOff];
                                                 const jRaw = (jIt[0] || "").trim();
                                                 if (!jRaw) continue;
@@ -865,14 +871,14 @@
             return matches;
         }
 
-        let finalMatches = matches;
-        if (excludeKeys.length > 0 && finalMatches.length > 0) {
+        let preferredMatches = matches;
+        if (excludeKeys.length > 0 && matches.length > 0) {
             const excludedMatches = [];
             for (let eIdx = 0; eIdx < excludeKeys.length; eIdx++) {
                 const exRes = await executeSearch({
                     overrideQuery: excludeKeys[eIdx],
                     returnRawOnly: true,
-                    preferPl01: preferPl01
+                    pl01Only: true
                 });
                 if (exRes && exRes.length > 0) excludedMatches.push(...exRes);
             }
@@ -891,34 +897,20 @@
                     );
                 };
 
-                const filtered = finalMatches.filter(
-                    (m) => !excludedMatches.some((em) => isCoveredByHigherTier(m, em))
-                );
-                if (filtered.length > 0) finalMatches = filtered;
+                const filtered = matches.filter((m) => !excludedMatches.some((em) => isCoveredByHigherTier(m, em)));
+                if (filtered.length > 0) preferredMatches = filtered;
             }
         }
 
-        if (
-            !options.preservePl01Dropdown &&
-            !preferPl01 &&
-            BV.ui &&
-            typeof BV.ui.syncPl01ContextForQuery === "function"
-        ) {
-            const pl01Result = await BV.ui.syncPl01ContextForQuery(rawQuery, finalMatches, {
-                isLiveTyping: silentNotFound
-            });
-            if (pl01Result && pl01Result.handled) {
-                return pl01Result.matches || [];
-            }
-        }
+        const hasPl01Variants = BV.ui?.syncPl01VariantsForQuery?.(rawQuery, matches.length === 0 && !silentNotFound);
 
-        if (finalMatches.length > 0) {
-            S.searchResults = finalMatches;
-            onSearchReady(preferPl01, preferPage, { preferKeyText, preferContext });
-            return finalMatches;
+        if (matches.length > 0) {
+            S.searchResults = matches;
+            onSearchReady(preferPl01, preferPage, { preferKeyText, preferContext, preferredMatches });
+            return S.searchResults;
         } else {
             document.getElementById("search-counter").textContent = "0/0";
-            if (!silentNotFound) {
+            if (!silentNotFound && !hasPl01Variants) {
                 if (typeof showToast_PL === "function") {
                     showToast_PL('Không tìm thấy từ khóa: "' + rawQuery + '"', "error");
                 } else {
@@ -931,6 +923,7 @@
 
     const LIVE_SEARCH_DEBOUNCE_MS = 120;
     let liveSearchTimer = null;
+    let isSearchComposing = false;
 
     function cancelLiveSearchTimer() {
         if (liveSearchTimer) {
@@ -958,6 +951,7 @@
             }
         }
         if (!isEnabled) {
+            isSearchComposing = false;
             cancelLiveSearchTimer();
         } else {
             focusSearchBox();
@@ -982,7 +976,7 @@
     }
 
     function handleSearchInput() {
-        if (!S.isDocumentReady) return;
+        if (!S.isDocumentReady || isSearchComposing) return;
         const input = document.getElementById("ai-search-input");
         if (!input || input.disabled) return;
         const raw = input.value.trim();
@@ -993,7 +987,7 @@
             S.lastSearchedQuery = "";
             S.activePl01Context = null;
             clearSearchState();
-            if (BV.ui && typeof BV.ui.resetPl01VariantsUI === "function") BV.ui.resetPl01VariantsUI();
+            BV.ui?.resetPl01VariantsUI?.(true);
             return;
         }
 
@@ -1009,7 +1003,7 @@
                 S.lastSearchedQuery = "";
                 S.activePl01Context = null;
                 clearSearchState();
-                if (BV.ui && typeof BV.ui.resetPl01VariantsUI === "function") BV.ui.resetPl01VariantsUI();
+                BV.ui?.resetPl01VariantsUI?.(true);
                 return;
             }
             if (stripSearchBoxAccents(latestRaw) === stripSearchBoxAccents(S.lastSearchedQuery)) return;
@@ -1017,18 +1011,11 @@
         }, LIVE_SEARCH_DEBOUNCE_MS);
     }
 
-    let isSearchComposing = false;
-
     function handleSearchSubmit(isShift = false) {
-        if (!S.isDocumentReady) return;
+        if (!S.isDocumentReady || isSearchComposing) return;
         cancelLiveSearchTimer();
         const inputEl = document.getElementById("ai-search-input");
         if (!inputEl) return;
-        if (isSearchComposing) {
-            isSearchComposing = false;
-            inputEl.blur();
-            inputEl.focus({ preventScroll: true });
-        }
         const normalizedValue = stripSearchBoxAccents(inputEl.value);
         if (inputEl.value !== normalizedValue) {
             inputEl.value = normalizedValue;
@@ -1048,7 +1035,7 @@
     }
 
     function handleSearchKey(e) {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !e.isComposing && !isSearchComposing) {
             const isShift = Boolean(e.shiftKey);
             e.preventDefault();
             // Đợi sự kiện keydown và commit IME của trình duyệt kết thúc trước khi sửa input.value
@@ -1090,7 +1077,7 @@
     function onSearchReady(preferPl01 = false, preferPage = 0, preferOpts = null) {
         document.getElementById("btn-prev").disabled = false;
         document.getElementById("btn-next").disabled = false;
-        redrawAllHighlights();
+        const candidates = preferOpts?.preferredMatches || S.searchResults;
 
         const apStart =
             S.currentManifest && S.currentManifest.appendixStartPage ? S.currentManifest.appendixStartPage : 0;
@@ -1122,8 +1109,8 @@
                     const targetCtxTokens = cleanSentenceNatural(preferContext).split(" ").filter(Boolean);
                     let bestRank = 0;
 
-                    for (let i = 0; i < S.searchResults.length; i++) {
-                        const m = S.searchResults[i];
+                    for (let i = 0; i < candidates.length; i++) {
+                        const m = candidates[i];
                         if (m.page !== preferPage || isInPl01TitleHeader(m)) continue;
                         const boxes = m.boxes && m.boxes.length > 0 ? m.boxes : [m];
                         const b0 = boxes[0];
@@ -1174,33 +1161,38 @@
             if (bestPreferIdx !== -1) {
                 startIdx = bestPreferIdx;
             } else {
-                const exactTableIdx = S.searchResults.findIndex(
-                    (m) => m.page === preferPage && !isInPl01TitleHeader(m)
-                );
+                const exactTableIdx = candidates.findIndex((m) => m.page === preferPage && !isInPl01TitleHeader(m));
                 if (exactTableIdx !== -1) {
                     startIdx = exactTableIdx;
                 } else {
-                    const exactIdx = S.searchResults.findIndex((m) => m.page === preferPage);
+                    const exactIdx = candidates.findIndex((m) => m.page === preferPage);
                     if (exactIdx !== -1) {
                         startIdx = exactIdx;
                     } else {
-                        const afterIdx = S.searchResults.findIndex((m) => m.page > preferPage);
+                        const afterIdx = candidates.findIndex((m) => m.page > preferPage);
                         if (afterIdx !== -1) startIdx = afterIdx;
                     }
                 }
             }
         } else if (preferPl01 && apStart > 0) {
-            const pl01TableIdx = S.searchResults.findIndex((m) => m.page >= apStart && !isInPl01TitleHeader(m));
+            const pl01TableIdx = candidates.findIndex((m) => m.page >= apStart && !isInPl01TitleHeader(m));
             if (pl01TableIdx !== -1) {
                 startIdx = pl01TableIdx;
             } else {
-                const pl01Idx = S.searchResults.findIndex((m) => m.page >= apStart);
+                const pl01Idx = candidates.findIndex((m) => m.page >= apStart);
                 if (pl01Idx !== -1) startIdx = pl01Idx;
             }
         }
 
-        S.currentMatchIndex = startIdx;
+        const firstMatchIdx = S.searchResults.indexOf(candidates[startIdx]);
+        if (preferPl01 && firstMatchIdx > 0) {
+            S.searchResults = [...S.searchResults.slice(firstMatchIdx), ...S.searchResults.slice(0, firstMatchIdx)];
+            S.currentMatchIndex = 0;
+        } else {
+            S.currentMatchIndex = Math.max(0, firstMatchIdx);
+        }
         updateNavigationUI();
+        redrawAllHighlights();
         jumpToMatch(S.currentMatchIndex);
     }
 
@@ -1252,14 +1244,17 @@
         const match = S.searchResults[index];
         if (!match) return;
 
-        if (match.matchQuery && !S._suppressInputQuerySync) {
+        let queryChanged = false;
+        if (match.matchQuery) {
             const displayQuery = stripSearchBoxAccents(match.matchQuery);
             const inp = document.getElementById("ai-search-input");
             if (inp && inp.value !== displayQuery) {
                 inp.value = displayQuery;
             }
+            queryChanged = displayQuery.trim().toLowerCase() !== S.lastSearchedQuery.toLowerCase();
             S.lastSearchedQuery = displayQuery.trim();
         }
+        BV.ui?.updatePl01VariantsForMatch?.(queryChanged);
 
         const pageEl = document.getElementById("page-wrapper-" + match.page);
         if (!pageEl) return;
@@ -1320,11 +1315,14 @@
         if (searchInputEl) {
             searchInputEl.addEventListener("compositionstart", () => {
                 isSearchComposing = true;
+                cancelLiveSearchTimer();
             });
             searchInputEl.addEventListener("compositionend", () => {
                 isSearchComposing = false;
+                handleSearchInput();
             });
             searchInputEl.addEventListener("input", handleSearchInput);
+            searchInputEl.addEventListener("keydown", handleSearchKey);
         }
         setSearchBoxEnabled(Boolean(S.isDocumentReady));
 

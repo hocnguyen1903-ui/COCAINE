@@ -326,6 +326,19 @@
             });
     }
 
+    async function clearLocalDocumentCache() {
+        const db = await openDB();
+        await new Promise(function (resolve, reject) {
+            const stores = [STORE_NAME, PDF_STORE, PAGE_STORE];
+            const tx = db.transaction(stores, "readwrite");
+            tx.oncomplete = resolve;
+            tx.onabort = () => reject(tx.error);
+            stores.forEach((store) => tx.objectStore(store).clear());
+        });
+        S.SESSION_MANIFEST_CACHE = {};
+        S.SESSION_LRU_KEYS.length = 0;
+    }
+
     function getPageBitmap(fileId, pdfPage, scale) {
         if (!fileId || String(fileId).indexOf("local_") === 0) return Promise.resolve(null);
         if (!scalesEqual(scale, S.cachedRenderScale)) return Promise.resolve(null);
@@ -681,6 +694,10 @@
         synMultiByLenUnacc: new Map(),
         maxSynLen: 1,
         protectedMultiWordsAcc: new Set(),
+        displayPhrases: new Map(),
+        displayWords: new Set(),
+        displayAliases: new Map(),
+        maxDisplayPhraseLen: 1,
         dictByLenAcc: new Map(),
         dictByLenUnacc: new Map(),
         maxDictLen: 1
@@ -871,6 +888,16 @@
         ["tuong", "tường"]
     ]);
 
+    // Chỉ sửa các lỗi đã đối chiếu với bản scan, trong đúng cụm từ kỹ thuật.
+    const PL01_OCR_CONTEXT_DISPLAY_FIXES = [
+        [/(^|[•:;–-]\s*|\bvị trí\s+)(c[ũữ]a)(?=\s+thép\b)/giu, "cửa"],
+        [/(\bcánh\s+cửa\s+)(dây)(?=\s+\d+\s*mm\b)/giu, "dày"],
+        [/(\bbằng\s+)(tắm)(?=\s+HGF\b)/giu, "tấm"],
+        [/(^|\s)(vit)(?=\s+liệu\s+bên\s+trong\s+cánh\b)/giu, "vật"],
+        [/(\bLaminate[,\s]+)(mau)(?=\s+theo\s+tiêu\s+chuẩn\b)/giu, "màu"],
+        [/(\bngăn\s+cháy\s+)(ting him)(?!\p{L})/giu, "tầng hầm"]
+    ];
+
     const PL01_OCR_DISPLAY_GUARD_PHRASES = new Set([
         "sản xuất",
         "sản xuất lắp dựng",
@@ -880,7 +907,8 @@
         "cảnh báo",
         "cảnh sát",
         "ý tưởng",
-        "lý tưởng"
+        "lý tưởng",
+        "của thép"
     ]);
 
     function applyCaseFromOriginalWord(origWord, replacementLower) {
@@ -892,6 +920,97 @@
             return replacementLower[0].toUpperCase() + replacementLower.slice(1);
         }
         return replacementLower;
+    }
+
+    function compilePl01DisplayDictionary(phrases, synonyms) {
+        const displayPhrases = new Map();
+        const displayWords = new Set();
+        let maxDisplayPhraseLen = 1;
+        for (const phrase of [...phrases, ...PL01_OCR_DISPLAY_GUARD_PHRASES]) {
+            const accented = normalizePl01AccentedStr(phrase);
+            const plain = stripPl01Accents(accented);
+            if (!/^[a-z]+(?: [a-z]+)*$/.test(plain)) continue;
+            const words = accented.split(" ");
+            if (words.length === 1) {
+                displayWords.add(accented);
+            } else {
+                const previous = displayPhrases.get(plain);
+                displayPhrases.set(plain, previous !== undefined && previous !== accented ? null : accented);
+                maxDisplayPhraseLen = Math.max(maxDisplayPhraseLen, words.length);
+            }
+        }
+
+        const displayAliases = new Map();
+        for (const [source, target] of Object.entries(synonyms)) {
+            if (typeof target !== "string" || !/^[a-z]+$/.test(source)) continue;
+            const accented = normalizePl01AccentedStr(target);
+            if (source !== accented && stripPl01Accents(accented) === source && displayWords.has(accented)) {
+                displayAliases.set(source, accented);
+            }
+        }
+        Object.assign(PL01_DICT_STATE, { displayPhrases, displayWords, displayAliases, maxDisplayPhraseLen });
+    }
+
+    function restorePl01DisplayAccents(parts, wordPartIdx, wordAcc, protectedPositions) {
+        const { displayPhrases, displayWords, displayAliases, maxDisplayPhraseLen } = PL01_DICT_STATE;
+        const plainWords = wordAcc.map(stripPl01Accents);
+        const joinedToNext = wordPartIdx.map((idx, i) => i + 1 < wordPartIdx.length && /^\s+$/.test(parts[idx + 1]));
+        const knownPhrasePositions = new Set();
+
+        for (let start = 0; start < wordAcc.length; start++) {
+            let maxLen = 1;
+            while (
+                maxLen < maxDisplayPhraseLen &&
+                start + maxLen < wordAcc.length &&
+                joinedToNext[start + maxLen - 1]
+            ) {
+                maxLen++;
+            }
+            for (let len = maxLen; len >= 2; len--) {
+                const plain = plainWords.slice(start, start + len).join(" ");
+                if (!displayPhrases.has(plain)) continue;
+                const canonical = displayPhrases.get(plain)?.split(" ");
+                for (let j = 0; j < len; j++) {
+                    const i = start + j;
+                    const idx = wordPartIdx[i];
+                    const fixed = canonical?.[j];
+                    if (
+                        fixed &&
+                        fixed !== wordAcc[i] &&
+                        fixed.length === parts[idx].length &&
+                        !protectedPositions.has(i)
+                    ) {
+                        // Giữ cách viết hoa của mã và tên sản phẩm có chữ hoa xen kẽ.
+                        const word = parts[idx];
+                        if (word === word.toUpperCase() || word.slice(1) === word.slice(1).toLowerCase()) {
+                            parts[idx] = applyCaseFromOriginalWord(word, fixed);
+                        }
+                    }
+                    protectedPositions.add(i);
+                    if (canonical) knownPhrasePositions.add(i);
+                }
+                start += len - 1;
+                break;
+            }
+        }
+
+        for (let i = wordAcc.length - 2; i >= 0; i--) {
+            const fixed = displayAliases.get(wordAcc[i]);
+            const idx = wordPartIdx[i];
+            const word = parts[idx];
+            if (
+                fixed &&
+                !protectedPositions.has(i) &&
+                word !== word.toUpperCase() &&
+                word.slice(1) === word.slice(1).toLowerCase() &&
+                joinedToNext[i] &&
+                (knownPhrasePositions.has(i + 1) ||
+                    displayWords.has(normalizePl01AccentedStr(parts[wordPartIdx[i + 1]])))
+            ) {
+                parts[idx] = applyCaseFromOriginalWord(word, fixed);
+                protectedPositions.add(i);
+            }
+        }
     }
 
     function fixPl01OcrDisplayText(rawStr) {
@@ -921,6 +1040,7 @@
             }
         }
 
+        if (IS_LOCAL_DEV) restorePl01DisplayAccents(parts, wordPartIdx, wordAcc, protectedWordPositions);
         for (let wi = 0; wi < wordPartIdx.length; wi++) {
             if (protectedWordPositions.has(wi)) continue;
             const fixed = PL01_OCR_DISPLAY_FIXES.get(wordAcc[wi]);
@@ -929,7 +1049,26 @@
                 parts[pIdx] = applyCaseFromOriginalWord(parts[pIdx], fixed);
             }
         }
-        return parts.join("");
+        let display = parts.join("");
+        for (const [pattern, correction] of PL01_OCR_CONTEXT_DISPLAY_FIXES) {
+            display = display.replace(
+                pattern,
+                (_match, prefix, word) => prefix + applyCaseFromOriginalWord(word, correction)
+            );
+        }
+        return display;
+    }
+
+    function formatPl01DropdownText(group) {
+        const context = fixPl01OcrDisplayText(group.bestContextLine);
+        if (IS_LOCAL_DEV && group.matchedRanges?.length && context.length === group.bestContextLine.length) {
+            const start = group.matchedRanges[0][0];
+            const end = group.matchedRanges[group.matchedRanges.length - 1][1];
+            if (group.bestContextLine.slice(start, end) === group.keyText) {
+                return { title: context.slice(start, end), context };
+            }
+        }
+        return { title: fixPl01OcrDisplayText(group.keyText), context };
     }
 
     function normalizeTextThroughSynonyms(rawText) {
@@ -1047,6 +1186,10 @@
             ...(Array.isArray(ae.locations) ? ae.locations : []),
             ...(Array.isArray(ae.actions) ? ae.actions : [])
         ];
+        if (IS_LOCAL_DEV) {
+            const displayPhrases = Array.isArray(dictJson.display_phrases) ? dictJson.display_phrases : [];
+            compilePl01DisplayDictionary([...allRawLists, ...displayPhrases], rawSyns);
+        }
         const ocrConfusedPrefixes = new Set(["sản", "cảnh", "tưởng", "phỏng"]);
         allRawLists.forEach((phrase) => {
             const norm = normalizePl01AccentedStr(phrase);
@@ -2791,7 +2934,6 @@
             totalScore += m.score;
 
             const gKey = `${m.pct}|${m.normKey}`;
-            const mAccKey = normalizePl01AccentedStr(m.keyText) || m.normKey;
             if (!groupMap.has(gKey)) {
                 groupMap.set(gKey, {
                     pct: m.pct,
@@ -2805,22 +2947,19 @@
                     bestContextScore: m.score,
                     matchedWords: m.matchedWords,
                     matchedRanges: m.matchedRanges,
-                    distinctContexts: new Set([m.contextLine]),
-                    distinctAccKeys: new Map([[mAccKey, m.keyText]])
+                    exactLocations: m.pct === 100 ? [m] : undefined,
+                    distinctContexts: new Set([m.contextLine])
                 });
             } else {
                 const g = groupMap.get(gKey);
                 g.count++;
                 if (m.scorePct > g.scorePct) g.scorePct = m.scorePct;
                 if (m.pageNum < g.firstPage) g.firstPage = m.pageNum;
+                g.exactLocations?.push(m);
                 g.distinctContexts.add(m.contextLine);
-                if (!g.distinctAccKeys.has(mAccKey)) {
-                    g.distinctAccKeys.set(mAccKey, m.keyText);
-                }
                 if (m.score > g.bestContextScore) {
                     g.bestContextScore = m.score;
                     g.keyText = m.keyText;
-                    g.distinctAccKeys.set(mAccKey, m.keyText);
                     g.bestPage = m.pageNum;
                     g.bestContextLine = m.contextLine;
                     g.matchedWords = m.matchedWords;
@@ -2830,31 +2969,18 @@
         });
 
         const groups = Array.from(groupMap.values()).map((g) => {
-            const primaryDisplayKey = fixPl01OcrDisplayText(g.keyText);
-            const primaryDisplayAccKey = normalizePl01AccentedStr(primaryDisplayKey) || g.normKey;
-            const seenDisplayAcc = new Set([primaryDisplayAccKey]);
-            const variantLabels = [primaryDisplayKey];
-            g.distinctAccKeys.forEach((label) => {
-                const fixedLabel = fixPl01OcrDisplayText(label);
-                const fixedAccKey = normalizePl01AccentedStr(fixedLabel) || g.normKey;
-                if (!seenDisplayAcc.has(fixedAccKey) && variantLabels.length < 4) {
-                    seenDisplayAcc.add(fixedAccKey);
-                    variantLabels.push(fixedLabel);
-                }
-            });
             return {
                 pct: g.pct,
                 scorePct: g.scorePct,
                 keyText: g.keyText,
-                displayKeyText: variantLabels.join(" / "),
                 normKey: g.normKey,
                 count: g.count,
                 firstPage: g.firstPage,
                 bestPage: g.bestPage,
                 bestContextLine: g.bestContextLine,
-                displayContextLine: fixPl01OcrDisplayText(g.bestContextLine),
                 matchedWords: g.matchedWords,
                 matchedRanges: g.matchedRanges,
+                exactLocations: g.exactLocations,
                 extraLocations: Math.max(0, g.distinctContexts.size - 1)
             };
         });
@@ -3246,6 +3372,7 @@
         sync: syncPl01Indexes,
         clearLocal: clearLocalPl01Indexes,
         matchContract: matchSinglePl01Record,
+        formatDropdownText: formatPl01DropdownText,
         audit: auditPl01IndexQuality,
         normalize: normalizePl01SearchStr,
         normalizeAccented: normalizePl01AccentedStr
@@ -3277,6 +3404,7 @@
         getLocalManifest,
         saveLocalManifest,
         deleteLocalManifest,
+        clearLocalDocumentCache,
         getPageBitmap,
         savePageBitmap,
         clearFilePageBitmaps,
