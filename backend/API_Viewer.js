@@ -118,7 +118,8 @@ function saveDriveCacheFast(fileId, fileName, jsonDataString) {
 
     if (!isPdgFile_Viewer_(fileName)) {
       try {
-        updatePl01IndexInternal_(fileId, jsonDataString, null, targetFile.getId());
+        const sourceUpdatedAt = IS_DEV_BACKEND ? targetFile.getLastUpdated().getTime() : 0;
+        updatePl01IndexInternal_(fileId, jsonDataString, null, targetFile.getId(), sourceUpdatedAt);
       } catch (idxErr) {
         console.warn("Bỏ qua lỗi cập nhật Index_PL01:", idxErr.message);
       }
@@ -1923,7 +1924,19 @@ function savePl01IndexObj_(year, indexObj, existingFile) {
   return rootFolder.createFile(fileName, compressed, MimeType.PLAIN_TEXT);
 }
 
-function updatePl01IndexInternal_(fileId, manifestOrJsonString, optMeta, optJsonId) {
+function buildPl01IndexEntry_Viewer_(maHD, manifest, jsonId, sourceUpdatedAt) {
+  const pages = extractCleanPl01PagesFromManifest_(manifest);
+  const entry = {
+    maHD: maHD,
+    apStart: Number(manifest.appendixStartPage) || (pages.length > 0 ? pages[0][0] : 0),
+    pages: pages
+  };
+  if (jsonId) entry.jsonId = jsonId;
+  if (sourceUpdatedAt) entry.sourceUpdatedAt = sourceUpdatedAt;
+  return entry;
+}
+
+function updatePl01IndexInternal_(fileId, manifestOrJsonString, optMeta, optJsonId, sourceUpdatedAt) {
   if (!fileId) return false;
   const meta = optMeta || resolveContractMetaForFileId_(fileId);
   if (!meta.maHD) return false;
@@ -1933,19 +1946,13 @@ function updatePl01IndexInternal_(fileId, manifestOrJsonString, optMeta, optJson
       ? JSON.parse(decompressGzipString_Viewer_(manifestOrJsonString))
       : manifestOrJsonString;
 
-  const pages = extractCleanPl01PagesFromManifest_(manifest);
   const loaded = loadPl01IndexObj_(meta.year);
   const indexObj = loaded.indexObj;
   const jsonId = String(optJsonId || (optMeta && optMeta.jsonId) || "").trim();
+  const entry = buildPl01IndexEntry_Viewer_(meta.maHD, manifest, jsonId, sourceUpdatedAt);
 
-  if (pages.length > 0 || jsonId) {
-    const entryObj = {
-      maHD: meta.maHD,
-      apStart: Number(manifest.appendixStartPage) || (pages.length > 0 ? pages[0][0] : 0),
-      pages: pages
-    };
-    if (jsonId) entryObj.jsonId = jsonId;
-    indexObj.files[fileId] = entryObj;
+  if (entry.pages.length > 0 || jsonId) {
+    indexObj.files[fileId] = entry;
   } else {
     delete indexObj.files[fileId];
   }
@@ -1976,6 +1983,31 @@ function getPl01IndexMeta() {
   return list;
 }
 
+function reconcileDevPl01Sources_Viewer_(rawData) {
+  const index = JSON.parse(decompressGzipString_Viewer_(rawData));
+  let changed = false;
+  for (const [fileId, entry] of Object.entries(index.files || {})) {
+    if (!entry || !entry.jsonId) continue;
+    try {
+      const source = DriveApp.getFileById(entry.jsonId);
+      if (source.isTrashed()) continue;
+      const sourceUpdatedAt = source.getLastUpdated().getTime();
+      if (sourceUpdatedAt === entry.sourceUpdatedAt) continue;
+      assertDevDriveItem_Backend_(source);
+
+      const manifest = JSON.parse(decompressGzipString_Viewer_(source.getBlob().getDataAsString("UTF-8")));
+      if (!Array.isArray(manifest?.pages) || (manifest.fileId && manifest.fileId !== fileId)) continue;
+      if (source.getLastUpdated().getTime() !== sourceUpdatedAt) continue;
+      index.files[fileId] = buildPl01IndexEntry_Viewer_(entry.maHD, manifest, entry.jsonId, sourceUpdatedAt);
+      changed = true;
+    } catch (err) {
+      console.warn("Bỏ qua đối chiếu chỉ mục PL01 cho một hồ sơ DEV: " + err.message);
+    }
+  }
+  // Trả chỉ mục theo nguồn hiện tại cho Sync, kể cả khi JSON được thay trực tiếp trên Drive TEST.
+  return changed ? compressGzipString_Viewer_(JSON.stringify(index)) : rawData;
+}
+
 function getPl01IndexByYear(year) {
   const y = String(year || "").trim();
   if (!/^\d{4}$/.test(y)) throw new Error("Năm Index không hợp lệ.");
@@ -1986,12 +2018,13 @@ function getPl01IndexByYear(year) {
     return { year: y, found: false, updatedAt: 0, data: null };
   }
 
+  const rawData = file.getBlob().getDataAsString("UTF-8");
   return {
     year: y,
     found: true,
     fileId: file.getId(),
     updatedAt: file.getLastUpdated().getTime(),
-    data: file.getBlob().getDataAsString("UTF-8")
+    data: IS_DEV_BACKEND ? reconcileDevPl01Sources_Viewer_(rawData) : rawData
   };
 }
 
