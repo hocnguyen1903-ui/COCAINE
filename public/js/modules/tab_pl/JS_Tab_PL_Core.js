@@ -289,7 +289,7 @@ function clearForm_PL() {
     setTimeout(() => {
         if (typeof renderAdjustmentOptions_PL === "function") renderAdjustmentOptions_PL();
         PRECOMPUTED_PL_DATA = null;
-        executeFilter_PL(true, false, false);
+        executeFilter_PL(true, false, false, false, "");
         if (typeof updateContractNo_PL === "function") updateContractNo_PL();
     }, filterDelay);
 }
@@ -368,7 +368,9 @@ function setFilterState_PL(state, event) {
 function filterField0_PL(isSearching = false, immediate = false) {
     syncField0Highlight_PL();
     clearTimeout(searchTimeout_PL);
+    if (window.Pl01Prices?.isOpen()) return;
     const runFilter = () => {
+        if (window.Pl01Prices?.isOpen()) return;
         const curVal = (document.getElementById("field0-pl")?.value || "").trim();
         const isClearedToEmpty = curVal === "";
         executeFilter_PL(Boolean(isSearching) || isClearedToEmpty, false, !isClearedToEmpty && isSearching);
@@ -378,6 +380,13 @@ function filterField0_PL(isSearching = false, immediate = false) {
         return;
     }
     searchTimeout_PL = setTimeout(runFilter, 150);
+}
+
+function submitPriceSearch_PL() {
+    const input = document.getElementById("field0-pl");
+    if (!input || !window.Pl01Prices?.isOpen()) return;
+    syncField0Highlight_PL();
+    executeFilter_PL(false, false, false, false, input.value.trim().toLowerCase());
 }
 
 function loadMoreData_PL(event) {
@@ -398,7 +407,13 @@ function loadMoreData_PL(event) {
  * @param {boolean} isLoadMore - Đang nhấn nút tải thêm
  * @param {boolean} preserveScroll - Giữ nguyên vị trí cuộn (mặc định true; chỉ false khi Cancel hoặc xoá trống ô search)
  */
-function executeFilter_PL(allowAnim = false, isLoadMore = false, preserveScroll = true, fromSyncCallback = false) {
+function executeFilter_PL(
+    allowAnim = false,
+    isLoadMore = false,
+    preserveScroll = true,
+    fromSyncCallback = false,
+    submittedPriceQuery
+) {
     currentFocusIndex = -1;
     activeDropIndex_PL = -1;
     precomputePLData();
@@ -409,11 +424,16 @@ function executeFilter_PL(allowAnim = false, isLoadMore = false, preserveScroll 
 
     const savedScrollTop = drop.scrollTop;
 
-    let query = "";
-    if (selectedContractMaHD_PL && input.value.trim().toUpperCase() === selectedContractMaHD_PL.toUpperCase()) {
-        query = (activeSearchQuery_PL || "").toLowerCase().trim();
-    } else {
-        query = input.value.toLowerCase().trim();
+    let query = submittedPriceQuery ?? window.Pl01Prices?.getActiveQuery();
+    if (query == null) {
+        const typedQuery = input.value.trim();
+        if (selectedContractMaHD_PL && typedQuery.toUpperCase() === selectedContractMaHD_PL.toUpperCase()) {
+            query = (activeSearchQuery_PL || "").toLowerCase().trim();
+        } else {
+            query = typedQuery.toLowerCase();
+            activeSearchQuery_PL = query;
+        }
+    } else if (submittedPriceQuery !== undefined) {
         activeSearchQuery_PL = query;
     }
 
@@ -441,6 +461,7 @@ function executeFilter_PL(allowAnim = false, isLoadMore = false, preserveScroll 
     if (!isLoadMore) currentRenderLimit_PL = Math.max(currentRenderLimit_PL, 50);
 
     const { finalData, sumHDPL, sumPL } = filterAndSortData_PL(query);
+    if (window.Pl01Prices?.update(query, finalData, idxApi)) return;
 
     const headerHTML = buildHeaderHTML_PL(sumHDPL, sumPL);
 
@@ -727,7 +748,14 @@ function filterAndSortData_PL(query) {
 
                         const hTerm = pg.hashTerms[0];
                         if (!hTerm) continue;
-                        const mRes = idxApi.matchContract(pl01Record, hTerm);
+                        let mRes = idxApi.matchContract(pl01Record, hTerm);
+                        if (!mRes || mRes.bestPct < 75) {
+                            const waterPaintQuery = resolvePl01WaterPaintQuery_PL(hTerm, item.packageI);
+                            if (waterPaintQuery !== hTerm) {
+                                const waterMatch = idxApi.matchContract(pl01Record, waterPaintQuery);
+                                if (waterMatch) mRes = { ...waterMatch, rawQuery: hTerm };
+                            }
+                        }
                         if (mRes) {
                             groupMatched = true;
                             matchedBranchPayloads.push(mRes);
@@ -927,6 +955,30 @@ window.openDirectFile_PL = function (fileId, event) {
 /**
  * Hàm 3: Chuyên tạo chuỗi HTML cho 1 dòng dữ liệu (Row Template)
  */
+function resolvePl01WaterPaintQuery_PL(query, packageName) {
+    const raw = String(query || "");
+    if (!/\bson nuoc\b/.test(normalizeText_PL(packageName)) || !/\bson nuoc ngoai nha\b/.test(normalizeText_PL(raw))) {
+        return raw;
+    }
+    return raw.replace(/sơn nước ngoài nhà|son nuoc ngoai nha/gi, "sơn ngoài nhà");
+}
+
+function getPl01MatchBadge_PL(pct, count, lowerTier) {
+    const [color, rgb] =
+        pct === 100
+            ? ["var(--pl01-match-green, var(--pl01-match-green-idle, #28bc65))", "46, 204, 113"]
+            : pct === 75
+              ? ["#FFBA08", "255, 186, 8"]
+              : ["#FF4D4D", "255, 77, 77"];
+    const plus = lowerTier
+        ? `<span style="color: ${lowerTier === 75 ? "#FFBA08" : "#FF4D4D"}; font-weight: 800; margin-left: 2px;">+</span>`
+        : "";
+    return {
+        style: `color: ${color}; background: rgba(${rgb}, 0.12);`,
+        content: `${pct}% ×${count}${plus}`
+    };
+}
+
 function buildSingleItemHTML_PL(i, index, currentInputVal, allowAnim) {
     const isTransferredClass = i.transferred ? "" : "row-untransferred";
 
@@ -1096,27 +1148,12 @@ function buildSingleItemHTML_PL(i, index, currentInputVal, allowAnim) {
     let matchBadgeHTML = "";
     if (i._pl01Match) {
         const m = i._pl01Match;
-        let badgeColor = "#FF4D4D";
-        let badgeBg = "rgba(255, 77, 77, 0.12)";
-
-        if (m.bestPct === 100) {
-            badgeColor = "#2ECC71";
-            badgeBg = "rgba(46, 204, 113, 0.12)";
-        } else if (m.bestPct === 75) {
-            badgeColor = "#FFBA08";
-            badgeBg = "rgba(255, 186, 8, 0.12)";
-        }
-
+        const badge = getPl01MatchBadge_PL(m.bestPct, m.bestCount, m.hasLowerTier ? (m.hasLower75 ? 75 : 50) : 0);
         const targetMatchFileId = fileIdH || m.fileId;
         const badgeClick = targetMatchFileId
             ? `onmousedown="openDirectFile_PL('${escapeStr(targetMatchFileId)}', event);"`
             : "";
-        let plusHTML = "";
-        if (m.hasLowerTier) {
-            const plusColor = m.hasLower75 ? "#FFBA08" : "#FF4D4D";
-            plusHTML = `<span style="color: ${plusColor}; font-weight: 800; margin-left: 2px;">+</span>`;
-        }
-        matchBadgeHTML = `<span class="pl01-match-badge" ${badgeClick} style="color: ${badgeColor}; background: ${badgeBg};">${m.bestPct}% ×${m.bestCount}${plusHTML}</span>`;
+        matchBadgeHTML = `<span class="pl01-match-badge" ${badgeClick} style="${badge.style}">${badge.content}</span>`;
     }
 
     return `<div class="${isTransferredClass} ${animationClass} ${selectedClass} ${previewClass} ${plRowClass} hoc-tooltip" 

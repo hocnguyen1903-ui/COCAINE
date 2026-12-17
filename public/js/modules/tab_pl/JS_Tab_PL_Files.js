@@ -713,7 +713,7 @@ function syncPrvSplitLayout_PL(skipViewerRefresh = false, prepareHiddenState = f
     }
 }
 
-function viewScanFile_PL(id, name, targetRowElement = null) {
+function viewScanFile_PL(id, name, targetRowElement = null, source = null) {
     if (!id || id === "undefined") return;
     let targetId = id;
     let targetName = name && name !== "undefined" ? name.trim() : "";
@@ -746,9 +746,14 @@ function viewScanFile_PL(id, name, targetRowElement = null) {
 
     clearPendingPreviewClose_PL();
 
-    let pl01Context = null;
-    if (window.activeHashContext_PL && window.activeHashContext_PL.byFileId) {
-        pl01Context = window.activeHashContext_PL.byFileId.get(targetId) || null;
+    const hashContext = window.activeHashContext_PL?.byFileId?.get(targetId) || null;
+    let pl01Context = hashContext;
+    if (source) {
+        pl01Context = {
+            ...(hashContext || {}),
+            sourcePage: source.page,
+            rawQuery: source.name || hashContext?.rawQuery || ""
+        };
     }
 
     const wasAlreadyOpen = Boolean(tabPL && tabPL.classList.contains("split-preview-active"));

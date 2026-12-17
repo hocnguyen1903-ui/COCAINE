@@ -598,7 +598,7 @@
             const ctx = S.pendingPl01Context;
             const firstBest =
                 Array.isArray(ctx.groups) && ctx.groups[0] ? ctx.groups[0].bestPage || ctx.groups[0].firstPage : 0;
-            pendingPl01Page = firstBest || ctx.apStart || null;
+            pendingPl01Page = ctx.sourcePage || firstBest || ctx.apStart || null;
         }
         const rawInitialPage =
             targetPage !== null ? targetPage : pendingPl01Page || (jumpInp ? parseInt(jumpInp.value, 10) : 1) || 1;
@@ -1822,7 +1822,27 @@
         }
     }
 
-    async function applyPl01ContextToViewer(ctx) {
+    async function applyPl01ContextToViewer(rawCtx) {
+        let ctx = rawCtx || null;
+        if (
+            ctx &&
+            (!Array.isArray(ctx.groups) || ctx.groups.length === 0) &&
+            ctx.rawQuery &&
+            BV.pl01Index?.state?.ready
+        ) {
+            const record = BV.pl01Index.state.byFileId.get(S.currentFileId);
+            const matched = record ? BV.pl01Index.matchContract(record, ctx.rawQuery) : null;
+            if (matched) {
+                ctx = {
+                    ...matched,
+                    ...ctx,
+                    groups: matched.groups,
+                    sections: matched.sections,
+                    apStart: matched.apStart
+                };
+                if (S.activePl01Context === rawCtx) S.activePl01Context = ctx;
+            }
+        }
         const hasGroups = Boolean(ctx && Array.isArray(ctx.groups) && ctx.groups.length > 0);
         const isMultiSection = Boolean(ctx && Array.isArray(ctx.sections) && ctx.sections.length > 1);
         const btn = document.getElementById("btn-pl01-variants");
@@ -1896,17 +1916,23 @@
 
         if (S.activePl01Context !== ctx) return;
 
-        const combinedMatches = [...primaryMatches, ...variantMatches];
+        const combinedMatches = [...primaryMatches, ...variantMatches].filter(
+            (match) => !ctx.sourcePage || Number(match.page) === Number(ctx.sourcePage)
+        );
 
         if (combinedMatches.length > 0) {
             S.lastSearchedQuery = SR.stripSearchBoxAccents(ctx.rawQuery).trim();
             SR.clearSearchState();
             S.searchResults = combinedMatches;
             SR.onSearchReady(true, 0);
+            // Bảo toàn danh sách gợi ý khớp của hợp đồng khi lần khớp đầu tiên khớp theo cụm biến thể.
+            S.activePl01Context = ctx;
         } else {
             const counter = document.getElementById("search-counter");
             if (counter) counter.textContent = "0/0";
         }
+
+        if (ctx.sourcePage) jumpToPageNumber(ctx.sourcePage, false);
 
         if (hasGroups) {
             if (btn) btn.style.display = "inline-flex";
@@ -2047,6 +2073,7 @@
         },
         applyPl01Context: function (ctx) {
             S.pendingPl01Context = ctx || null;
+            if (ctx?.sourcePage && !S.isDocumentReady) return;
             return applyPl01SearchContextIfAny();
         },
         setTransitionGate: function (promise) {

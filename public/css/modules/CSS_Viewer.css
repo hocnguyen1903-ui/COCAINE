@@ -231,8 +231,12 @@
     position: absolute;
     top: 52px;
     left: 12px;
-    width: max-content;
     max-width: calc(100% - 24px);
+    z-index: 9999;
+}
+
+.search-favicon-note {
+    width: max-content;
     background: rgba(3, 28, 53, 0.97);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
@@ -244,7 +248,6 @@
     box-shadow: 0 5px 12px rgba(0, 0, 0, 0.8) !important;
 
     color: #e0e0e0;
-    z-index: 9999;
     box-sizing: border-box;
     opacity: 0;
     visibility: hidden;
@@ -257,15 +260,17 @@
     text-align: left;
 }
 
-#pl-dock-preview-panel .search-favicon-note.show {
+.search-favicon-note.show {
     opacity: 1;
     visibility: visible;
     transform: translateY(0) scale(1);
+}
+
+#pl-dock-preview-panel .search-favicon-note.show {
     pointer-events: auto;
 }
 
-/* Mũi tên nhỏ hướng lên đúng tâm Favicon */
-#pl-dock-preview-panel .search-favicon-note::before {
+.search-favicon-note::before {
     content: "";
     position: absolute;
     bottom: 100%;

@@ -33,6 +33,22 @@ function findFileByName_Viewer_(folder, name) {
   return null;
 }
 
+function findDriveCacheFile_Viewer_(folder, fileName) {
+  const targetJsonName = getJsonCacheName_Viewer_(fileName);
+  const cleanBase = (fileName || "")
+    .normalize("NFC")
+    .replace(/\.pdf$/i, "")
+    .trim();
+  return (
+    findFileByName_Viewer_(folder, targetJsonName) ||
+    findFileByName_Viewer_(folder, targetJsonName.normalize("NFD")) ||
+    (cleanBase &&
+      (findFileByName_Viewer_(folder, cleanBase + ".json") ||
+        findFileByName_Viewer_(folder, (cleanBase + ".json").normalize("NFD")))) ||
+    null
+  );
+}
+
 function getDriveCacheFast(fileId, fileName) {
   const lock = LockService.getScriptLock();
   let locked = false;
@@ -46,21 +62,7 @@ function getDriveCacheFast(fileId, fileName) {
   try {
     const scriptCache = CacheService.getScriptCache();
     const folder = getFolderForFile_Viewer_(fileId);
-    const targetJsonName = getJsonCacheName_Viewer_(fileName);
-    const cleanBase = (fileName || "")
-      .normalize("NFC")
-      .replace(/\.pdf$/i, "")
-      .trim();
-
-    let targetFile = findFileByName_Viewer_(folder, targetJsonName);
-    if (!targetFile) {
-      targetFile = findFileByName_Viewer_(folder, targetJsonName.normalize("NFD"));
-    }
-    if (!targetFile && cleanBase) {
-      targetFile =
-        findFileByName_Viewer_(folder, cleanBase + ".json") ||
-        findFileByName_Viewer_(folder, (cleanBase + ".json").normalize("NFD"));
-    }
+    const targetFile = findDriveCacheFile_Viewer_(folder, fileName);
 
     if (targetFile) {
       scriptCache.remove("LOCK_OPT_" + fileId);
@@ -88,6 +90,8 @@ function getDriveCacheFast(fileId, fileName) {
 
 function saveDriveCacheFast(fileId, fileName, jsonDataString) {
   const lock = LockService.getScriptLock();
+  let priceUpdate;
+  let jsonId;
   try {
     lock.waitLock(10000);
   } catch (e) {
@@ -119,20 +123,35 @@ function saveDriveCacheFast(fileId, fileName, jsonDataString) {
     if (!isPdgFile_Viewer_(fileName)) {
       try {
         const sourceUpdatedAt = IS_DEV_BACKEND ? targetFile.getLastUpdated().getTime() : 0;
-        updatePl01IndexInternal_(fileId, jsonDataString, null, targetFile.getId(), sourceUpdatedAt);
+        priceUpdate = updatePl01IndexInternal_(fileId, jsonDataString, null, targetFile.getId(), sourceUpdatedAt);
       } catch (idxErr) {
         console.warn("Bỏ qua lỗi cập nhật Index_PL01:", idxErr.message);
       }
     }
 
+    jsonId = targetFile.getId();
     scriptCache.remove("LOCK_OPT_" + fileId);
-    return { success: true, jsonId: targetFile.getId() };
   } catch (e) {
     scriptCache.remove("LOCK_OPT_" + fileId);
     throw new Error("Lỗi lưu cache: " + e.message);
   } finally {
     lock.releaseLock();
   }
+
+  const result = { success: true, jsonId };
+  if (priceUpdate) {
+    try {
+      const { year, revision, previousRevision, manifest, apStart, sourceUpdatedAt } = priceUpdate;
+      const rows = extractPl01PriceRows_Viewer_(manifest, fileId, apStart);
+      if (rows) {
+        const files = { [fileId]: { sourceUpdatedAt, rows } };
+        savePl01PriceIndexes_Viewer_(new Map([[year, { revision, previousRevision, files }]]), false);
+      }
+    } catch (err) {
+      console.warn("Bỏ qua cập nhật chỉ mục đơn giá PL01:", err.message);
+    }
+  }
+  return result;
 }
 
 function getServiceAccountReadOnlyToken_() {
@@ -515,6 +534,9 @@ function getPdfBase64Chunk(fileId, chunkIndex) {
 // =========================================================================
 
 const PL01_INDEX_FOLDER_ID_VIEWER = "1MwHH66jXjXZycSYvyAmC9DeVq0XvKwgW";
+// Tăng phiên bản khi thay đổi cách tách hoặc xác nhận đơn giá.
+const PL01_PRICE_RULE_VERSION_VIEWER = 31;
+const PL01_MAIN_PRICE_OCR_REVIEW_FILE_VIEWER = "Index_PL01_Price_OCR_MAIN_TEST_v12.json";
 
 function getIndexRootFolderId_Viewer_() {
   return IS_DEV_BACKEND ? "1I1qi-vF_KVk-CV8mzQN1bJBjCPwXgHuC" : PL01_INDEX_FOLDER_ID_VIEWER;
@@ -1100,7 +1122,13 @@ function detectColumnsFromCells_Viewer_(rowCellLists, headerCells, pageW, prevPa
 
   // Chẻ các band bị dính nhau dựa trên rãnh mật độ thấp nhất giữa các ô tiêu đề cột
   if (headerCells && headerCells.length >= 3 && bands.length > 0) {
-    const sortedHeaders = headerCells.slice().sort((a, b) => a.x - b.x);
+    const mergedHeaders = [];
+    for (const hc of headerCells.slice().sort((a, b) => a.x - b.x || a.xEnd - b.xEnd)) {
+      const prev = mergedHeaders[mergedHeaders.length - 1];
+      if (prev && hc.x <= prev.xEnd + 4) prev.xEnd = Math.max(prev.xEnd, hc.xEnd);
+      else mergedHeaders.push({ x: hc.x, xEnd: hc.xEnd });
+    }
+    const sortedHeaders = mergedHeaders;
     const refinedBands = [];
 
     for (let bi = 0; bi < bands.length; bi++) {
@@ -1399,7 +1427,1572 @@ function groupItemsIntoHorizontalLines_Viewer_(normItems) {
   return lineGroups.map((g) => g.items);
 }
 
-function extractCleanPl01PagesFromManifest_(manifest) {
+function parsePl01UnitPrice_Viewer_(text) {
+  const raw = String(text || "")
+    .trim()
+    .replace(/\s*(?:VND|VNĐ|đồng|₫|đ)$/i, "")
+    .replace(/\s+[.;:]$/, "")
+    .replace(/\s*([.,])\s*/g, "$1");
+  let normalized;
+  if (/^\d+(?:[.,]\d{1,2})?$/.test(raw)) normalized = raw.replace(",", ".");
+  else if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(raw)) normalized = raw.replace(/\./g, "").replace(",", ".");
+  else if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(raw)) normalized = raw.replace(/,/g, "");
+  else if (/^\d{1,3}(?:\s+\d{3})+(?:[.,]\d{1,2})?$/.test(raw)) normalized = raw.replace(/\s+/g, "").replace(",", ".");
+  const price = Number(normalized);
+  return Number.isFinite(price) && price > 0 && price <= Number.MAX_SAFE_INTEGER ? price : null;
+}
+
+function parsePl01MixedPriceGroups_Viewer_(text) {
+  const raw = String(text || "")
+    .trim()
+    .replace(/\s*([.,])\s*/g, "$1");
+  if (!/^\d{1,3}(?:[.,]\d{3}){2,}$/.test(raw)) return null;
+  return parsePl01UnitPrice_Viewer_(raw.replace(/[.,]/g, ""));
+}
+
+function pl01PriceColumnType_Viewer_(text) {
+  const header = removeDiacriticsLower_Viewer_(text)
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  if (/^(?:d\s*[vy]\s*t|don vi(?: tinh)?|unit(?! price))\b/.test(header)) return "unit";
+  if (/^(?:khoi (?:so )?luong|so luong|luong|qty|quantity|kl|sl)$/.test(header)) return "quantity";
+  if (/^(?:thanh ti(?:e)?n|amount|tong tien)\b/.test(header)) return "total";
+  const isUnitPrice = /^(?:don gia|d\s*g|unit price)\b/.test(header);
+  const isTotalPrice = /^(?:tong (?:don gia|dg)|don gia (?:vnd )?(?:tong|cong)|total unit price)\b/.test(header);
+  const isComponent =
+    /^(?:vat tu|vat lieu|nhan cong|may thi cong|thiet bi|vtp|mtc|vl|nc)\b/.test(header) ||
+    (isUnitPrice && /\b(?:vat tu|vat lieu|nhan cong|may thi cong|thiet bi|vtp|mtc|vl|nc)\b/.test(header));
+  if (isComponent && !isTotalPrice) return "pricePart";
+  if ((isTotalPrice || isUnitPrice) && !/\b(?:thanh tien|usd|eur|cny)\b/.test(header))
+    return isTotalPrice ? "totalPrice" : "price";
+  if (
+    /(?:^|\s)(?:don gia|d\s*g|unit price)\b/.test(header) &&
+    !/\b(?:khoi|so)\s+luong\b|\b(?:dvt|don vi|vat tu|vat lieu|nhan cong|may thi cong|thiet bi|vtp|mtc|vl|nc|thanh tien|usd|eur|cny|bao gom|khong bao gom|ghi chu|thoi gian|noi dung|hang muc)\b/.test(
+      header
+    )
+  )
+    return "price";
+  if (/^(?:noi dung|hang muc|dien giai|ten|mo ta|cong tac|cong viec|description)\b/.test(header)) return "name";
+  return "";
+}
+
+function pl01PositiveNumbers_Viewer_(text, field, recoverNumeric = false) {
+  let raw = String(text || "")
+    .trim()
+    .replace(/\s+[.;:]$/, "")
+    .replace(/\s*(?:VND|VNĐ|đồng|₫|đ)$/i, "");
+  if (field === "total") {
+    // Ghi chú trong ô thành tiền chỉ được bỏ khi đứng sau số và có chữ.
+    const annotated = raw.match(/^(\d[\d.,]*(?:\s+\d{3})*)\s+(?:[-–—]\s*)?([\p{L}(].*)$/u);
+    if (annotated && /\p{L}/u.test(annotated[2])) raw = annotated[1];
+    raw = raw.replace(/\s+[|│–—-]+$/, "");
+    // OCR có thể chèn khoảng trắng giữa các chữ số trong một nhóm hàng nghìn.
+    const joined = raw.replace(/(?<=\d)\s+(?=\d)/g, "");
+    if (/^\d{1,3}(?:\.\d{3})+$|^\d{1,3}(?:,\d{3})+$/.test(joined)) raw = joined;
+  } else if (field === "quantity") {
+    // Cột khối lượng có thể bị dính vách ngăn "|" hoặc chữ chú thích từ cột kế bên.
+    const clipped = raw.match(/^(\d[\d.,]*)\s+(?:[|│]\s*)?[\p{L}].*$/u) || raw.match(/^(\d[\d.,]*)\s*[|│]\s*[^\d].*$/u);
+    if (clipped) raw = clipped[1];
+  }
+  const values = new Set();
+  const monetary = parsePl01UnitPrice_Viewer_(raw);
+  if (monetary !== null) values.add(monetary);
+  // Chỉ đối chiếu ứng viên này với khối lượng × đơn giá khi OCR dính một số vào cuối thành tiền.
+  if (recoverNumeric && field === "total" && /^\d{1,3}(?:[.,]\d{3})+[.,]\d{4}$/.test(raw)) {
+    values.add(Number(raw.slice(0, -1).replace(/[.,]/g, "")));
+  }
+  if (/^\d+[.,]\d{1,5}$/.test(raw)) {
+    const decimal = Number(raw.replace(",", "."));
+    if (decimal > 0) values.add(decimal);
+  }
+  if (/^\d{1,3}(?:\.\d{3})+,\d{1,5}$/.test(raw)) values.add(Number(raw.replace(/\./g, "").replace(",", ".")));
+  if (/^\d{1,3}(?:,\d{3})+\.\d{1,5}$/.test(raw)) values.add(Number(raw.replace(/,/g, "")));
+  if (/^\d{1,3}(?:[.,]\d{3}){2,}$/.test(raw)) {
+    const digits = Number(raw.replace(/[.,]/g, ""));
+    if (field === "quantity") values.add(digits / 1000);
+    if (field === "total") values.add(digits);
+  }
+  return Array.from(values).filter((value) => Number.isFinite(value) && value > 0 && value <= Number.MAX_SAFE_INTEGER);
+}
+
+const PL01_PRICE_UNIT_LABELS_VIEWER = {
+  bo: "Bộ",
+  bq: "Bộ",
+  cai: "cái",
+  cal: "cái",
+  cay: "cây",
+  chuyen: "chuyến",
+  coc: "cọc",
+  cot: "cột",
+  doi: "đôi",
+  goi: "gói",
+  mong: "móng",
+  nguoi: "người",
+  panel: "panel",
+  soi: "sợi",
+  tam: "tấm",
+  tan: "tấn",
+  tang: "tầng",
+  thang: "tháng",
+  the: "thẻ",
+  tron: "trọn gói",
+  "tron goi": "trọn gói",
+  "tong hop": "tổng hợp",
+  "vi tri": "vị trí",
+  "m2/lop": "m²/lớp",
+  "m2/mat": "m²/mặt",
+  "m/lop": "m/lớp"
+};
+
+function canonicalPl01PriceUnit_Viewer_(text) {
+  const raw = String(text || "")
+    .normalize("NFKC")
+    .trim()
+    .replace(/\s*\.$/, "");
+  const normalized = removeDiacriticsLower_Viewer_(raw).replace(/\s+/g, " ");
+  const measured = normalized.match(/^(?:([1-9]\d*)\s*)?m[.\s^]*([23])$/);
+  if (measured) return (measured[1] ? measured[1] + " " : "") + (measured[2] === "2" ? "m²" : "m³");
+  const scaledLength = normalized.match(/^([1-9]\d*)\s*m$/);
+  if (scaledLength) return `${scaledLength[1]} m`;
+  if (/^[1i|]ỗ$/iu.test(raw)) return "lỗ";
+  if (Object.prototype.hasOwnProperty.call(PL01_PRICE_UNIT_LABELS_VIEWER, normalized)) {
+    return PL01_PRICE_UNIT_LABELS_VIEWER[normalized];
+  }
+  if (/^(?:hố|hộ)$/iu.test(raw)) return raw.toLowerCase();
+  if (!/\p{L}/u.test(raw)) return "";
+  return isUnitCell_Viewer_(normalized) || /^(?:thanh|tim|block|khung|xe)$/.test(normalized) ? raw.toLowerCase() : "";
+}
+
+function pl01UnitTokensAreAdjacent_Viewer_(left, right) {
+  const height = Math.max(left.h, right.h);
+  const leftY = left.midY ?? left.y;
+  const rightY = right.midY ?? right.y;
+  const gap = right.x - left.x - left.w;
+  return (
+    height > 0 &&
+    gap >= -height * 0.25 &&
+    gap <= height &&
+    Number.isFinite(leftY) &&
+    Number.isFinite(rightY) &&
+    Math.abs(leftY - rightY) <= height * 0.6
+  );
+}
+
+function normalizePl01PriceUnit_Viewer_(text, items = []) {
+  const raw = String(text || "")
+    .trim()
+    .replace(/\s*\.$/, "");
+  const withinCell = (value, tokens) => {
+    const unit = canonicalPl01PriceUnit_Viewer_(value);
+    const [factor, symbol] = tokens;
+    if (
+      /^[1-9]\d* m/.test(unit) &&
+      symbol &&
+      /^\d+$/.test(factor.str) &&
+      !pl01UnitTokensAreAdjacent_Viewer_(factor, symbol)
+    )
+      return "";
+    return unit;
+  };
+  if (items.length > 1) {
+    const tokens = items.map((item) => ({ ...item, unit: canonicalPl01PriceUnit_Viewer_(item.str) }));
+    const candidates = tokens.filter((item) => item.unit && item.w > 0).sort((a, b) => a.h - b.h);
+    const [unit] = candidates;
+    if (unit) {
+      const clean = tokens.filter((item) => {
+        if (item === unit) return true;
+        const overlap = Math.min(item.x + item.w, unit.x + unit.w) - Math.max(item.x, unit.x);
+        // Dấu mộc có thể tạo chữ đè lên đơn vị, kể cả khi chữ đó trùng tên một đơn vị khác.
+        if (overlap >= unit.w * 0.6 && (!item.unit || item.unit === unit.unit || item.h >= unit.h * 1.8)) return false;
+        // Chỉ tách chữ từ ô liền kề khi hai cụm cách nhau rõ ràng. Giữ hệ số đơn vị in cùng hàng.
+        const gap = Math.max(item.x - (unit.x + unit.w), unit.x - (item.x + item.w));
+        return item.unit || !/\p{L}/u.test(item.str) || gap < Math.max(item.h, unit.h) * 2;
+      });
+      const recovered = withinCell(clean.map((item) => item.str).join(" "), clean);
+      if (recovered) return recovered;
+      // Khi chữ từ cột liền kề bên trái hoặc phải lẫn vào ô ĐVT, giữ lại token ĐVT đứng riêng.
+      if (candidates.length === 1 && unit === tokens[tokens.length - 1]) {
+        const prefix = tokens.slice(0, -1);
+        const prefixText = prefix.map((item) => item.str).join(" ");
+        const prev = prefix[prefix.length - 1];
+        const gapFromPrefix = unit.x - (prev.x + prev.w);
+        if (!/\d/.test(prefixText) && (/[),.:;|]$/.test(prefixText) || gapFromPrefix >= unit.h * 0.4)) {
+          return unit.unit;
+        }
+      }
+      if (candidates.length === 1 && unit === tokens[0] && tokens.length >= 2) {
+        const suffix = tokens.slice(1);
+        const suffixText = suffix.map((item) => item.str).join(" ");
+        const next = suffix[0];
+        const gapToSuffix = next.x - (unit.x + unit.w);
+        if (!/\d/.test(suffixText) && (/[(),.:;|]/.test(suffixText) || gapToSuffix >= unit.h * 0.4)) {
+          return unit.unit;
+        }
+      }
+    }
+  }
+  const canonical = withinCell(raw, items);
+  if (canonical) return canonical;
+  if (/^m[23]\d+$/i.test(raw.normalize("NFKC").replace(/[\s.^]/g, ""))) return "";
+  return /^[\p{L}][\p{L}\d²³.^/\s-]{0,20}$/u.test(raw) ? raw : "";
+}
+
+function findPl01TotalPriceLayout_Viewer_(lines, headerIndex, pageW) {
+  if (headerIndex < 0) return null;
+  const tokens = [];
+  for (let index = Math.max(0, headerIndex - 3); index <= Math.min(lines.length - 1, headerIndex + 2); index++) {
+    const cells = lines[index];
+    // Hai ô số trở lên là dấu hiệu dòng BOQ; một ô số lẻ có thể đến từ con dấu.
+    if (cells.filter((cell) => /^\d[\d.,\s]*$/.test(cell.text.trim())).length >= 2) continue;
+    for (const cell of cells) {
+      for (const item of cell.items) {
+        const words = removeDiacriticsLower_Viewer_(item.str).match(/[a-z]+/g) || [];
+        words.forEach((word, part) =>
+          tokens.push({ word, line: index, cell, x: item.x + (item.w * (part + 0.5)) / words.length })
+        );
+      }
+    }
+  }
+  const locate = (words) => {
+    const near = (last, next) =>
+      (next.line === last.line &&
+        next.x > last.x &&
+        next.x - last.x <= pageW * (next.cell === last.cell ? 0.055 : 0.032)) ||
+      (next.line > last.line && next.line - last.line <= 2 && Math.abs(next.x - last.x) <= pageW * 0.023);
+    const follow = (found) => {
+      if (found.length === words.length) return [found];
+      return tokens
+        .filter((token) => token.word === words[found.length] && near(found[found.length - 1], token))
+        .flatMap((token) => follow([...found, token]));
+    };
+    return tokens
+      .filter((token) => token.word === words[0])
+      .flatMap((token) => follow([token]))
+      .map((match) => ({
+        line: match[0].line,
+        x: match.reduce((sum, token) => sum + token.x, 0) / match.length
+      }));
+  };
+  const find = (words) => locate(words).map(({ x }) => x);
+  const prices = find(["tong", "don", "gia"]);
+  if (!prices.length) prices.push(...find(["don", "gia", "tong"]));
+  const unitAnchors = find(["don", "vi"]);
+  const volumeAnchors = find(["khoi", "luong"]);
+  const countAnchors = find(["so", "luong"]);
+  const quantityAnchors = volumeAnchors.length ? volumeAnchors : countAnchors;
+  const priceHeadings = locate(["don", "gia"]);
+  const amountHeadings = locate(["thanh", "tien"]);
+  const amountAnchors = amountHeadings.map(({ x }) => x);
+  const totalAnchors = find(["tong", "tien"]);
+  const workNameAnchors = lines
+    .slice(Math.max(0, headerIndex - 3), headerIndex + 3)
+    .flat()
+    .filter((cell) => {
+      const title = removeDiacriticsLower_Viewer_(cell.text)
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+      return /^(?:noi dung cong viec|hang muc(?: noi dung cong viec| cong viec)?|ten (?:cong viec|hang muc|san pham)|cong tac)$/.test(
+        title
+      );
+    })
+    .map((cell) => (cell.x + cell.xEnd) / 2);
+  const headers = [
+    ["workName", "", workNameAnchors],
+    ["unitAbbreviation", "", find(["dvt"])],
+    ["unit", "don vi", unitAnchors],
+    ["quantity", "khoi luong", volumeAnchors],
+    ["quantity", "so luong", countAnchors],
+    ["price", "don gia", priceHeadings.map(({ x }) => x)],
+    ["total", "thanh tien", amountAnchors],
+    ["total", "tong tien", totalAnchors]
+  ];
+  const componentHeadings = locate(["vat", "tu"]).concat(locate(["vat", "lieu"]), locate(["nhan", "cong"]));
+  const componentAnchors = componentHeadings.map(({ x }) => x);
+  const hasSplitPrice = quantityAnchors.some((quantity) =>
+    componentAnchors.some(
+      (x, index) =>
+        x > quantity &&
+        componentAnchors.slice(index + 1).some((other) => other > quantity && Math.abs(x - other) > pageW * 0.025)
+    )
+  );
+
+  // Phân biệt cột Tổng cộng dưới Đơn giá với Thành tiền hoặc tổng cộng của cả nhóm công tác.
+  if (!prices.length) {
+    const sums = locate(["tong", "cong"]);
+    const groupedPrices = sums.filter((sum) =>
+      priceHeadings.some(
+        (heading) =>
+          heading.x < sum.x &&
+          sum.line > heading.line &&
+          sum.line - heading.line <= 3 &&
+          amountHeadings.some((amount) => amount.x > sum.x && Math.abs(amount.line - sum.line) <= 2) &&
+          componentHeadings.some(
+            (part) =>
+              part.line > heading.line &&
+              Math.abs(part.line - sum.line) <= 1 &&
+              part.x < sum.x &&
+              quantityAnchors.some((quantity) => quantity < part.x)
+          )
+      )
+    );
+    if (groupedPrices.length === 1) {
+      const [price] = groupedPrices;
+      const groupedAmounts = sums.filter(
+        (sum) =>
+          Math.abs(sum.line - price.line) <= 1 &&
+          amountHeadings.some(
+            (heading) =>
+              price.x < heading.x &&
+              heading.x < sum.x &&
+              sum.line > heading.line &&
+              componentHeadings.some((part) => price.x < part.x && part.x < sum.x && part.line === sum.line)
+          )
+      );
+      headers.push(["totalPrice", "tong don gia", [price.x]]);
+      return {
+        requiresTotal: true,
+        price: price.x,
+        groupedAmount: groupedAmounts.length === 1 ? groupedAmounts[0].x : undefined,
+        headers
+      };
+    }
+  }
+
+  const [price] = prices;
+  if (prices.length !== 1) {
+    return { requiresTotal: prices.length > 0 || hasSplitPrice, headers };
+  }
+  const amounts = find(["tong", "thanh", "tien"]).filter((x) => x > price);
+  const amountLabel = lines
+    .slice(Math.max(0, headerIndex - 3), headerIndex + 2)
+    .flat()
+    .filter((cell) => /^tong thanh\b/.test(removeDiacriticsLower_Viewer_(cell.text)))
+    .map((cell) => (cell.x + cell.xEnd) / 2)
+    .filter((x) => x > price);
+  const ordinaryTotals = amountAnchors.filter((x) => x > price);
+  const totals = amounts.length
+    ? amounts
+    : ordinaryTotals.filter(
+        (x) => !amountLabel.length || amountLabel.some((anchor) => Math.abs(anchor - x) < pageW * 0.03)
+      );
+  const units = unitAnchors.concat(find(["dvt"])).filter((x) => x < price);
+  const quantities = volumeAnchors.filter((x) => x < price);
+  if (!quantities.length) quantities.push(...countAnchors.filter((x) => x < price));
+  if (totals.length !== 1 || units.length !== 1 || quantities.length !== 1 || units[0] >= quantities[0])
+    return { requiresTotal: true, price, headers };
+  return { requiresTotal: true, unit: units[0], quantity: quantities[0], price, total: totals[0], headers };
+}
+
+function completePl01PriceHeaders_Viewer_(columns, layout) {
+  for (const [type, label, anchors] of layout?.headers || []) {
+    if (!label || anchors.length !== 1 || (type === "price" && layout.requiresTotal)) continue;
+    if (columns.some((col) => pl01PriceColumnType_Viewer_(col.headerNorm) === type)) continue;
+    const [x] = anchors;
+    const column = columns.find((col) => x >= col.boundLeft && x < col.boundRight);
+    if (!column) continue;
+    const groupedPrice =
+      type === "totalPrice" && (!column.headerNorm || pl01PriceColumnType_Viewer_(column.headerNorm) === "price");
+    const blankQuantity =
+      type === "quantity" &&
+      !column.headerNorm &&
+      columns.some((col) => pl01PriceColumnType_Viewer_(col.headerNorm) === "unit" && col.boundRight <= x) &&
+      columns.some(
+        (col) => ["price", "totalPrice"].includes(pl01PriceColumnType_Viewer_(col.headerNorm)) && col.boundLeft > x
+      );
+    if (groupedPrice || blankQuantity || label.split(" ").includes(column.headerNorm)) column.headerNorm = label;
+  }
+
+  if (layout?.groupedAmount === undefined) return;
+  const amount = columns.find((col) => layout.groupedAmount >= col.boundLeft && layout.groupedAmount < col.boundRight);
+  if (!amount) return;
+  const amountType = pl01PriceColumnType_Viewer_(amount.headerNorm);
+  if (amountType && amountType !== "total") return;
+  for (const col of columns) {
+    if (col !== amount && pl01PriceColumnType_Viewer_(col.headerNorm) === "total") col.headerNorm = "";
+  }
+  amount.headerNorm = "thanh tien";
+}
+
+function pl01WorkNameColumn_Viewer_(columns) {
+  const names = columns.filter((col) => pl01PriceColumnType_Viewer_(col.headerNorm) === "name");
+  if (names.length === 1) return names[0];
+  const primary = names.filter((col) =>
+    /^(?:noi dung|hang muc|dien giai|ten|cong tac|cong viec)\b/.test(col.headerNorm)
+  );
+  return primary.length === 1 ? primary[0] : null;
+}
+
+function completePl01PriceHeadersFromNearbyRows_Viewer_(original, layout) {
+  if (!layout?.headers?.length || layout.requiresTotal) return null;
+  const columns = original.map((column) => ({ ...column }));
+  const columnAt = (x) => columns.find((column) => x >= column.boundLeft && x < column.boundRight);
+  const headers = layout.headers.filter(([, , anchors]) => anchors.length === 1);
+  const anchorFor = (type, label) =>
+    headers.find(([kind, title]) => kind === type && (!label || title === label))?.[2][0];
+  const priceX = anchorFor("price");
+  if (!Number.isFinite(priceX)) return null;
+
+  let changed = false;
+  const workAnchors = layout.headers.find(([role]) => role === "workName")?.[2] || [];
+  const namedColumns = [...new Set(workAnchors.map(columnAt).filter(Boolean))];
+  if (!pl01WorkNameColumn_Viewer_(columns) && namedColumns.length === 1 && !namedColumns[0].headerNorm) {
+    namedColumns[0].headerNorm = "noi dung cong viec";
+    changed = true;
+  }
+  const names = columns.filter((column) => pl01PriceColumnType_Viewer_(column.headerNorm) === "name");
+  const work = names.filter(
+    (column) => !/\b(?:thong so ky thuat|dac tinh ky thuat|quy cach vat tu|chung loai vat tu)\b/.test(column.headerNorm)
+  );
+  if (names.length > 1 && work.length === 1) {
+    // Một tiêu đề diễn giải thông số không phải là cột nội dung công việc.
+    for (const column of names) {
+      if (column !== work[0]) column.headerNorm = "thong so ky thuat";
+    }
+    changed = true;
+  }
+  const name = pl01WorkNameColumn_Viewer_(columns);
+  if (!name || priceX <= name.minX) return null;
+
+  const unitAnchors = layout.headers
+    .filter(([role]) => role === "unit" || role === "unitAbbreviation")
+    .flatMap(([, , anchors]) => anchors);
+  const units = [...new Set(unitAnchors.map(columnAt).filter(Boolean))];
+  const unitX = units.length === 1 ? (units[0].minX + units[0].maxX) / 2 : undefined;
+  const quantityX = anchorFor("quantity", "khoi luong") ?? anchorFor("quantity", "so luong");
+  const totalX = anchorFor("total", "thanh tien") ?? anchorFor("total", "tong tien");
+  const canRead = {
+    unit: (row) => isSupportedPl01PriceUnit_Viewer_(normalizePl01PriceUnit_Viewer_(row.text, row.items)),
+    quantity: (row) => pl01SignedNumbers_Viewer_(row.text, "quantity").length > 0,
+    price: (row) => parsePl01UnitPrice_Viewer_(row.text) !== null,
+    total: (row) => pl01TotalCellNumbers_Viewer_(row).length > 0
+  };
+  for (const [role, label, x] of [
+    ["unit", "dvt", unitX < priceX ? unitX : undefined],
+    ["quantity", "khoi luong", quantityX < priceX ? quantityX : undefined],
+    ["price", "don gia", priceX],
+    ["total", "thanh tien", totalX > priceX ? totalX : undefined]
+  ]) {
+    if (!Number.isFinite(x) || columns.some((column) => pl01PriceColumnType_Viewer_(column.headerNorm) === role))
+      continue;
+    const column = columnAt(x);
+    if (
+      !column ||
+      (column.headerNorm && !(role === "quantity" && /^(?:so |khoi )?luong(?: khoi)?$/.test(column.headerNorm)))
+    )
+      continue;
+    // Chỉ dùng vị trí tiêu đề khi kiểu dữ liệu trong cột lặp lại trên nhiều hàng.
+    if (column.rows.filter(canRead[role]).length >= 3) {
+      column.headerNorm = label;
+      changed = true;
+    }
+  }
+  return changed ? columns : null;
+}
+
+function appendPl01PricesFromRecoveredHeaders_Viewer_(rows, columns, headerCells, lines, pageNum, pageW, layout) {
+  const recovered = completePl01PriceHeadersFromNearbyRows_Viewer_(columns, layout);
+  if (!recovered) return;
+  setPl01WorkContentRight_Viewer_(recovered, headerCells, lines);
+  const candidates = [];
+  appendPl01PriceRows_Viewer_(candidates, recovered, pageNum, pageW, false);
+  const pricedLines = new Set(
+    candidates.filter((row) => row.verified && row.line === row.priceLine).map((row) => row.line)
+  );
+  const pricedAnchors = new Set(candidates.filter((row) => row.verified).map((row) => row.priceLine));
+  const nameRows = pl01WorkNameColumn_Viewer_(recovered).rows;
+  const nameByLine = new Map(nameRows.map((row, index) => [row.lineIndex, { row, previous: nameRows[index - 1] }]));
+  const anchored = candidates.filter((row) => {
+    if (
+      !row.verified ||
+      !row.workContent ||
+      /^(?:bao gom|khong bao gom|ghi chu|tru|gom|trong do|chi tiet)\b/.test(
+        removeDiacriticsLower_Viewer_(row.workContent)
+      )
+    )
+      return false;
+    const source = lines[row.line];
+    if (!source || source.isGroupStt) return false;
+    if (source.hasStt) {
+      // STT có thể được căn giữa ô cao. Khi chữ bên trên còn liền mạch, giữ hàng đó để đối chiếu tên đầy đủ.
+      const name = nameByLine.get(row.line);
+      const previous = name?.previous;
+      if (!previous || previous.hasStt || pricedAnchors.has(previous.lineIndex)) return true;
+      const gap = name.row.baselineY - name.row.avgH / 2 - (previous.baselineY - previous.avgH / 2);
+      const sameIndent = Math.abs(name.row.x - previous.x) <= Math.max(name.row.avgH, previous.avgH);
+      return !sameIndent || gap <= 0 || gap > Math.max(name.row.avgH, previous.avgH) * 1.6;
+    }
+    // Nếu bảng không đánh số, cần các hàng giá liền kề để tránh lấy một dòng mô tả làm tên công việc.
+    return (
+      row.line === row.priceLine &&
+      !lines[row.line - 1]?.hasStt &&
+      !lines[row.line + 1]?.hasStt &&
+      pricedLines.has(row.line - 1) &&
+      pricedLines.has(row.line + 1)
+    );
+  });
+  mergePl01VerifiedPriceRows_Viewer_(rows, anchored, true);
+}
+
+function setPl01WorkContentRight_Viewer_(columns, headers, lines) {
+  const column = pl01WorkNameColumn_Viewer_(columns);
+  if (!column || !headers?.length) return;
+  const center = (cell) => (cell.x + cell.xEnd) / 2;
+  const work = headers.find(
+    (cell) =>
+      center(cell) >= column.boundLeft &&
+      center(cell) < column.boundRight &&
+      pl01PriceColumnType_Viewer_(cell.text) === "name"
+  );
+  if (!work) return;
+  const next = headers.find((cell) => cell.x >= work.xEnd);
+  if (
+    !next ||
+    !/^(?:chung loai|thong so|quy cach|mo ta ky thuat|dac tinh ky thuat)\b/.test(
+      removeDiacriticsLower_Viewer_(next.text)
+    )
+  )
+    return;
+
+  // Cột vật tư có thể bị gán nhầm vào dải cột công việc khi OCR đọc cả ô theo tọa độ đầu dòng.
+  const starts = [];
+  for (const { cells } of lines) {
+    const left = cells.find((cell) => cell.x >= column.boundLeft && cell.x < center(work) && /\p{L}/u.test(cell.text));
+    if (!left) continue;
+    const right = cells.find(
+      (cell) =>
+        cell.x >= Math.max(work.xEnd, left.xEnd + left.avgH) &&
+        cell.x < column.boundRight &&
+        cell.xEnd >= center(next) &&
+        /\p{L}/u.test(cell.text)
+    );
+    if (right) starts.push(right.x);
+  }
+  const drift = work.avgH * 0.8;
+  const boundary = starts.sort((a, b) => a - b).find((x, index) => starts[index + 1] - x <= drift);
+  if (boundary !== undefined) column.workContentRight = boundary;
+}
+
+function pl01WorkContent_Viewer_(tokens, column) {
+  const right = column.workContentRight ?? column.boundRight;
+  return tokens
+    .filter((token) => {
+      const center = token.x + token.w / 2;
+      return center >= column.boundLeft && center < right;
+    })
+    .map((token) => token.str)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isSupportedPl01PriceUnit_Viewer_(unit) {
+  return Boolean(canonicalPl01PriceUnit_Viewer_(unit));
+}
+
+function repairPl01PriceColumns_Viewer_(columns) {
+  const typeOf = (column) => pl01PriceColumnType_Viewer_(column.headerNorm);
+  const populatedRows = (column) => column.rows.filter((row) => /[\p{L}\d]/u.test(row.text)).length;
+  const numberRows = (column) =>
+    column.rows.filter((row) => pl01PositiveNumbers_Viewer_(row.text, "quantity").length > 0).length;
+  const unitRows = (column) =>
+    column.rows.filter((row) => {
+      const unit = normalizePl01PriceUnit_Viewer_(row.text, row.items);
+      return isSupportedPl01PriceUnit_Viewer_(unit);
+    }).length;
+  const repaired = columns.map((column) => ({ ...column }));
+  const quantities = repaired.filter((column) => typeOf(column) === "quantity");
+  const unitColumns = repaired.filter((column) => typeOf(column) === "unit");
+  const [merged] = unitColumns;
+  let changed = false;
+
+  // Tiêu đề ĐVT và Khối lượng có thể bị OCR dính vào cột số liền bên phải.
+  if (
+    quantities.length === 0 &&
+    unitColumns.length === 1 &&
+    /\b(?:khoi|so) luong\b/.test(merged.headerNorm) &&
+    numberRows(merged) >= 2 &&
+    numberRows(merged) > unitRows(merged) * 2
+  ) {
+    merged.headerNorm = "khoi luong";
+    changed = true;
+  }
+
+  if (quantities.length > 1) {
+    // Cột số bộ đứng cạnh khối lượng quy đổi. Ưu tiên nhãn đầy đủ của khối lượng.
+    const full = quantities.filter((column) => /^khoi (?:so )?luong$/.test(column.headerNorm));
+    if (
+      full.length === 1 &&
+      quantities.every((column) => column === full[0] || /^(?:so )?luong$/.test(column.headerNorm))
+    ) {
+      for (const column of quantities) {
+        if (column !== full[0]) column.headerNorm = "";
+      }
+      changed = true;
+    }
+  }
+
+  // Khi mất cả hai tiêu đề, chỉ khôi phục cặp cột đứng sát trước đơn giá nếu kiểu dữ liệu rõ ràng.
+  if (!repaired.some((column) => typeOf(column) === "quantity")) {
+    const prices = repaired.filter((column) => ["price", "totalPrice"].includes(typeOf(column)));
+    if (prices.length === 1) {
+      const priceIndex = repaired.indexOf(prices[0]);
+      const candidate = repaired[priceIndex - 1];
+      const unit = repaired[priceIndex - 2];
+      if (candidate && !candidate.headerNorm && unit && (!unit.headerNorm || typeOf(unit) === "unit")) {
+        const quantities = numberRows(candidate);
+        const units = unitRows(unit);
+        if (
+          quantities >= 3 &&
+          quantities * 4 >= populatedRows(candidate) * 3 &&
+          units >= 3 &&
+          units * 4 >= populatedRows(unit) * 3
+        ) {
+          candidate.headerNorm = "khoi luong";
+          changed = true;
+        }
+      }
+    }
+  }
+
+  const quantityColumns = repaired.filter((column) => typeOf(column) === "quantity");
+  if (!repaired.some((column) => typeOf(column) === "unit") && quantityColumns.length === 1) {
+    const quantity = quantityColumns[0];
+    const previous = repaired[repaired.indexOf(quantity) - 1];
+    if (previous && !previous.headerNorm) {
+      const units = unitRows(previous);
+      const populated = populatedRows(previous);
+      if (units >= 2 && units * 4 >= populated * 3) {
+        previous.headerNorm = "dvt";
+        changed = true;
+      }
+    }
+  }
+  return changed ? repaired : null;
+}
+
+function inferPl01PriceColumns_Viewer_(columns, requiresTotal, layout) {
+  const typeOf = (column) => pl01PriceColumnType_Viewer_(column.headerNorm);
+  if (["unit", "quantity", "total"].every((type) => columns.filter((column) => typeOf(column) === type).length === 1))
+    return null;
+
+  const totalPrices = columns.filter((column) => typeOf(column) === "totalPrice");
+  const anchor = layout?.price;
+  const prices = totalPrices.length
+    ? totalPrices
+    : requiresTotal
+      ? columns.filter(
+          (column) =>
+            Number.isFinite(anchor) &&
+            anchor >= column.boundLeft &&
+            anchor < column.boundRight &&
+            ["", "price"].includes(typeOf(column))
+        )
+      : columns.filter((column) => typeOf(column) === "price");
+  const name = pl01WorkNameColumn_Viewer_(columns);
+  if (prices.length !== 1 || !name) return null;
+
+  const [price] = prices;
+  const priceIndex = columns.indexOf(price);
+  const preceding = columns
+    .slice(columns.indexOf(name) + 1, priceIndex)
+    .filter((column) => ["", "unit", "quantity"].includes(typeOf(column)));
+  if (preceding.length < 2) return null;
+  const following = columns.slice(priceIndex + 1).filter((column) => ["", "total"].includes(typeOf(column)));
+  const pricesByLine = new Map(
+    price.rows.flatMap((row) => {
+      const amount = parsePl01UnitPrice_Viewer_(row.text);
+      return amount === null ? [] : [[row.lineIndex, amount]];
+    })
+  );
+  const candidates = [];
+  for (const total of following) {
+    const totalsByLine = new Map(total.rows.map((row) => [row.lineIndex, pl01TotalCellNumbers_Viewer_(row)]));
+    for (const quantity of preceding) {
+      const reconciled = new Set();
+      for (const row of quantity.rows) {
+        const amount = pricesByLine.get(row.lineIndex);
+        const totals = totalsByLine.get(row.lineIndex);
+        if (amount === undefined || !totals?.length) continue;
+        const quantities = pl01SignedNumbers_Viewer_(row.text, "quantity");
+        const matches = quantities.flatMap((value) => totals.filter((total) => Math.abs(value * amount - total) < 1));
+        if (matches.length === 1) reconciled.add(row.lineIndex);
+      }
+      if (reconciled.size < 4) continue;
+
+      // Chỉ nhận vị trí cột khi nhiều hàng có đủ ĐVT và phép nhân cùng khớp.
+      for (const unit of preceding) {
+        if (unit === quantity) continue;
+        const count = unit.rows.filter(
+          (row) =>
+            reconciled.has(row.lineIndex) &&
+            isSupportedPl01PriceUnit_Viewer_(normalizePl01PriceUnit_Viewer_(row.text, row.items))
+        ).length;
+        if (count >= 3 && count * 2 >= reconciled.size) candidates.push({ unit, quantity, total, count });
+      }
+    }
+  }
+  candidates.sort((a, b) => b.count - a.count);
+  const [best, alternative] = candidates;
+  if (!best || (alternative && best.count - alternative.count < 2)) return null;
+
+  const headers = new Map([
+    [price, requiresTotal ? "tong don gia" : "don gia"],
+    [best.unit, "dvt"],
+    [best.quantity, "khoi luong"],
+    [best.total, "thanh tien"]
+  ]);
+  return columns.map((column) => {
+    if (headers.has(column)) return { ...column, headerNorm: headers.get(column) };
+    return ["unit", "quantity", "total", "price", "totalPrice"].includes(typeOf(column))
+      ? { ...column, headerNorm: "" }
+      : column;
+  });
+}
+
+function splitPl01MergedUnitQuantity_Viewer_(columns) {
+  const typeOf = (column) => pl01PriceColumnType_Viewer_(column.headerNorm);
+  const name = pl01WorkNameColumn_Viewer_(columns);
+  const firstPrice = columns.findIndex((col) => ["price", "totalPrice", "pricePart"].includes(typeOf(col)));
+  if (!name || firstPrice < 0) return null;
+
+  const candidates = [];
+  for (const column of columns.slice(columns.indexOf(name) + 1, firstPrice)) {
+    if (!["", "unit", "quantity"].includes(typeOf(column))) continue;
+    const proofs = [];
+    for (const row of column.rows) {
+      if (row.items.length < 2 || canonicalPl01PriceUnit_Viewer_(row.text)) continue;
+      const readings = [];
+      for (let index = 1; index < row.items.length; index++) {
+        const leftToken = row.items[index - 1];
+        const rightToken = row.items[index];
+        const leftEdge = leftToken.x + leftToken.w;
+        const rightEdge = rightToken.x;
+        if (rightEdge - leftEdge < Math.max(3, Math.min(leftToken.h, rightToken.h) * 0.7)) continue;
+
+        const left = row.items
+          .slice(0, index)
+          .map((token) => token.str)
+          .join(" ");
+        const right = row.items
+          .slice(index)
+          .map((token) => token.str)
+          .join(" ");
+        const leftUnit = canonicalPl01PriceUnit_Viewer_(left);
+        const rightUnit = canonicalPl01PriceUnit_Viewer_(right);
+        if (leftUnit && !rightUnit && pl01SignedNumbers_Viewer_(right, "quantity").length)
+          readings.push({ leftEdge, rightEdge, unitOnLeft: true });
+        if (rightUnit && !leftUnit && pl01SignedNumbers_Viewer_(left, "quantity").length)
+          readings.push({ leftEdge, rightEdge, unitOnLeft: false });
+      }
+      if (readings.length === 1) proofs.push(readings[0]);
+    }
+    if (proofs.length < 3 || proofs.some((proof) => proof.unitOnLeft !== proofs[0].unitOnLeft)) continue;
+    // Vạch chia phải nằm trong khoảng trống chung của các hàng có đủ ĐVT và khối lượng.
+    const leftEdge = Math.max(...proofs.map((proof) => proof.leftEdge));
+    const rightEdge = Math.min(...proofs.map((proof) => proof.rightEdge));
+    if (rightEdge - leftEdge >= 2)
+      candidates.push({ column, boundary: (leftEdge + rightEdge) / 2, unitOnLeft: proofs[0].unitOnLeft });
+  }
+
+  if (candidates.length !== 1) return null;
+  const [{ column, boundary, unitOnLeft }] = candidates;
+  const makeColumn = (isLeft, headerNorm) => ({
+    ...column,
+    headerNorm,
+    boundLeft: isLeft ? column.boundLeft : boundary,
+    boundRight: isLeft ? boundary : column.boundRight,
+    minX: isLeft ? column.minX : boundary,
+    maxX: isLeft ? boundary : column.maxX,
+    rows: column.rows.flatMap((row) => {
+      const items = row.items.filter((token) => token.x + token.w / 2 < boundary === isLeft);
+      if (!items.length) return [];
+      return [{ ...row, items, text: items.map((token) => token.str).join(" "), x: items[0].x }];
+    })
+  });
+  const split = columns.slice();
+  split.splice(
+    columns.indexOf(column),
+    1,
+    makeColumn(true, unitOnLeft ? "dvt" : "khoi luong"),
+    makeColumn(false, unitOnLeft ? "khoi luong" : "dvt")
+  );
+  return split;
+}
+
+function splitPl01QuantityAndPrice_Viewer_(columns, layout) {
+  if (!layout || layout.requiresTotal) return null;
+  const anchors = (type) => layout.headers.filter(([role]) => role === type).flatMap(([, , positions]) => positions);
+  const quantities = anchors("quantity");
+  const prices = anchors("price");
+  if (quantities.length !== 1 || prices.length !== 1 || quantities[0] >= prices[0]) return null;
+
+  const columnIndex = columns.findIndex((column) => quantities[0] >= column.boundLeft && prices[0] < column.boundRight);
+  if (columnIndex < 0) return null;
+  const column = columns[columnIndex];
+  const type = pl01PriceColumnType_Viewer_(column.headerNorm);
+  if (type && type !== "quantity" && type !== "price") return null;
+
+  const divider = (quantities[0] + prices[0]) / 2;
+  const quantityRows = [];
+  const priceRows = [];
+  let pairs = 0;
+  for (const row of column.rows) {
+    const left = row.items.filter((item) => item.x + item.w / 2 < divider);
+    const right = row.items.filter((item) => item.x + item.w / 2 >= divider);
+    const quantityText = left.map((item) => item.str).join(" ");
+    const priceText = right.map((item) => item.str).join(" ");
+    const hasQuantity = pl01PositiveNumbers_Viewer_(quantityText, "quantity").length > 0;
+    const hasPrice = parsePl01UnitPrice_Viewer_(priceText) !== null;
+    if (hasQuantity) quantityRows.push({ ...row, items: left, x: left[0].x, text: quantityText });
+    if (hasPrice) priceRows.push({ ...row, items: right, x: right[0].x, text: priceText });
+    if (hasQuantity && hasPrice) pairs++;
+  }
+  if (pairs < 2) return null;
+
+  const split = columns.slice();
+  split.splice(
+    columnIndex,
+    1,
+    { ...column, headerNorm: "khoi luong", boundRight: divider, maxX: divider, rows: quantityRows },
+    { ...column, headerNorm: "don gia", boundLeft: divider, minX: divider, rows: priceRows }
+  );
+  return repairPl01PriceColumns_Viewer_(split) || split;
+}
+
+function mergePl01VerifiedPriceRows_Viewer_(rows, candidates, preservePriceLines = false) {
+  const keyOf = (row) => JSON.stringify([row.line, row.name]);
+  const byLine = new Map();
+  const verifiedPriceLines = new Set();
+  const readingsByPriceLine = new Map();
+  if (preservePriceLines) {
+    for (const candidate of candidates) {
+      const reading = JSON.stringify([candidate.amount, candidate.unit]);
+      const previous = readingsByPriceLine.get(candidate.priceLine);
+      readingsByPriceLine.set(candidate.priceLine, previous === undefined || previous === reading ? reading : null);
+    }
+  }
+  for (const row of rows) {
+    const key = keyOf(row);
+    byLine.set(key, byLine.has(key) ? null : row);
+    if (preservePriceLines && row.verified && Number.isInteger(row.priceLine)) verifiedPriceLines.add(row.priceLine);
+  }
+  for (const candidate of candidates) {
+    if (!candidate.verified || !isSupportedPl01PriceUnit_Viewer_(candidate.unit)) continue;
+    if (
+      preservePriceLines &&
+      (verifiedPriceLines.has(candidate.priceLine) || !readingsByPriceLine.get(candidate.priceLine))
+    )
+      continue;
+    const key = keyOf(candidate);
+    if (!byLine.has(key)) {
+      rows.push(candidate);
+      byLine.set(key, candidate);
+    } else {
+      const existing = byLine.get(key);
+      if (!existing || existing.verified || existing.amount !== candidate.amount) continue;
+      Object.assign(existing, { unit: candidate.unit, verified: true, priceLine: candidate.priceLine });
+    }
+    if (preservePriceLines && Number.isInteger(candidate.priceLine)) verifiedPriceLines.add(candidate.priceLine);
+  }
+  // Bổ sung ĐVT hoặc vùng đối chiếu từ lượt sửa cột cho dòng chưa xác nhận nếu lượt đầu bị thiếu ĐVT.
+  for (const candidate of candidates) {
+    const existing = byLine.get(keyOf(candidate));
+    if (!existing || existing.verified || existing.amount !== candidate.amount) continue;
+    if (!existing.unit && isSupportedPl01PriceUnit_Viewer_(candidate.unit)) existing.unit = candidate.unit;
+    if (!existing.reviewBox && candidate.reviewBox) existing.reviewBox = candidate.reviewBox;
+  }
+}
+
+function recoverPl01PriceTokenRows_Viewer_(rows, columns, lines, pageWidth, requiresTotal, layout) {
+  const priceRole = requiresTotal ? "totalPrice" : "price";
+  const roles = ["unit", "quantity", priceRole, "total"];
+  const anchors = roles.map((role) => {
+    if (role === "totalPrice" && Number.isFinite(layout?.price)) return layout.price;
+    if (role === "total" && Number.isFinite(layout?.groupedAmount ?? layout?.total))
+      return layout.groupedAmount ?? layout.total;
+    const explicit = (layout?.headers || []).filter(([type]) => type === role).flatMap(([, , values]) => values);
+    if (explicit.length === 1) return explicit[0];
+    const matches = columns.filter((column) => pl01PriceColumnType_Viewer_(column.headerNorm) === role);
+    if (matches.length !== 1 || matches[0].boundRight - matches[0].boundLeft > pageWidth * 0.17) return null;
+    return (matches[0].minX + matches[0].maxX) / 2;
+  });
+  const name = pl01WorkNameColumn_Viewer_(columns);
+  if (
+    !name ||
+    anchors[0] <= name.minX ||
+    anchors.some((x, index) => x === null || (index > 0 && x - anchors[index - 1] < pageWidth * 0.025))
+  )
+    return;
+
+  // Đọc lại các token theo vị trí khi OCR gom chữ hoặc số của hai ô vào cùng một cụm.
+  const bands = anchors.map((x, index) => [
+    Math.max(x - pageWidth * 0.033, index ? (x + anchors[index - 1]) / 2 : name.minX),
+    Math.min(x + pageWidth * 0.033, index < anchors.length - 1 ? (x + anchors[index + 1]) / 2 : pageWidth)
+  ]);
+  const midpoint = (item) => item.x + item.w / 2;
+  const proofs = new Map();
+  const printedPrices = new Set();
+  for (let line = 0; line < lines.length; line++) {
+    const tokens = lines[line].cells.flatMap((cell) => cell.items).sort((a, b) => a.x - b.x);
+    const readCell = ([left, right], index) => {
+      const items = tokens.filter((item) => midpoint(item) > left && midpoint(item) < right);
+      if (
+        !items.length ||
+        items.some((item, i) => i > 0 && item.x - items[i - 1].x - items[i - 1].w > Math.max(3, item.h))
+      )
+        return [];
+      const first = items[0];
+      const leftToken = tokens[tokens.indexOf(first) - 1];
+      const text = items.map((item) => item.str).join(" ");
+      // Giữ nguyên hệ số in cùng ĐVT, kể cả khi một token nằm ngoài dải tọa độ.
+      if (
+        index === 0 &&
+        leftToken &&
+        pl01UnitTokensAreAdjacent_Viewer_(leftToken, first) &&
+        /^\d+$/.test(leftToken.str) &&
+        canonicalPl01PriceUnit_Viewer_(`${leftToken.str} ${text}`)
+      )
+        return [];
+      const avgH = items.reduce((sum, item) => sum + item.h, 0) / items.length;
+      const midYs = items.map((item) => item.midY).sort((a, b) => a - b);
+      return [{ items, lineIndex: line, baselineY: midYs[Math.floor(items.length / 2)] + avgH / 2, avgH, text }];
+    };
+    const [unit, quantity, price, total] = bands.map(readCell);
+    if (price.length && parsePl01UnitPrice_Viewer_(price[0].text) !== null) printedPrices.add(line);
+    const proof = readPl01PriceCells_Viewer_({ unit, quantity, price, total }, 4);
+    if (proof.verified) proofs.set(line, proof);
+  }
+  if (proofs.size < 4) return;
+
+  const candidates = rows.flatMap((row) => {
+    const proof = proofs.get(row.priceLine);
+    if (
+      row.verified ||
+      !proof ||
+      proof.amount !== row.amount ||
+      row.priceLine !== row.line ||
+      !row.workContent ||
+      /^(?:bao gom|khong bao gom|ghi chu|tru|gom|trong do|chi tiet)\b/.test(
+        removeDiacriticsLower_Viewer_(row.workContent)
+      ) ||
+      (isSupportedPl01PriceUnit_Viewer_(row.unit) && row.unit !== proof.unit)
+    )
+      return [];
+    const source = lines[row.line];
+    // Hàng không ghi STT phải nằm trong dãy hàng có giá liên tiếp để tránh lấy một dòng ghi chú làm công việc.
+    if (source.isGroupStt || (!source.hasStt && (!printedPrices.has(row.line - 1) || !printedPrices.has(row.line + 1))))
+      return [];
+    return [{ ...row, unit: proof.unit, verified: true }];
+  });
+  mergePl01VerifiedPriceRows_Viewer_(rows, candidates, true);
+}
+
+function appendPl01TotalPriceRows_Viewer_(output, columns, pageNum, pageW, lines, layout) {
+  const nameColumn = pl01WorkNameColumn_Viewer_(columns);
+  if (!nameColumn) return;
+  const physical = lines.flat();
+  for (const block of extractBlocksForColumn_Viewer_(nameColumn, pageW)) {
+    const top = Math.min(...block.map((token) => token.midY));
+    const bottom = Math.max(...block.map((token) => token.midY));
+    const tolerance = Math.max(6, Math.min(12, block[0].h * 1.45));
+    const inBand = physical.filter((cell) => {
+      const y = cell.baselineY - cell.avgH / 2;
+      return y >= top - tolerance && y <= bottom + tolerance;
+    });
+    const byColumn = (x, predicate) =>
+      inBand.filter((cell) => Math.abs((cell.x + cell.xEnd) / 2 - x) <= pageW * 0.033 && predicate(cell.text, cell));
+    const units = byColumn(layout.unit, (text, cell) => {
+      const normalized = normalizePl01PriceUnit_Viewer_(text, cell.items);
+      return isSupportedPl01PriceUnit_Viewer_(normalized);
+    });
+    const quantities = byColumn(layout.quantity, (text) => pl01PositiveNumbers_Viewer_(text, "quantity").length);
+    const prices = byColumn(layout.price, (text) => parsePl01UnitPrice_Viewer_(text) !== null);
+    const totals = byColumn(layout.total, (text) => pl01PositiveNumbers_Viewer_(text, "total").length);
+    if ([units, quantities, prices, totals].some((cells) => cells.length !== 1)) continue;
+    const [unit, qty, price, total] = [units[0], quantities[0], prices[0], totals[0]];
+    const numericY = [qty, price, total].map((cell) => cell.baselineY - cell.avgH / 2);
+    if (Math.max(...numericY) - Math.min(...numericY) > Math.max(5, price.avgH * 0.6)) continue;
+    const amount = parsePl01UnitPrice_Viewer_(price.text);
+    const reconciled = pl01PositiveNumbers_Viewer_(qty.text, "quantity").flatMap((q) =>
+      pl01PositiveNumbers_Viewer_(total.text, "total").filter((value) => Math.abs(q * amount - value) < 1)
+    );
+    const name = cleanPl01Punctuation_Viewer_(block.map((item) => item.str).join(" "));
+    if (name && reconciled.length === 1)
+      output.push({
+        page: pageNum,
+        name,
+        workContent: pl01WorkContent_Viewer_(block, nameColumn),
+        unit: normalizePl01PriceUnit_Viewer_(unit.text, unit.items),
+        amount,
+        verified: true
+      });
+  }
+}
+
+function readPl01PriceCells_Viewer_(cells, tolerance, allowPrintedRounding = false, recoverNumeric = false) {
+  const only = (rows) => (rows.length === 1 ? rows[0] : null);
+  const unitCell = only(cells.unit);
+  const price = only(cells.price);
+  const quantity = only(cells.quantity);
+  const total = only(cells.total);
+  const unit = unitCell ? normalizePl01PriceUnit_Viewer_(unitCell.text, unitCell.items) : "";
+  const printedAmount = price ? parsePl01UnitPrice_Viewer_(price.text) : null;
+  const sameLine =
+    Number.isInteger(price?.lineIndex) &&
+    [unitCell, quantity, total].every((cell) => cell?.lineIndex === price.lineIndex);
+  // Đơn giá lẫn dấu phân nhóm vẫn giữ nguyên chữ số. Chỉ nhận khi các ô trên hàng đối chiếu được.
+  const parsedMixed =
+    printedAmount === null && (sameLine || recoverNumeric) ? parsePl01MixedPriceGroups_Viewer_(price?.text) : null;
+  const amount = printedAmount ?? parsedMixed;
+  const singleTotalText = total ? removeDiacriticsLower_Viewer_(total.text) : "";
+  const joinedTotalText = removeDiacriticsLower_Viewer_(cells.total.map((cell) => cell.text).join(" "));
+  const noDigitsInQty = !cells.quantity.some((cell) => /\d/.test(cell.text));
+  const noteIncluded =
+    noDigitsInQty &&
+    !cells.total.some((cell) => /\d/.test(cell.text)) &&
+    Boolean(
+      cells.note?.some((cell) =>
+        /^(?:[-–—|\s]*)?(?:(?:da |khong )?bao gom|khong tinh|khong ap dung|thuoc (?:pvcv|ha tang|pham vi))\b/.test(
+          removeDiacriticsLower_Viewer_(cell.text)
+        )
+      )
+    );
+  const included =
+    /^(?:da )?bao gom\b|^[-–—\s]*khong bao gom[.\s]*$/.test(singleTotalText) ||
+    (noDigitsInQty &&
+      !/\d/.test(joinedTotalText) &&
+      /^(?:[-–—|\s]*)(?:(?:da |khong )?bao gom|khong tinh|khong ap dung|thuoc (?:pvcv|ha tang|pham vi))\b/.test(
+        joinedTotalText
+      )) ||
+    noteIncluded;
+  let proof = null;
+  if (isSupportedPl01PriceUnit_Viewer_(unit) && amount !== null && quantity && total && !included) {
+    const positions = [price, quantity, total].map((cell) => cell.baselineY - cell.avgH / 2);
+    const aligned = Math.max(...positions) - Math.min(...positions) <= Math.max(4, tolerance);
+    const quantities = pl01SignedNumbers_Viewer_(quantity.text, "quantity");
+    const totals = pl01TotalCellNumbers_Viewer_(total, recoverNumeric);
+    const matches = quantities.flatMap((qty) =>
+      totals.filter((value) => Math.abs(qty * amount - value) < 1).map((value) => ({ quantity: qty, total: value }))
+    );
+    if (aligned && matches.length === 1) proof = matches[0];
+    const intTotals = totals.filter(Number.isInteger);
+    if (
+      !proof &&
+      matches.length === 0 &&
+      allowPrintedRounding &&
+      printedAmount !== null &&
+      [unitCell, quantity, total].every((cell) => cell.lineIndex === price.lineIndex) &&
+      isSupportedPl01PriceUnit_Viewer_(unit) &&
+      Number.isInteger(amount) &&
+      intTotals.length === 1
+    ) {
+      // Giữ giá in khi cùng hàng vật lý: đơn giá làm tròn từ Excel hoặc khối lượng in 3 chữ số thập phân làm tròn.
+      const intTotal = intTotals[0];
+      const isThreeDecimalQty = /^-?\d+(?:\.\d{3})*,\d{3}$|^-?\d+(?:,\d{3})*\.\d{3}$/.test(quantity.text.trim());
+      const rounded = quantities.filter((qty) => {
+        const delta = Math.abs(qty * amount - intTotal);
+        if (
+          Math.abs(qty) >= 1 &&
+          delta <= Math.max(2, Math.abs(qty) * 0.5 + 1) &&
+          Math.round(intTotal / qty) === amount
+        )
+          return true;
+        return (
+          isThreeDecimalQty &&
+          Math.abs(qty) >= 0.01 &&
+          amount >= 10000 &&
+          Math.abs(intTotal / amount - qty) <= 0.000505 &&
+          delta <= Math.max(2, Math.abs(amount) * 0.000505 + 1)
+        );
+      });
+      if (rounded.length === 1) proof = { quantity: rounded[0], total: intTotal };
+    }
+  }
+  return {
+    unit,
+    amount: proof ? amount : printedAmount,
+    included,
+    verified: Boolean(proof),
+    recoveredPriceSeparator: Boolean(proof && printedAmount === null && !recoverNumeric)
+  };
+}
+
+function pl01TotalCellNumbers_Viewer_(cell, recoverNumeric = false) {
+  const amounts = pl01SignedNumbers_Viewer_(cell.text, "total", recoverNumeric);
+  if (amounts.length) return amounts;
+  // OCR có thể bỏ dấu giữa hai nhóm ba chữ số của thành tiền. Giữ nguyên mọi chữ số để đối chiếu phép nhân.
+  const joinedGroups = cell.text.trim().match(/^([-−–]?)\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{6})$/u);
+  if (joinedGroups) {
+    const value = Number(joinedGroups[2].replace(/[.,]/g, ""));
+    if (Number.isSafeInteger(value) && value > 0) return [joinedGroups[1] ? -value : value];
+  }
+  if ((cell.items?.length || 0) < 2) return amounts;
+  // Ghi chú số người cạnh thành tiền có thể bị OCR ghép vào cùng ô.
+  const annotated = cell.text.match(/^([-−–]?\s*\d{1,3}(?:[.,]\d{3})+)\s+(?:[|–-]\s*)?\d{1,3}\s+người\.?$/iu);
+  if (annotated && cell.items[0].str.trim() === annotated[1].trim())
+    return pl01SignedNumbers_Viewer_(annotated[1], "total", recoverNumeric);
+  // Số ký hiệu hoặc dấu mộc đứng sau thành tiền (ví dụ mã 03121) có thể lọt vào cùng ô.
+  const firstTotal = cell.items[0].str.trim();
+  const secondItem = cell.items[1];
+  const gapAfterFirst = secondItem.x - (cell.items[0].x + cell.items[0].w);
+  if (
+    /^[-−–]?\d{1,3}(?:[.,]\d{3})+$/.test(firstTotal) &&
+    (gapAfterFirst >= Math.max(8, cell.avgH * 1.2) || /^0\d{2,}$/.test(secondItem.str.trim()))
+  ) {
+    const leading = pl01SignedNumbers_Viewer_(firstTotal, "total", recoverNumeric);
+    if (leading.length) return leading;
+  }
+  // Nếu OCR gộp hai ô thành tiền có cùng giá trị, dùng giá trị chung để đối chiếu phép nhân.
+  const copies = cell.items.map((item) => parsePl01UnitPrice_Viewer_(item.str));
+  if (copies[0] !== null && copies.every((value) => value === copies[0])) return [copies[0]];
+  // Khi ô thành tiền bị chữ từ cột ghi chú bao quanh một số tiền định dạng chuẩn duy nhất, chỉ tách số đó để đối chiếu.
+  const proseWrapped = cell.text.match(/^[^\d]*?(\d{1,3}(?:[.,]\d{3})+)(?:[^\d].*)?$/);
+  if (proseWrapped && !/\d/.test(cell.text.replace(proseWrapped[1], ""))) {
+    const wrapped = pl01SignedNumbers_Viewer_(proseWrapped[1], "total", recoverNumeric);
+    if (wrapped.length) return wrapped;
+  }
+  return [];
+}
+
+function pl01SignedNumbers_Viewer_(text, field, recoverNumeric = false) {
+  const raw = String(text || "").trim();
+  const deduction = raw.match(/^[-−–]\s*(?=\d)/);
+  const amounts = pl01PositiveNumbers_Viewer_(deduction ? raw.slice(deduction[0].length) : raw, field, recoverNumeric);
+  // Phụ lục giảm trừ vẫn có đơn giá dương, còn khối lượng và thành tiền cùng âm.
+  return deduction ? amounts.map((amount) => -amount) : amounts;
+}
+
+function pl01PriceRowBand_Viewer_(price, priceRows, middle) {
+  const anchor = middle(price);
+  const radius = 6;
+  let lower = anchor - radius;
+  let upper = anchor + radius;
+  // Dừng ở trung điểm với đơn giá hàng kế bên để tránh ghép chéo hai công tác.
+  for (const other of priceRows) {
+    if (other === price) continue;
+    const distance = middle(other) - anchor;
+    if (Math.abs(distance) >= radius * 2 || parsePl01UnitPrice_Viewer_(other.text) === null) continue;
+    if (distance === 0) return null;
+    if (distance < 0) lower = Math.max(lower, anchor + distance / 2);
+    else upper = Math.min(upper, anchor + distance / 2);
+  }
+  return { top: lower, bottom: upper };
+}
+
+function readNearbyPl01PriceCells_Viewer_(price, fields, middle, recoverNumeric = false) {
+  if (fields.unit.length !== 1 || fields.quantity.length !== 1 || fields.total.length !== 1) return null;
+  const band = pl01PriceRowBand_Viewer_(price, fields.price[0].col.rows, middle);
+  if (!band) return null;
+  const nearby = (field, isValid) =>
+    fields[field][0].col.rows.filter((row) => {
+      const y = middle(row);
+      return y > band.top && y < band.bottom && isValid(row);
+    });
+  const result = readPl01PriceCells_Viewer_(
+    {
+      unit: nearby("unit", (row) =>
+        isSupportedPl01PriceUnit_Viewer_(normalizePl01PriceUnit_Viewer_(row.text, row.items))
+      ),
+      price: [price],
+      quantity: nearby("quantity", (row) => pl01SignedNumbers_Viewer_(row.text, "quantity").length > 0),
+      total: nearby("total", (row) => pl01TotalCellNumbers_Viewer_(row, recoverNumeric).length > 0)
+    },
+    4,
+    false,
+    recoverNumeric
+  );
+  return result.verified ? result : null;
+}
+
+function pl01PriceReviewBox_Viewer_(price, fields, middle) {
+  const columns = Object.values(fields);
+  if (!price || columns.some((entries) => entries.length !== 1)) return null;
+  const band = pl01PriceRowBand_Viewer_(price, fields.price[0].col.rows, middle);
+  if (!band || band.bottom - band.top < 5) return null;
+  const boxes = Object.fromEntries(
+    Object.entries(fields).map(([field, [{ col }]]) => [field, [col.boundLeft, col.boundRight]])
+  );
+  if (boxes.unit[1] > boxes.quantity[0] || boxes.quantity[1] > boxes.price[0] || boxes.price[1] > boxes.total[0])
+    return null;
+  return { ...band, boxes };
+}
+
+function isPl01PriceModelCode_Viewer_(reference) {
+  return /^[A-Z]{1,8}\d{1,6}(?:[.-]\d{1,6}){0,2}$/.test(reference);
+}
+
+function appendPl01AlignedPriceRows_Viewer_(output, nameColumn, fields, usedPrices, pageNum) {
+  const [priceField] = fields.price;
+  if (fields.unit.length !== 1 || fields.total.length !== 1 || !fields.quantity.length) return;
+
+  const atLine = (field) => new Map(field.col.rows.map((row) => [row.lineIndex, row]));
+  const units = atLine(fields.unit[0]);
+  const totals = atLine(fields.total[0]);
+  const labeledVolumes = fields.quantity.filter(({ col }) => /^khoi (?:so )?luong\b/.test(col.headerNorm));
+  const quantities = (labeledVolumes.length ? labeledVolumes : fields.quantity).map(atLine);
+  const nameByLine = new Map(nameColumn.rows.map((row) => [row.lineIndex, row]));
+  const middle = (row) => row.baselineY - row.avgH / 2;
+  const prices = atLine(priceField);
+  const excludedLines = new Set(
+    fields.total[0].col.rows
+      .filter((row) => /^(?:(?:da |khong )?bao gom|khong tinh)\b/.test(removeDiacriticsLower_Viewer_(row.text)))
+      .map((row) => row.lineIndex)
+  );
+  const boundaryRows = new Map();
+  for (const [line, row] of prices) {
+    if (parsePl01UnitPrice_Viewer_(row.text) !== null || /^[-–—]$/.test(row.text)) boundaryRows.set(line, row);
+  }
+  const priceAnchors = [...boundaryRows.values()];
+  const nearPrice = (row) => priceAnchors.some((price) => Math.abs(middle(price) - middle(row)) <= 4.5);
+  for (const [line, row] of totals) {
+    if (!units.has(line) && !nearPrice(row) && pl01PositiveNumbers_Viewer_(row.text, "total").length) {
+      boundaryRows.set(line, row);
+    }
+  }
+  for (const [line, row] of units) {
+    const unit = normalizePl01PriceUnit_Viewer_(row.text, row.items);
+    if (!isSupportedPl01PriceUnit_Viewer_(unit)) continue;
+    // Cũng chặn ở hàng có ĐVT đọc được nhưng ô giá trống hoặc bị OCR tách khỏi dòng số.
+    if (!nearPrice(row)) boundaryRows.set(line, row);
+  }
+  const anchors = [...boundaryRows.values()].sort((a, b) => middle(a) - middle(b));
+  for (let index = 0; index < anchors.length; index++) {
+    const price = anchors[index];
+    const line = price.lineIndex;
+    if (price !== prices.get(line) || usedPrices.has(price)) continue;
+    const nameRow = nameByLine.get(line);
+    const unit = units.get(line);
+    const total = totals.get(line);
+    if (!nameRow || !unit || !total || excludedLines.has(line) || Math.abs(middle(unit) - middle(price)) > 4.5)
+      continue;
+    const unitText = normalizePl01PriceUnit_Viewer_(unit.text, unit.items);
+    if (!isSupportedPl01PriceUnit_Viewer_(unitText)) continue;
+    const totalDigits = /^\d{1,3}(?:\/\d{3}){2,}$/.test(total.text)
+      ? { ...total, text: total.text.replace(/\//g, ".") }
+      : total;
+    // Chỉ khôi phục giá in khi đúng một cột khối lượng cùng hàng đối chiếu được với thành tiền.
+    const proofs = quantities.flatMap((byLine) => {
+      const quantity = byLine.get(line);
+      if (!quantity) return [];
+      const result = readPl01PriceCells_Viewer_(
+        { unit: [unit], price: [price], quantity: [quantity], total: [totalDigits] },
+        4,
+        true
+      );
+      return result.verified ? [result] : [];
+    });
+    if (proofs.length !== 1) continue;
+
+    // Lấy mô tả trong dải của cùng hàng giá, kể cả khi tên công tác xuống nhiều dòng.
+    const y = middle(price);
+    const before = anchors[index - 1];
+    const after = anchors[index + 1];
+    const reach = 34;
+    const top = before ? Math.max(y - reach, (middle(before) + y) / 2) : y - reach;
+    const bottom = after ? Math.min(y + reach, (middle(after) + y) / 2) : y + reach;
+    const description = nameColumn.rows.filter((row) => {
+      const position = middle(row);
+      return (
+        row === nameRow ||
+        (position > top && position < bottom && !row.hasStt && !row.isHeading && !excludedLines.has(row.lineIndex))
+      );
+    });
+    const name = cleanPl01Punctuation_Viewer_(description.map((row) => row.text).join(" "));
+    const nameKey = removeDiacriticsLower_Viewer_(name);
+    if (
+      !/^\p{L}/u.test(name.replace(/^\d{1,3}\s+/, "")) ||
+      /^(?:ncc|hang san xuat|xuat xu|tong cong|cong tien|thanh tien|thue gtgt|subtotal|grand total)\b/.test(nameKey)
+    )
+      continue;
+
+    output.push({
+      page: pageNum,
+      name,
+      workContent: pl01WorkContent_Viewer_(
+        description.flatMap((row) => row.items),
+        nameColumn
+      ),
+      unit: unitText,
+      amount: proofs[0].amount,
+      verified: true,
+      line,
+      priceLine: line
+    });
+  }
+}
+
+function appendPl01PriceRows_Viewer_(output, columns, pageNum, pageW, requiresTotal, totalPriceAnchor, aligned) {
+  const typed = columns.map((col) => ({ col, type: pl01PriceColumnType_Viewer_(col.headerNorm) }));
+  const units = typed.filter((entry) => entry.type === "unit");
+  const totals = typed.filter((entry) => entry.type === "total");
+  const quantity = typed.filter((entry) => entry.type === "quantity");
+  const totalPrices = typed.filter((entry) => entry.type === "totalPrice");
+  const ordinaryPrices = typed.filter((entry) => entry.type === "price");
+  // Tên cột vật tư đứng trước khối lượng có thể là cột mô tả, không phải giá thành phần.
+  const hasComponents = typed.some(
+    ({ col, type }) =>
+      type === "pricePart" &&
+      (/^(?:don gia|d\s*g|unit price)\b/.test(col.headerNorm) ||
+        (quantity.length === 1 && col.minX > quantity[0].col.minX && (!totals.length || col.minX < totals[0].col.minX)))
+  );
+  const anchoredTotal = Number.isFinite(totalPriceAnchor)
+    ? typed.filter(
+        ({ col, type }) =>
+          (type === "" || type === "price") &&
+          !/\b(?:usd|eur|cny)\b/.test(col.headerNorm) &&
+          totalPriceAnchor >= col.boundLeft &&
+          totalPriceAnchor < col.boundRight
+      )
+    : [];
+  const prices = totalPrices.length ? totalPrices : requiresTotal || hasComponents ? anchoredTotal : ordinaryPrices;
+  const nameColumn = pl01WorkNameColumn_Viewer_(columns);
+  if (units.length > 1 || prices.length !== 1 || !nameColumn) return;
+  const dimensionLabel = /^(?:chieu )?(?:rong|cao)$/;
+  const dimensions = columns.filter(
+    (column) =>
+      dimensionLabel.test(column.headerNorm) ||
+      ((!column.headerNorm || column.headerNorm === "kich thuoc") &&
+        dimensionLabel.test(removeDiacriticsLower_Viewer_(column.rows[0]?.text || "")))
+  );
+  const sharedUnitHeader = /^(?:ky hieu|ma hieu) (?:dvt|don vi)$/;
+  const referenceColumns = columns.filter(
+    (column) => /^(?:ky hieu|ma hieu|hieu ky)$/.test(column.headerNorm) || sharedUnitHeader.test(column.headerNorm)
+  );
+  if (!referenceColumns.length && !units.length && dimensions.length >= 2) {
+    const preceding = columns[columns.indexOf(dimensions[0]) - 1];
+    // Có mẫu tách KÝ HIỆU thành hai dòng. Chỉ dùng nửa nhãn ngay trước cặp cột kích thước.
+    if (preceding && /^(?:ky|hieu)$/.test(preceding.headerNorm)) referenceColumns.push(preceding);
+  }
+  const referenceRows = referenceColumns.length === 1 ? referenceColumns[0].rows : [];
+  const references = new Map(referenceRows.map((row) => [row.lineIndex, row.text.trim().toUpperCase()]));
+  const recoverNumeric = [...references.values()].some(isPl01PriceModelCode_Viewer_);
+  const sharedUnitColumn = referenceColumns.length === 1 && sharedUnitHeader.test(referenceColumns[0].headerNorm);
+  const embeddedUnits =
+    !units.length && (dimensions.length >= 2 || sharedUnitColumn)
+      ? referenceRows.flatMap((row) => {
+          if (isSupportedPl01PriceUnit_Viewer_(normalizePl01PriceUnit_Viewer_(row.text, row.items))) return [row];
+          if (!sharedUnitColumn) return [];
+          const tokens = row.items.filter((item) => !isPl01PriceModelCode_Viewer_(item.str.trim().toUpperCase()));
+          const text = tokens.map((item) => item.str).join(" ");
+          return isSupportedPl01PriceUnit_Viewer_(normalizePl01PriceUnit_Viewer_(text, tokens))
+            ? [{ ...row, text, items: tokens }]
+            : [];
+        })
+      : [];
+  const useEmbeddedUnits = embeddedUnits.length >= 3;
+  const notes =
+    totals.length === 1
+      ? columns.filter((col) => col.minX > totals[0].col.minX && /^(?:ghi chu|note|remark)/.test(col.headerNorm))
+      : [];
+  const fields = {
+    unit: useEmbeddedUnits ? [{ col: { ...referenceColumns[0], rows: embeddedUnits } }] : units,
+    price: prices,
+    quantity,
+    total: totals
+  };
+  const readCells = (baseCells, quantityAt, tolerance, allowPrintedRounding) => {
+    const qtyMatches = fields.quantity.map((entry) => quantityAt(entry));
+    if (fields.quantity.length <= 1) {
+      return readPl01PriceCells_Viewer_(
+        { ...baseCells, quantity: qtyMatches[0] || [] },
+        tolerance,
+        allowPrintedRounding,
+        recoverNumeric
+      );
+    }
+    const candidates = qtyMatches.map((qty) =>
+      readPl01PriceCells_Viewer_({ ...baseCells, quantity: qty }, tolerance, allowPrintedRounding, recoverNumeric)
+    );
+    const verified = candidates.filter((result) => result.verified);
+    if (verified.length === 1) return verified[0];
+    if (
+      verified.length > 1 &&
+      verified.every((result) => result.amount === verified[0].amount && result.unit === verified[0].unit)
+    )
+      return verified[0];
+    return readPl01PriceCells_Viewer_({ ...baseCells, quantity: [] }, tolerance, allowPrintedRounding, recoverNumeric);
+  };
+  const middle = (row) => row.baselineY - row.avgH / 2;
+  const nameLineByToken = new Map();
+  for (const row of nameColumn.rows) {
+    for (const token of row.items) nameLineByToken.set(token, row.lineIndex);
+  }
+  const ownerByLine = new Map();
+  const blocks = extractBlocksForColumn_Viewer_(nameColumn, pageW).map((block) => {
+    const top = Math.min(...block.map((item) => item.midY));
+    const bottom = Math.max(...block.map((item) => item.midY));
+    const tolerance = Math.max(2, Math.min(6, block[0].h * 0.42));
+    const inBlock = (y) => y >= top - tolerance && y <= bottom + tolerance;
+    const cells = {};
+    for (const [field, entries] of Object.entries(fields)) {
+      cells[field] = entries.length === 1 ? entries[0].col.rows.filter((row) => inBlock(middle(row))) : [];
+    }
+    if (notes.length === 1) cells.note = notes[0].rows.filter((row) => inBlock(middle(row)));
+    const nameLines = new Set(block.map((item) => nameLineByToken.get(item)).filter(Number.isInteger));
+    for (const line of nameLines) ownerByLine.set(line, block);
+    return {
+      block,
+      cells,
+      nameLines,
+      priceInfo: readCells(cells, (entry) => entry.col.rows.filter((row) => inBlock(middle(row))), tolerance, false)
+    };
+  });
+  const usedPrices = new Set(blocks.filter(({ priceInfo }) => priceInfo.verified).map(({ cells }) => cells.price[0]));
+  const priceClaims = new Map();
+  for (const { cells } of blocks) {
+    for (const price of cells.price) priceClaims.set(price, (priceClaims.get(price) || 0) + 1);
+  }
+  const rowsByLine = {};
+  for (const [field, entries] of Object.entries(fields)) {
+    rowsByLine[field] = new Map(entries.length === 1 ? entries[0].col.rows.map((row) => [row.lineIndex, row]) : []);
+  }
+  const notesByLine = notes.length === 1 ? new Map(notes[0].rows.map((row) => [row.lineIndex, row])) : null;
+  const quantityByLineMaps = new Map(
+    fields.quantity.map((entry) => [entry, new Map(entry.col.rows.map((row) => [row.lineIndex, row]))])
+  );
+  const independentLines = new Set(
+    [...rowsByLine.unit].flatMap(([line, unit]) => {
+      if (!normalizePl01PriceUnit_Viewer_(unit.text, unit.items)) return [];
+      const quantity = rowsByLine.quantity.get(line);
+      return quantity && pl01PositiveNumbers_Viewer_(quantity.text, "quantity").length ? [line] : [];
+    })
+  );
+  const rowsByNameLine = new Map(nameColumn.rows.map((row, index) => [row.lineIndex, index]));
+  for (const { block, cells, nameLines, priceInfo } of blocks) {
+    const name = cleanPl01Punctuation_Viewer_(block.map((item) => item.str).join(" "));
+    const normName = removeDiacriticsLower_Viewer_(name);
+    if (
+      !name ||
+      /^(?:tong cong|cong tien|t[o0]ng\s+gi[aá](?:\s*tr[iị])?|thanh tien|thue gtgt|subtotal|grand total)\b/.test(
+        normName
+      )
+    )
+      continue;
+    let resolved = priceInfo;
+    let resolvedPrice = cells.price[0];
+    if (!priceInfo.verified && !priceInfo.included && cells.price.length <= 1) {
+      // Ô số có thể nằm giữa ô mô tả nhiều dòng. Chỉ thử bộ ô thuộc cùng dòng OCR.
+      const candidateLines = new Set(nameLines);
+      const priceLine = cells.price[0]?.lineIndex;
+      if (Number.isInteger(priceLine) && !ownerByLine.has(priceLine)) candidateLines.add(priceLine);
+      const matches = [];
+      const nearbyMatches = [];
+      for (const line of candidateLines) {
+        const price = rowsByLine.price.get(line);
+        if (!price || usedPrices.has(price) || (cells.price[0] && price !== cells.price[0])) continue;
+        const rowCells = {};
+        for (const [field, rows] of Object.entries(rowsByLine)) {
+          const cell = rows.get(line);
+          rowCells[field] = cell ? [cell] : [];
+        }
+        if (notesByLine) {
+          const noteCell = notesByLine.get(line);
+          rowCells.note = noteCell ? [noteCell] : [];
+        }
+        const alignedToName =
+          nameLines.has(line) ||
+          (priceClaims.get(price) === 1 &&
+            ["unit", "price", "quantity", "total"].every(
+              (field) =>
+                (field === "quantity" && fields.quantity.length > 1) ||
+                (cells[field].length === 1 && cells[field][0] === rowCells[field][0])
+            ));
+        const candidate = readCells(
+          rowCells,
+          (entry) => {
+            const cell = quantityByLineMaps.get(entry)?.get(line);
+            return cell ? [cell] : [];
+          },
+          4,
+          alignedToName
+        );
+        if (candidate.verified) matches.push({ price, candidate });
+        else if (recoverNumeric && alignedToName && (priceClaims.get(price) || 0) <= 1) {
+          const nearby = readNearbyPl01PriceCells_Viewer_(price, fields, middle, recoverNumeric);
+          if (nearby) nearbyMatches.push({ price, candidate: nearby });
+        }
+      }
+      if (!matches.length) matches.push(...nearbyMatches);
+      if (matches.length === 1) {
+        resolved = matches[0].candidate;
+        resolvedPrice = matches[0].price;
+        usedPrices.add(resolvedPrice);
+      } else if (
+        matches.length === 0 &&
+        priceInfo.amount !== null &&
+        !usedPrices.has(cells.price[0]) &&
+        (!ownerByLine.has(priceLine) || ownerByLine.get(priceLine) === block)
+      ) {
+        const nearby = readNearbyPl01PriceCells_Viewer_(cells.price[0], fields, middle, recoverNumeric);
+        if (nearby) {
+          resolved = nearby;
+          usedPrices.add(cells.price[0]);
+        }
+      }
+    }
+
+    if (
+      resolved.amount !== null &&
+      !resolved.included &&
+      (resolved.verified ||
+        resolved.unit ||
+        !/^(?:m\.?\s*s\.?\s*d\.?\s*[nt](?=\b|\d)|cong ty(?:\s+(?:tnhh|co phan|cp))?|dai dien ben)\b/.test(normName))
+    ) {
+      const priceLine = resolvedPrice?.lineIndex;
+      if (resolved.recoveredPriceSeparator) {
+        // Chỉ đưa giá đọc lại vào bảng khi giữ được cả điểm bắt đầu của ô nội dung công việc.
+        const indexes = [...nameLines].map((line) => rowsByNameLine.get(line));
+        const first = Math.min(...indexes);
+        const last = Math.max(...indexes);
+        const title = nameColumn.rows[first];
+        if (!title?.hasStt || title.isGroupStt || !nameLines.has(priceLine) || !/^\p{L}/u.test(title.text)) continue;
+        const continues = (neighbor, end) => {
+          if (!neighbor || neighbor.hasStt || neighbor.isHeading) return false;
+          const printed = rowsByLine.price.get(neighbor.lineIndex)?.text;
+          if (parsePl01UnitPrice_Viewer_(printed) !== null || parsePl01MixedPriceGroups_Viewer_(printed) !== null)
+            return false;
+          return Math.abs(middle(neighbor) - middle(end)) <= Math.max(neighbor.avgH, end.avgH) * 1.8;
+        };
+        if (continues(nameColumn.rows[first - 1], title) || continues(nameColumn.rows[last + 1], nameColumn.rows[last]))
+          continue;
+      }
+      let firstLine = -Infinity;
+      let lastLine = Infinity;
+      // Dòng OCR có riêng ĐVT và khối lượng là ranh giới với ô nội dung liền kề.
+      if (nameLines.has(priceLine)) {
+        for (const line of nameLines) {
+          if (!independentLines.has(line)) continue;
+          if (line < priceLine) firstLine = Math.max(firstLine, line);
+          if (line > priceLine) lastLine = Math.min(lastLine, line);
+        }
+      }
+      const workTokens = block.filter((token) => {
+        const line = nameLineByToken.get(token);
+        return line > firstLine && line < lastLine;
+      });
+      output.push({
+        page: pageNum,
+        name,
+        workContent: pl01WorkContent_Viewer_(workTokens, nameColumn),
+        unit: resolved.unit,
+        amount: resolved.amount,
+        verified: resolved.verified,
+        ...(!resolved.verified && cells.price.length === 1 && priceClaims.get(resolvedPrice) === 1
+          ? { reviewBox: pl01PriceReviewBox_Viewer_(resolvedPrice, fields, middle) }
+          : {}),
+        line: nameLines.values().next().value,
+        priceLine
+      });
+    }
+  }
+  const amountFields = totals.length
+    ? totals
+    : typed.filter(({ col }) => /^(?:th )?thanh ti(?:e)?n\b/.test(col.headerNorm) && col.minX > prices[0].col.minX);
+  if (aligned)
+    appendPl01AlignedPriceRows_Viewer_(aligned, nameColumn, { ...fields, total: amountFields }, usedPrices, pageNum);
+}
+
+function extractCleanPl01PagesFromManifest_(manifest, priceRows = null) {
   if (!manifest || !Array.isArray(manifest.pages) || manifest.pages.length === 0) return [];
   const total = manifest.numPages || manifest.pages.length;
   const apStart = Number(manifest.appendixStartPage);
@@ -1412,6 +3005,7 @@ function extractCleanPl01PagesFromManifest_(manifest) {
   const resultPages = [];
   let prevPageCols = null;
   let prevPageW = 0;
+  let previousRequiresTotal = false;
 
   for (let pIdx = 0; pIdx < manifest.pages.length; pIdx++) {
     const p = manifest.pages[pIdx];
@@ -1438,7 +3032,11 @@ function extractCleanPl01PagesFromManifest_(manifest) {
     if (normItems.length === 0) continue;
 
     // 1. Gom các từ nằm trên cùng 1 dòng ngang (theo midY + trượt theo độ nghiêng dòng)
-    const lines = groupItemsIntoHorizontalLines_Viewer_(normItems);
+    // Riêng bảng giá, loại khung OCR hẹp kéo dọc qua nhiều hàng do đọc nhầm đường kẻ.
+    const items = priceRows
+      ? normItems.filter((item) => !(item.h >= Math.max(26, item.w * 4) && /^[\d|–—-]{6,}$/.test(item.str)))
+      : normItems;
+    const lines = groupItemsIntoHorizontalLines_Viewer_(items);
 
     // 2. Tách từng dòng thành các cell theo vách ngăn cột (isCrossColumnBoundary_Viewer_)
     const parsedLineCells = [];
@@ -1504,12 +3102,21 @@ function extractCleanPl01PagesFromManifest_(manifest) {
     let headerLineIdx = -1;
     const headerScanLimit = Math.min(parsedLineCells.length, pNum === apStart ? 20 : 8);
     for (let l = 0; l < headerScanLimit; l++) {
-      if (isTableHeaderLine_Viewer_(parsedLineCells[l])) {
+      const types = priceRows
+        ? new Set(parsedLineCells[l].map((cell) => pl01PriceColumnType_Viewer_(cell.text)))
+        : null;
+      if (
+        isTableHeaderLine_Viewer_(parsedLineCells[l]) ||
+        (types?.has("name") && types.has("unit") && (types.has("price") || types.has("totalPrice")))
+      ) {
         headerCells = parsedLineCells[l];
         headerLineIdx = l;
         break;
       }
     }
+    const totalPriceLayout = priceRows ? findPl01TotalPriceLayout_Viewer_(parsedLineCells, headerLineIdx, pageW) : null;
+    const inheritedTotal = !headerCells && prevPageCols && Math.abs(pageW - prevPageW) <= 25 && previousRequiresTotal;
+    const rawHeaderSnapshot = priceRows && headerLineIdx !== -1 ? parsedLineCells.slice() : null;
 
     if (pNum === apStart) {
       if (headerLineIdx !== -1) {
@@ -1688,6 +3295,7 @@ function extractCleanPl01PagesFromManifest_(manifest) {
           const isAllCaps = lettersOnly.length >= 4 && lettersOnly === lettersOnly.toUpperCase();
           cols[tIdx].rows.push({
             items: [...cell.items],
+            lineIndex: l,
             x: cell.x,
             baselineY: cell.baselineY,
             avgH: cell.avgH,
@@ -1723,6 +3331,7 @@ function extractCleanPl01PagesFromManifest_(manifest) {
         if (!rowBucketByCol.has(colIdx)) {
           rowBucketByCol.set(colIdx, {
             items: [...cell.items],
+            lineIndex: l,
             x: cellX,
             baselineY: cell.baselineY,
             avgH: cell.avgH,
@@ -1752,6 +3361,9 @@ function extractCleanPl01PagesFromManifest_(manifest) {
       });
     }
 
+    // Ghép phần tiêu đề xuống dòng khi các từ nằm trong cùng một cột vật lý.
+    completePl01PriceHeaders_Viewer_(cols, totalPriceLayout);
+
     // Lưu cấu trúc cột để kế thừa cho trang PL01 tiếp theo (nếu không lặp tiêu đề)
     if (detectedColCount >= 2) {
       prevPageCols = cols.slice(0, detectedColCount).map((c) => ({
@@ -1762,6 +3374,295 @@ function extractCleanPl01PagesFromManifest_(manifest) {
         headerNorm: c.headerNorm
       }));
       prevPageW = pageW;
+    }
+
+    if (priceRows) {
+      setPl01WorkContentRight_Viewer_(cols, headerCells, strippedLines);
+      const requiresTotal = Boolean(
+        totalPriceLayout?.requiresTotal ||
+        inheritedTotal ||
+        cols.some((col) => pl01PriceColumnType_Viewer_(col.headerNorm) === "totalPrice")
+      );
+      previousRequiresTotal = requiresTotal;
+      if (
+        totalPriceLayout?.total !== undefined &&
+        cols.filter((col) => pl01PriceColumnType_Viewer_(col.headerNorm) === "totalPrice").length <= 1
+      ) {
+        const before = priceRows.length;
+        appendPl01TotalPriceRows_Viewer_(priceRows, cols, pNum, pageW, parsedLineCells, totalPriceLayout);
+        if (priceRows.length > before) continue;
+      }
+      const pageRows = [];
+      const alignedRows = [];
+      appendPl01PriceRows_Viewer_(pageRows, cols, pNum, pageW, requiresTotal, totalPriceLayout?.price, alignedRows);
+      const repaired =
+        splitPl01QuantityAndPrice_Viewer_(cols, totalPriceLayout) || repairPl01PriceColumns_Viewer_(cols);
+      if (repaired) {
+        const repairedRows = [];
+        appendPl01PriceRows_Viewer_(
+          repairedRows,
+          repaired,
+          pNum,
+          pageW,
+          requiresTotal,
+          totalPriceLayout?.price,
+          alignedRows
+        );
+        mergePl01VerifiedPriceRows_Viewer_(pageRows, repairedRows);
+      }
+      mergePl01VerifiedPriceRows_Viewer_(pageRows, alignedRows, true);
+      const activeCols = repaired || cols;
+      if (!pageRows.length || pageRows.some((row) => !row.verified)) {
+        const inferred = inferPl01PriceColumns_Viewer_(activeCols, requiresTotal, totalPriceLayout);
+        if (inferred) {
+          const recovered = [];
+          appendPl01PriceRows_Viewer_(
+            recovered,
+            inferred,
+            pNum,
+            pageW,
+            requiresTotal,
+            totalPriceLayout?.price,
+            alignedRows
+          );
+          mergePl01VerifiedPriceRows_Viewer_(pageRows, recovered, true);
+          mergePl01VerifiedPriceRows_Viewer_(pageRows, alignedRows, true);
+        }
+        const splitUnitQuantity =
+          (!pageRows.length || pageRows.some((row) => !row.verified)) &&
+          splitPl01MergedUnitQuantity_Viewer_(activeCols);
+        if (splitUnitQuantity) {
+          const columns =
+            inferPl01PriceColumns_Viewer_(splitUnitQuantity, requiresTotal, totalPriceLayout) || splitUnitQuantity;
+          const recovered = [];
+          appendPl01PriceRows_Viewer_(recovered, columns, pNum, pageW, requiresTotal, totalPriceLayout?.price);
+          mergePl01VerifiedPriceRows_Viewer_(pageRows, recovered, true);
+        }
+      }
+      if (!pageRows.length || pageRows.some((row) => !row.verified))
+        recoverPl01PriceTokenRows_Viewer_(pageRows, activeCols, strippedLines, pageW, requiresTotal, totalPriceLayout);
+      if (!requiresTotal)
+        appendPl01PricesFromRecoveredHeaders_Viewer_(
+          pageRows,
+          activeCols,
+          headerCells,
+          strippedLines,
+          pNum,
+          pageW,
+          totalPriceLayout
+        );
+      if (rawHeaderSnapshot && !pageRows.some((row) => row.verified)) {
+        // Khi trang hoàn toàn chưa đọc được dòng giá nào do tiêu đề xuống dòng hoặc dính nhau, dựng lại cột từ cả dải tiêu đề.
+        const fallbackLines = rawHeaderSnapshot.slice();
+        const anchorCells = fallbackLines[headerLineIdx] || [];
+        const bandAvgY = (cells) => cells.reduce((sum, cell) => sum + cell.baselineY, 0) / Math.max(1, cells.length);
+        const bandAvgH = Math.max(
+          6,
+          anchorCells.reduce((sum, cell) => sum + (cell.avgH || 8), 0) / Math.max(1, anchorCells.length)
+        );
+        const baseY = bandAvgY(anchorCells);
+        const headerBandLines = [headerLineIdx];
+        const isDataOrTitleLine = (cells, dir) => {
+          const joined = removeDiacriticsLower_Viewer_(cells.map((cell) => cell.text).join(" "));
+          if (/^(?:phu luc|dinh kem|du an|cong trinh|dia diem|hang muc\s*:)/.test(joined)) return true;
+          if (cells.some((cell) => cell.xEnd - cell.x > pageW * 0.38)) return true;
+          if (cells.some((cell) => /^\d{1,3}(?:[.,]\d{3})+$/.test(cell.text.trim()))) return true;
+          if (cells.filter((cell) => /^-?\d[\d.,]*$/.test(cell.text.trim())).length >= 2) return true;
+          if (
+            dir > 0 &&
+            (/^\d{1,4}$/.test(cells[0]?.text.trim()) || /\b(?:vat tu|nhan cong|may thi cong)\b/.test(joined))
+          )
+            return true;
+          return false;
+        };
+        for (let l = headerLineIdx - 1; l >= Math.max(0, headerLineIdx - 3); l--) {
+          const cells = fallbackLines[l];
+          if (!cells?.length || Math.abs(bandAvgY(cells) - baseY) > Math.max(20, bandAvgH * 2.5)) break;
+          if (isDataOrTitleLine(cells, -1)) break;
+          headerBandLines.unshift(l);
+        }
+        for (let l = headerLineIdx + 1; l <= Math.min(fallbackLines.length - 1, headerLineIdx + 2); l++) {
+          const cells = fallbackLines[l];
+          if (!cells?.length || Math.abs(bandAvgY(cells) - baseY) > Math.max(20, bandAvgH * 2.5)) break;
+          if (isDataOrTitleLine(cells, 1)) break;
+          headerBandLines.push(l);
+        }
+        const phraseDefs = [
+          {
+            role: "name",
+            re: /^(?:hang muc(?: \/ noi dung)?|noi dung(?: cong viec)?|dien giai|ten(?: san pham| cong tac| vat tu)?)$/
+          },
+          { role: "unit", re: /^(?:d v t|dvt|don vi(?: tinh)?)$/ },
+          { role: "quantity", re: /^(?:khoi (?:so )?luong|so luong)$/ },
+          { role: "time", re: /^thoi gian$/ },
+          { role: "price", re: /^(?:tong )?don gia$/ },
+          { role: "total", re: /^thanh tien$/ },
+          { role: "note", re: /^ghi chu$/ }
+        ];
+        let fbHeaders = headerBandLines
+          .flatMap((lineIdx) => fallbackLines[lineIdx])
+          .filter((cell) => cell.xEnd - cell.x <= pageW * 0.38)
+          .flatMap((cell) => {
+            if ((cell.items?.length || 0) < 2) return [cell];
+            const normTokens = cell.items.map((it) =>
+              removeDiacriticsLower_Viewer_(it.str)
+                .replace(/[^a-z0-9/]+/g, " ")
+                .trim()
+            );
+            const pieces = [];
+            let cursor = 0;
+            while (cursor < normTokens.length) {
+              let matched = null;
+              for (let end = normTokens.length; end > cursor; end--) {
+                const sub = normTokens.slice(cursor, end).filter(Boolean).join(" ");
+                const def = phraseDefs.find((d) => d.re.test(sub));
+                if (def) {
+                  matched = { end, role: def.role };
+                  break;
+                }
+              }
+              if (matched) {
+                pieces.push({ start: cursor, end: matched.end, role: matched.role });
+                cursor = matched.end;
+              } else {
+                cursor++;
+              }
+            }
+            const roles = new Set(pieces.map((p) => p.role));
+            if (pieces.length < 2 || roles.size < 2) return [cell];
+            return pieces.map((piece) => {
+              const slice = cell.items.slice(piece.start, piece.end);
+              return {
+                ...cell,
+                items: slice,
+                x: slice[0].x,
+                xEnd: slice[slice.length - 1].x + slice[slice.length - 1].w,
+                text: slice
+                  .map((it) => it.str)
+                  .join(" ")
+                  .trim()
+              };
+            });
+          });
+        if (pNum === apStart) fallbackLines.splice(0, Math.max(...headerBandLines) + 1);
+        else {
+          for (let hi = headerBandLines.length - 1; hi >= 0; hi--) fallbackLines.splice(headerBandLines[hi], 1);
+        }
+        const fbNonStt = [];
+        let fbSttMaxX = 0;
+        let fbHasStt = false;
+        for (const hCell of fbHeaders) {
+          const hNorm = removeDiacriticsLower_Viewer_(hCell.text).replace(/[^a-z0-9]/g, "");
+          if (hCell.x < pageW * 0.16 && (hNorm === "stt" || hNorm === "tt")) {
+            fbHasStt = true;
+            fbSttMaxX = Math.max(fbSttMaxX, hCell.xEnd);
+          } else fbNonStt.push(hCell);
+        }
+        if (fbHasStt && fbNonStt.length > 0) {
+          const minX = Math.min(...fbNonStt.map((c) => c.x));
+          if (minX > fbSttMaxX) fbSttMaxX = Math.max(fbSttMaxX, minX - 2);
+          fbHeaders = fbNonStt;
+        }
+        const fbStripped = fallbackLines
+          .map((lcRaw) => {
+            const lc = lcRaw.slice();
+            let lineHasStt = false;
+            let lineIsGroupStt = false;
+            while (lc.length > 0) {
+              const c0 = lc[0];
+              const c0Compact = c0.text.replace(/\s+/g, "");
+              if (c0.x < (fbSttMaxX || pageW * 0.16) && (STT_CELL_RE.test(c0Compact) || /^[.)]$/.test(c0Compact))) {
+                lineHasStt = true;
+                if (/^(?:[IVX]{1,4}|[A-Z])[.)]?$/.test(c0Compact)) lineIsGroupStt = true;
+                lc.shift();
+              } else break;
+            }
+            return lc.length ? { cells: lc, hasStt: lineHasStt, isGroupStt: lineIsGroupStt } : null;
+          })
+          .filter(Boolean);
+        if (fbStripped.length > 0) {
+          const fbCols = detectColumnsFromCells_Viewer_(
+            fbStripped.map((sl) => sl.cells),
+            fbHeaders,
+            pageW,
+            null
+          );
+          for (let l = 0; l < fbStripped.length; l++) {
+            const { cells: lineCells, hasStt: lineHasStt, isGroupStt: lineIsGroupStt } = fbStripped[l];
+            const rowBucketByCol = new Map();
+            for (const cell of lineCells) {
+              let colIdx = fbCols.findIndex((col) => cell.x >= col.boundLeft && cell.x <= col.boundRight);
+              if (colIdx === -1) colIdx = 0;
+              if (!rowBucketByCol.has(colIdx)) {
+                rowBucketByCol.set(colIdx, {
+                  items: [...cell.items],
+                  lineIndex: l,
+                  x: cell.x,
+                  baselineY: cell.baselineY,
+                  avgH: cell.avgH,
+                  hasStt: lineHasStt,
+                  isGroupStt: lineIsGroupStt
+                });
+              } else {
+                const existing = rowBucketByCol.get(colIdx);
+                existing.items.push(...cell.items);
+                existing.hasStt = existing.hasStt || lineHasStt;
+                existing.isGroupStt = existing.isGroupStt || lineIsGroupStt;
+              }
+            }
+            rowBucketByCol.forEach((rObj, ci) => {
+              rObj.items.sort((a, b) => a.x - b.x);
+              const joined = rObj.items
+                .map((t) => t.str)
+                .join(" ")
+                .trim();
+              if (!joined) return;
+              const lettersOnly = joined.replace(/[^A-Za-zÀ-ỹ]/g, "");
+              rObj.text = joined;
+              rObj.isHeading =
+                rObj.isGroupStt || (lettersOnly.length >= 4 && lettersOnly === lettersOnly.toUpperCase());
+              fbCols[ci].rows.push(rObj);
+            });
+          }
+          completePl01PriceHeaders_Viewer_(fbCols, totalPriceLayout);
+          setPl01WorkContentRight_Viewer_(fbCols, fbHeaders, fbStripped);
+          const fbRows = [];
+          const fbAligned = [];
+          appendPl01PriceRows_Viewer_(fbRows, fbCols, pNum, pageW, requiresTotal, totalPriceLayout?.price, fbAligned);
+          const fbRepaired =
+            splitPl01QuantityAndPrice_Viewer_(fbCols, totalPriceLayout) || repairPl01PriceColumns_Viewer_(fbCols);
+          if (fbRepaired) {
+            const rep = [];
+            appendPl01PriceRows_Viewer_(
+              rep,
+              fbRepaired,
+              pNum,
+              pageW,
+              requiresTotal,
+              totalPriceLayout?.price,
+              fbAligned
+            );
+            mergePl01VerifiedPriceRows_Viewer_(fbRows, rep);
+          }
+          mergePl01VerifiedPriceRows_Viewer_(fbRows, fbAligned, true);
+          const fbVerified = fbRows.filter((row) => row.verified);
+          if (fbVerified.length) {
+            mergePl01VerifiedPriceRows_Viewer_(pageRows, fbVerified, true);
+            const fbActive = fbRepaired || fbCols;
+            if (fbActive.length >= 2) {
+              prevPageCols = fbActive.map((c) => ({
+                minX: c.minX,
+                maxX: c.maxX,
+                boundLeft: c.boundLeft,
+                boundRight: c.boundRight,
+                headerNorm: c.headerNorm
+              }));
+            }
+          }
+        }
+      }
+      for (const { line, priceLine, ...row } of pageRows) priceRows.push(row);
+      continue;
     }
 
     // 5. Phân loại từng cột: Giữ cột văn bản, loại STT / ĐVT / Khối lượng / Đơn giá / Thành tiền / Kích thước / Cột thuần số
@@ -1948,6 +3849,7 @@ function updatePl01IndexInternal_(fileId, manifestOrJsonString, optMeta, optJson
 
   const loaded = loadPl01IndexObj_(meta.year);
   const indexObj = loaded.indexObj;
+  const previousRevision = Number(indexObj.updatedAt) || 0;
   const jsonId = String(optJsonId || (optMeta && optMeta.jsonId) || "").trim();
   const entry = buildPl01IndexEntry_Viewer_(meta.maHD, manifest, jsonId, sourceUpdatedAt);
 
@@ -1958,11 +3860,76 @@ function updatePl01IndexInternal_(fileId, manifestOrJsonString, optMeta, optJson
   }
 
   savePl01IndexObj_(meta.year, indexObj, loaded.file);
-  return true;
+  return {
+    year: meta.year,
+    revision: indexObj.updatedAt,
+    previousRevision,
+    manifest,
+    apStart: entry.apStart,
+    sourceUpdatedAt: Number(entry.sourceUpdatedAt) || 0
+  };
 }
 
-function getPl01IndexMeta() {
-  const rootFolder = DriveApp.getFolderById(getIndexRootFolderId_Viewer_());
+function getPl01IndexReadFolderId_Viewer_() {
+  return DEV_READ_MAIN_PL01 ? PL01_INDEX_FOLDER_ID_VIEWER : getIndexRootFolderId_Viewer_();
+}
+
+function fetchPl01MainDrive_Viewer_(resource, params) {
+  const query = Object.keys(params)
+    .map((key) => key + "=" + encodeURIComponent(params[key]))
+    .join("&");
+  const response = UrlFetchApp.fetch("https://www.googleapis.com/drive/v3/" + resource + "?" + query, {
+    headers: { Authorization: "Bearer " + getServiceAccountReadOnlyToken_() },
+    muteHttpExceptions: true
+  });
+  if (response.getResponseCode() !== 200)
+    throw new Error("Không đọc được PL01 MAIN (HTTP " + response.getResponseCode() + ").");
+  return response.getContentText("UTF-8");
+}
+
+function listPl01MainIndexFiles_Viewer_(year) {
+  let query = "'" + PL01_INDEX_FOLDER_ID_VIEWER + "' in parents and trashed = false";
+  if (year) query += " and name = '" + getIndexFileName_Viewer_(year) + "'";
+  const results = [];
+  let pageToken = "";
+  do {
+    const data = JSON.parse(
+      fetchPl01MainDrive_Viewer_("files", {
+        q: query,
+        fields: "nextPageToken,files(id,name,modifiedTime,size)",
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
+        ...(pageToken ? { pageToken } : {})
+      })
+    );
+    for (const file of data.files || []) {
+      const match = file.name.match(/^Index_PL01_(\d{4})\.json$/);
+      if (match)
+        results.push({
+          year: match[1],
+          fileId: file.id,
+          updatedAt: Date.parse(file.modifiedTime),
+          size: Number(file.size) || 0
+        });
+    }
+    pageToken = data.nextPageToken || "";
+  } while (pageToken);
+  return results.sort((a, b) => Number(b.year) - Number(a.year) || b.updatedAt - a.updatedAt);
+}
+
+function getPl01IndexMeta(useWriteFolder = false) {
+  try {
+    return listPl01IndexMeta_Viewer_(useWriteFolder);
+  } catch (err) {
+    if (!useWriteFolder && DEV_READ_MAIN_PL01) return listPl01MainIndexFiles_Viewer_();
+    throw err;
+  }
+}
+
+function listPl01IndexMeta_Viewer_(useWriteFolder) {
+  const rootFolder = DriveApp.getFolderById(
+    useWriteFolder ? getIndexRootFolderId_Viewer_() : getPl01IndexReadFolderId_Viewer_()
+  );
   const files = rootFolder.getFiles();
   const list = [];
 
@@ -2012,20 +3979,386 @@ function getPl01IndexByYear(year) {
   const y = String(year || "").trim();
   if (!/^\d{4}$/.test(y)) throw new Error("Năm Index không hợp lệ.");
 
-  const rootFolder = DriveApp.getFolderById(getIndexRootFolderId_Viewer_());
-  const file = findFileByName_Viewer_(rootFolder, getIndexFileName_Viewer_(y));
-  if (!file) {
-    return { year: y, found: false, updatedAt: 0, data: null };
-  }
-
-  const rawData = file.getBlob().getDataAsString("UTF-8");
+  const found = readPl01IndexSource_Viewer_(y);
+  if (!found) return { year: y, found: false, updatedAt: 0, data: null };
   return {
+    ...found,
     year: y,
     found: true,
-    fileId: file.getId(),
-    updatedAt: file.getLastUpdated().getTime(),
-    data: IS_DEV_BACKEND ? reconcileDevPl01Sources_Viewer_(rawData) : rawData
+    data: IS_DEV_BACKEND && !DEV_READ_MAIN_PL01 ? reconcileDevPl01Sources_Viewer_(found.data) : found.data
   };
+}
+
+function readPl01IndexSource_Viewer_(year) {
+  try {
+    const rootFolder = DriveApp.getFolderById(getPl01IndexReadFolderId_Viewer_());
+    const file = findFileByName_Viewer_(rootFolder, getIndexFileName_Viewer_(year));
+    return file
+      ? {
+          fileId: file.getId(),
+          updatedAt: file.getLastUpdated().getTime(),
+          data: file.getBlob().getDataAsString("UTF-8")
+        }
+      : null;
+  } catch (err) {
+    if (!DEV_READ_MAIN_PL01) throw err;
+    const [file] = listPl01MainIndexFiles_Viewer_(year);
+    return file
+      ? {
+          ...file,
+          data: fetchPl01MainDrive_Viewer_("files/" + encodeURIComponent(file.fileId), {
+            alt: "media",
+            supportsAllDrives: true
+          })
+        }
+      : null;
+  }
+}
+
+function fetchPl01MainManifests_Viewer_(jsonIds) {
+  const manifests = new Map();
+  if (!jsonIds.length) return manifests;
+  try {
+    const headers = { Authorization: "Bearer " + getServiceAccountReadOnlyToken_() };
+    const responses = UrlFetchApp.fetchAll(
+      jsonIds.map((id) => ({
+        url:
+          "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(id) + "?alt=media&supportsAllDrives=true",
+        headers,
+        muteHttpExceptions: true
+      }))
+    );
+    responses.forEach((response, index) => {
+      if (response.getResponseCode() === 200) manifests.set(jsonIds[index], response.getContentText("UTF-8"));
+    });
+  } catch (err) {
+    // Tệp chưa đọc được theo lô sẽ dùng đường đọc từng tệp.
+  }
+  return manifests;
+}
+
+function readPl01PriceManifest_Viewer_(fileId, jsonId) {
+  let text = "";
+  if (jsonId) {
+    try {
+      const source = DriveApp.getFileById(jsonId);
+      if (!source.isTrashed()) text = source.getBlob().getDataAsString("UTF-8");
+    } catch (err) {
+      if (DEV_READ_MAIN_PL01) {
+        text = fetchPl01MainDrive_Viewer_("files/" + encodeURIComponent(jsonId), {
+          alt: "media",
+          supportsAllDrives: true
+        });
+      }
+    }
+  }
+  if (text) return text;
+  const name = DriveApp.getFileById(fileId).getName();
+  const source = findDriveCacheFile_Viewer_(getFolderForFile_Viewer_(fileId), name);
+  return source && !source.isTrashed() ? source.getBlob().getDataAsString("UTF-8") : "";
+}
+
+function extractPl01PriceRows_Viewer_(manifest, fileId, apStart) {
+  if (!Array.isArray(manifest?.pages) || (manifest.fileId && manifest.fileId !== fileId)) return null;
+  const rows = [];
+  extractCleanPl01PagesFromManifest_(
+    { ...manifest, appendixStartPage: Number(manifest.appendixStartPage) || Number(apStart) },
+    rows
+  );
+  return rows;
+}
+
+function getPl01PriceIndexFileName_Viewer_(year, readsMain) {
+  // DEV lưu chỉ mục lấy từ MAIN riêng với chỉ mục của nguồn TEST.
+  return `Index_PL01_Price_${year}${readsMain ? "_MAIN_TEST" : ""}_v${PL01_PRICE_RULE_VERSION_VIEWER}.json`;
+}
+
+function applyPl01PriceOcrReview_Viewer_(rows, entry, review, getManifestHash) {
+  if (!Array.isArray(review?.rows) || review.jsonId !== entry.jsonId || review.manifestHash !== getManifestHash())
+    return;
+
+  const rowKey = (row) => JSON.stringify([row.page, row.name, row.amount]);
+  const byRow = new Map();
+  for (const row of rows) {
+    const key = rowKey(row);
+    if (!byRow.has(key)) byRow.set(key, []);
+    byRow.get(key).push(row);
+  }
+  for (const item of review.rows) {
+    if (!item?.source) continue;
+    const candidates = byRow.get(rowKey(item.source)) || [];
+    // Giữ các ký hiệu như <, > trong ô gốc để phân biệt dòng có cùng tên OCR và cùng giá.
+    const matches = candidates.filter((row) => {
+      if (typeof item.source.workContent === "string" && row.workContent !== item.source.workContent) return false;
+      const anchor = item.source.priceBox;
+      if (anchor === undefined) return true;
+      // Cùng nội dung và giá có thể xuất hiện nhiều lần trên một trang BOQ.
+      const box = row.reviewBox;
+      return (
+        Array.isArray(anchor) &&
+        anchor.length === 4 &&
+        box?.boxes?.price?.length === 2 &&
+        [box.top, box.bottom, ...box.boxes.price].every((coordinate, index) => coordinate === anchor[index])
+      );
+    });
+    const row = matches.length === 1 ? matches[0] : null;
+    const unit = canonicalPl01PriceUnit_Viewer_(item.unit);
+    if (!row || !unit || !Number.isFinite(item.amount) || item.amount <= 0 || item.amount > Number.MAX_SAFE_INTEGER)
+      continue;
+    if (row.verified && (row.amount !== item.amount || canonicalPl01PriceUnit_Viewer_(row.unit) !== unit)) continue;
+    Object.assign(row, { amount: item.amount, unit, verified: true });
+    if (typeof item.name === "string" && item.name.trim()) row.name = item.name.trim();
+  }
+
+  // Hàng chưa có trong kết quả đọc có thể được bổ sung bằng chứng từ đủ ô của cùng hàng trên PDF.
+  if (!Array.isArray(review.tableRows)) return;
+  const initialRows = rows.slice();
+  for (const item of review.tableRows) {
+    const printed = item?.printed;
+    const location = item?.location;
+    if (
+      !printed ||
+      !location ||
+      !Number.isSafeInteger(item.page) ||
+      item.page < 1 ||
+      !Number.isSafeInteger(location.pdfPage) ||
+      location.pdfPage < 1 ||
+      !/^\d{1,4}(?:\.\d{1,3}){0,2}[.)]?$/.test(location.ordinal) ||
+      !Number.isFinite(location.top) ||
+      !Number.isFinite(location.bottom) ||
+      location.top < 0 ||
+      location.bottom <= location.top
+    )
+      continue;
+    const workContent = String(printed.work || "").trim();
+    const unit = canonicalPl01PriceUnit_Viewer_(printed.unit);
+    const amount = parsePl01UnitPrice_Viewer_(printed.price);
+    if (
+      !/^\p{L}/u.test(workContent) ||
+      !unit ||
+      amount === null ||
+      !pl01SignedNumbers_Viewer_(printed.quantity, "quantity").includes(item.quantity) ||
+      !pl01TotalCellNumbers_Viewer_({ text: String(printed.total || "") }).includes(item.total) ||
+      Math.abs(item.quantity * amount - item.total) >= 1
+    )
+      continue;
+    const name = cleanPl01Punctuation_Viewer_(workContent);
+    const workKey = (text) => removeDiacriticsLower_Viewer_(text).replace(/\s+/g, " ").trim();
+    const sameInitial = initialRows.filter(
+      (row) => row.page === item.page && workKey(row.workContent || row.name) === workKey(workContent)
+    );
+    if (sameInitial.some((row) => row.verified)) continue;
+    if (sameInitial.length) {
+      if (
+        sameInitial.length === 1 &&
+        sameInitial[0].amount === amount &&
+        (!canonicalPl01PriceUnit_Viewer_(sameInitial[0].unit) ||
+          canonicalPl01PriceUnit_Viewer_(sameInitial[0].unit) === unit)
+      )
+        Object.assign(sameInitial[0], { unit, verified: true });
+      continue;
+    }
+    const alreadyAdded = rows
+      .slice(initialRows.length)
+      .some(
+        (row) =>
+          row.page === item.page &&
+          workKey(row.workContent || row.name) === workKey(workContent) &&
+          row.amount === amount &&
+          canonicalPl01PriceUnit_Viewer_(row.unit) === unit
+      );
+    if (alreadyAdded) continue;
+    rows.push({ page: item.page, name, workContent, unit, amount, verified: true });
+  }
+}
+
+function readMainPl01PriceOcrReview_Viewer_() {
+  try {
+    const folder = DriveApp.getFolderById(getIndexRootFolderId_Viewer_());
+    const file = findFileByName_Viewer_(folder, PL01_MAIN_PRICE_OCR_REVIEW_FILE_VIEWER);
+    if (!file) return null;
+    const data = JSON.parse(decompressGzipString_Viewer_(file.getBlob().getDataAsString("UTF-8")));
+    return data?.version === 1 && data.files ? data.files : null;
+  } catch (err) {
+    console.warn("Không đọc được dữ liệu đối chiếu OCR giá PL01:", err.message);
+    return null;
+  }
+}
+
+function readPl01PriceIndexFile_Viewer_(file) {
+  if (!file) return null;
+  const data = file.getBlob().getDataAsString("UTF-8");
+  try {
+    const index = JSON.parse(decompressGzipString_Viewer_(data));
+    if (index?.version === 1 && index.parserVersion === PL01_PRICE_RULE_VERSION_VIEWER && index.files)
+      return { data, index };
+  } catch (err) {
+    // Chỉ mục dẫn xuất có thể được dựng lại từ JSON OCR.
+  }
+  return null;
+}
+
+function getPl01PriceIndex_Viewer_(request) {
+  const year = String(request?.year || "").trim();
+  const revision = Number(request?.revision);
+  if (!/^\d{4}$/.test(year) || !Number.isSafeInteger(revision) || revision <= 0)
+    throw new Error("Phiên bản chỉ mục đơn giá PL01 không hợp lệ.");
+
+  const folder = DriveApp.getFolderById(getIndexRootFolderId_Viewer_());
+  const file = findFileByName_Viewer_(folder, getPl01PriceIndexFileName_Viewer_(year, DEV_READ_MAIN_PL01));
+  const loaded = readPl01PriceIndexFile_Viewer_(file);
+  return loaded?.index.revision === revision ? { found: true, data: loaded.data } : { found: false };
+}
+
+function savePl01PriceIndexes_Viewer_(updates, readsMain) {
+  if (!updates.size) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;
+  try {
+    const folder = DriveApp.getFolderById(getIndexRootFolderId_Viewer_());
+    assertDevDriveItem_Backend_(folder);
+    for (const [year, update] of updates) {
+      const name = getPl01PriceIndexFileName_Viewer_(year, readsMain);
+      const file = findFileByName_Viewer_(folder, name);
+      const index = readPl01PriceIndexFile_Viewer_(file)?.index;
+      if (index && index.revision > update.revision) continue;
+
+      const canReuse = index && (index.revision === update.revision || index.revision === update.previousRevision);
+      const files = canReuse ? { ...index.files } : {};
+      const additions = Object.entries(update.files).filter(
+        ([id]) => index?.revision !== update.revision || !(id in files)
+      );
+      if (!additions.length) continue;
+      for (const [id, rows] of additions) files[id] = rows;
+      const data = compressGzipString_Viewer_(
+        JSON.stringify({
+          version: 1,
+          parserVersion: PL01_PRICE_RULE_VERSION_VIEWER,
+          year,
+          revision: update.revision,
+          files
+        })
+      );
+      if (file) file.setContent(data);
+      else folder.createFile(name, data, MimeType.PLAIN_TEXT);
+    }
+  } catch (err) {
+    console.warn("Bỏ qua lưu chỉ mục đơn giá PL01:", err.message);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function getPl01PriceRows_Viewer_(requests) {
+  if (!Array.isArray(requests) || !requests.length || requests.length > 5)
+    throw new Error("Danh sách tệp tra giá PL01 không hợp lệ.");
+
+  const indexes = new Map();
+  const files = requests.map((request) => {
+    const year = String(request?.year || "");
+    const fileId = String(request?.fileId || "");
+    if (!/^\d{4}$/.test(year) || !/^[\w-]{10,}$/.test(fileId)) return { fileId };
+
+    try {
+      if (!indexes.has(year)) {
+        indexes.set(year, null);
+        const index = readPl01IndexSource_Viewer_(year);
+        if (index) {
+          const parsed = JSON.parse(decompressGzipString_Viewer_(index.data));
+          indexes.set(year, {
+            fileId: index.fileId,
+            updatedAt: index.updatedAt,
+            revision: Number(parsed.updatedAt) || 0,
+            files: parsed.files || {}
+          });
+        }
+      }
+      const index = indexes.get(year);
+      const entry = index && Object.prototype.hasOwnProperty.call(index.files, fileId) && index.files[fileId];
+      const cacheKey = entry?.jsonId
+        ? `PL01_PRICE_ROWS_V${PL01_PRICE_RULE_VERSION_VIEWER}:${index.fileId}:${index.updatedAt}:${fileId}:${entry.jsonId}`
+        : "";
+      return { fileId, year, entry, cacheKey, revision: index?.revision || 0 };
+    } catch (err) {
+      return { fileId };
+    }
+  });
+
+  const keys = [...new Set(files.map(({ cacheKey }) => cacheKey).filter(Boolean))];
+  let cached = {};
+  const cache = CacheService.getScriptCache();
+  if (keys.length) {
+    try {
+      cached = cache.getAll(keys);
+    } catch (err) {
+      // Cache có thể tạm thời không khả dụng.
+    }
+  }
+  const pendingJsonIds = DEV_READ_MAIN_PL01
+    ? [
+        ...new Set(
+          files.filter(({ entry, cacheKey }) => entry?.jsonId && !cached[cacheKey]).map(({ entry }) => entry.jsonId)
+        )
+      ]
+    : [];
+  const manifests = fetchPl01MainManifests_Viewer_(pendingJsonIds);
+  const cacheUpdates = {};
+  const indexUpdates = new Map();
+  let reviewedFiles;
+  const results = files.map(({ fileId, year, entry, cacheKey, revision }) => {
+    if (!entry) return { fileId, status: "unavailable" };
+    const sourceUpdatedAt = Number(entry.sourceUpdatedAt) || 0;
+    const success = (rows) => {
+      if (revision) {
+        if (!indexUpdates.has(year)) indexUpdates.set(year, { revision, files: {} });
+        indexUpdates.get(year).files[fileId] = { sourceUpdatedAt, rows };
+      }
+      return { fileId, status: "ok", rows, revision, sourceUpdatedAt };
+    };
+    if (cached[cacheKey]) {
+      try {
+        const rows = JSON.parse(decompressGzipString_Viewer_(cached[cacheKey]));
+        if (Array.isArray(rows)) return success(rows);
+      } catch (err) {
+        // Đọc lại tệp khi cache không còn hợp lệ.
+      }
+    }
+    try {
+      const text = manifests.get(entry.jsonId) || readPl01PriceManifest_Viewer_(fileId, entry.jsonId);
+      if (!text) return { fileId, status: "unavailable" };
+      const manifest = JSON.parse(decompressGzipString_Viewer_(text));
+      const rows = extractPl01PriceRows_Viewer_(manifest, fileId, entry.apStart);
+      if (!rows) return { fileId, status: "unavailable" };
+      if (DEV_READ_MAIN_PL01) {
+        if (reviewedFiles === undefined) reviewedFiles = readMainPl01PriceOcrReview_Viewer_();
+        applyPl01PriceOcrReview_Viewer_(rows, entry, reviewedFiles?.[fileId], () =>
+          Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text.trim(), Utilities.Charset.UTF_8)
+            .map((byte) => (byte & 255).toString(16).padStart(2, "0"))
+            .join("")
+        );
+      }
+      if (cacheKey) {
+        try {
+          const packed = compressGzipString_Viewer_(JSON.stringify(rows));
+          if (packed.length < 95000) cacheUpdates[cacheKey] = packed;
+        } catch (err) {
+          // Vẫn trả kết quả khi cache không ghi được.
+        }
+      }
+      return success(rows);
+    } catch (err) {
+      return { fileId, status: "unavailable" };
+    }
+  });
+  if (Object.keys(cacheUpdates).length) {
+    try {
+      cache.putAll(cacheUpdates, 180);
+    } catch (err) {
+      // Kết quả đã sẵn sàng ngay cả khi cache không ghi được.
+    }
+  }
+  savePl01PriceIndexes_Viewer_(indexUpdates, DEV_READ_MAIN_PL01);
+  return results;
 }
 
 function backfillPl01IndexFromDrive(options) {
@@ -2274,7 +4607,7 @@ function removeFileFromPl01Index_Viewer_(fileId, maHD, rawDate) {
       }
     }
 
-    const metaList = getPl01IndexMeta();
+    const metaList = getPl01IndexMeta(true);
     for (let i = 0; i < metaList.length; i++) {
       const y = metaList[i].year;
       const loaded = loadPl01IndexObj_(y);

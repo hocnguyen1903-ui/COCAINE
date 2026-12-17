@@ -16,6 +16,46 @@
     }
   },
   "display_phrases": ["các tầng"],
+  "ocr_display": {
+    "word_fixes": {
+      "phỏng": "phòng",
+      "tưởng": "tường",
+      "sản": "sàn",
+      "cảnh": "cánh",
+      "gach": "gạch",
+      "tuong": "tường"
+    },
+    "guard_phrases": [
+      "sản xuất",
+      "sản xuất lắp dựng",
+      "sản phẩm",
+      "tài sản",
+      "cảnh quan",
+      "cảnh báo",
+      "cảnh sát",
+      "ý tưởng",
+      "lý tưởng",
+      "của thép"
+    ],
+    "protected_multi_words": ["sản xuất", "sản xuất lắp dựng", "cảnh quan", "cảnh báo", "lanh tô"],
+    "confused_prefixes": ["sản", "cảnh", "tưởng", "phỏng"],
+    "accent_only_synonyms": ["tô", "sản", "phỏng", "cảnh", "tưởng"],
+    "context_fixes": [
+      { "pattern": "(^|[•:;–-]\\s*|\\bvị trí\\s+)(c[ũữ]a)(?=\\s+thép\\b)", "replace": "cửa" },
+      { "pattern": "(\\bcánh\\s+cửa\\s+)(dây)(?=\\s+\\d+\\s*mm\\b)", "replace": "dày" },
+      { "pattern": "(\\bbằng\\s+)(tắm)(?=\\s+HGF\\b)", "replace": "tấm" },
+      { "pattern": "(^|\\s)(vit)(?=\\s+liệu\\s+bên\\s+trong\\s+cánh\\b)", "replace": "vật" },
+      { "pattern": "(\\bLaminate[,\\s]+)(mau)(?=\\s+theo\\s+tiêu\\s+chuẩn\\b)", "replace": "màu" },
+      { "pattern": "(\\bngăn\\s+cháy\\s+)(ting him)(?!\\p{L})", "replace": "tầng hầm" }
+    ],
+    "price_phrase_fixes": [
+      {
+        "pattern": "(?<!\\p{L})(kinh|kính)(\\s+)(bếp|bắp|tếp)(\\s+)(ốp|op)(\\s+)(tường|tưởng|tuởng|tuong)(?!\\p{L})",
+        "words": ["kính", "bếp", "ốp", "tường"]
+      }
+    ],
+    "price_context_fixes": [{ "pattern": "(?<!\\p{L})()(kinh)(?=\\s+CL\\s*\\d)", "replace": "kính" }]
+  },
   "manual_synonyms": {
     "sxld": "sản xuất lắp dựng",
     "cclđ": "cung cấp lắp đặt",

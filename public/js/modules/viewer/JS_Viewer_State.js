@@ -671,7 +671,7 @@
     // =========================================================================
     // PL01 YEARLY SHARDED INDEX CACHE, DICTIONARY & WEIGHTED SEARCH ENGINE
     // =========================================================================
-    const PL01_DICT_STORAGE_KEY = "bcons_pl01_dictionary_v1";
+    const PL01_DICT_STORAGE_KEY = "bcons_pl01_dictionary_v2";
     const PL01_DEFAULT_SCORING = {
         weights: { structures: 40, materials: 30, locations: 30, actions: 20, specs: 20 },
         multi_structure_primary_ratio: 0.6,
@@ -694,6 +694,12 @@
         synMultiByLenUnacc: new Map(),
         maxSynLen: 1,
         protectedMultiWordsAcc: new Set(),
+        ocrWordFixes: new Map(),
+        ocrGuardPhrases: new Set(),
+        ocrMaxGuardLen: 2,
+        ocrContextFixes: [],
+        ocrPricePhraseFixes: [],
+        ocrPriceContextFixes: [],
         displayPhrases: new Map(),
         displayWords: new Set(),
         displayAliases: new Map(),
@@ -879,37 +885,97 @@
         return out;
     }
 
-    const PL01_OCR_DISPLAY_FIXES = new Map([
-        ["phỏng", "phòng"],
-        ["tưởng", "tường"],
-        ["sản", "sàn"],
-        ["cảnh", "cánh"],
-        ["gach", "gạch"],
-        ["tuong", "tường"]
-    ]);
+    function compilePl01OcrRegexRules(rawRules) {
+        if (!Array.isArray(rawRules)) return [];
+        const compiled = [];
+        for (const item of rawRules) {
+            if (!item || typeof item.pattern !== "string" || !item.pattern) continue;
+            const flags = typeof item.flags === "string" && item.flags ? item.flags : "giu";
+            const hasWords = Array.isArray(item.words) && item.words.length > 0;
+            const hasReplace = typeof item.replace === "string" && item.replace.length > 0;
+            if (!hasWords && !hasReplace) continue;
+            try {
+                compiled.push({
+                    pattern: new RegExp(item.pattern, flags),
+                    replace: hasReplace ? item.replace : "",
+                    words: hasWords ? item.words.map((w) => String(w || "")) : null
+                });
+            } catch (_err) {
+                // Bỏ qua rule regex sai cú pháp trong Dictionary.json để tránh lỗi khởi tạo từ điển
+            }
+        }
+        return compiled;
+    }
 
-    // Chỉ sửa các lỗi đã đối chiếu với bản scan, trong đúng cụm từ kỹ thuật.
-    const PL01_OCR_CONTEXT_DISPLAY_FIXES = [
-        [/(^|[•:;–-]\s*|\bvị trí\s+)(c[ũữ]a)(?=\s+thép\b)/giu, "cửa"],
-        [/(\bcánh\s+cửa\s+)(dây)(?=\s+\d+\s*mm\b)/giu, "dày"],
-        [/(\bbằng\s+)(tắm)(?=\s+HGF\b)/giu, "tấm"],
-        [/(^|\s)(vit)(?=\s+liệu\s+bên\s+trong\s+cánh\b)/giu, "vật"],
-        [/(\bLaminate[,\s]+)(mau)(?=\s+theo\s+tiêu\s+chuẩn\b)/giu, "màu"],
-        [/(\bngăn\s+cháy\s+)(ting him)(?!\p{L})/giu, "tầng hầm"]
-    ];
+    function applyPl01OcrRegexRules(text, rules) {
+        if (!text || !Array.isArray(rules) || rules.length === 0) return text;
+        let result = text;
+        for (const rule of rules) {
+            result = result.replace(rule.pattern, (match, ...args) => {
+                // Hai phần tử cuối của callback là (offset, wholeString), phần còn lại là các capture group
+                const captures = args.slice(0, -2);
+                if (rule.words) {
+                    let out = "";
+                    for (let i = 0; i < captures.length; i++) {
+                        const part = captures[i] ?? "";
+                        if (i % 2 === 0) {
+                            const target = rule.words[i / 2];
+                            out += target ? applyCaseFromOriginalWord(part, target) : part;
+                        } else {
+                            out += part;
+                        }
+                    }
+                    return out || match;
+                }
+                if (captures.length >= 2) {
+                    return (captures[0] ?? "") + applyCaseFromOriginalWord(captures[1] ?? "", rule.replace);
+                }
+                if (captures.length === 1) {
+                    return applyCaseFromOriginalWord(captures[0] ?? "", rule.replace);
+                }
+                return applyCaseFromOriginalWord(match, rule.replace);
+            });
+        }
+        return result;
+    }
 
-    const PL01_OCR_DISPLAY_GUARD_PHRASES = new Set([
-        "sản xuất",
-        "sản xuất lắp dựng",
-        "sản phẩm",
-        "tài sản",
-        "cảnh quan",
-        "cảnh báo",
-        "cảnh sát",
-        "ý tưởng",
-        "lý tưởng",
-        "của thép"
-    ]);
+    function compilePl01OcrDisplayConfig(rawConfig) {
+        const cfg = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
+        const ocrWordFixes = new Map();
+        if (cfg.word_fixes && typeof cfg.word_fixes === "object") {
+            Object.entries(cfg.word_fixes).forEach(([rawFrom, rawTo]) => {
+                if (typeof rawTo !== "string") return;
+                const fromAcc = normalizePl01AccentedStr(rawFrom);
+                const toAcc = normalizePl01AccentedStr(rawTo);
+                if (fromAcc && toAcc) ocrWordFixes.set(fromAcc, toAcc);
+            });
+        }
+
+        const normalizeSet = (rawArr) => {
+            const set = new Set();
+            if (!Array.isArray(rawArr)) return set;
+            rawArr.forEach((item) => {
+                const norm = normalizePl01AccentedStr(item);
+                if (norm) set.add(norm);
+            });
+            return set;
+        };
+
+        const ocrGuardPhrases = normalizeSet(cfg.guard_phrases);
+        const protectedMultiWords = normalizeSet(cfg.protected_multi_words);
+        const confusedPrefixes = normalizeSet(cfg.confused_prefixes);
+        const accentOnlySynonyms = normalizeSet(cfg.accent_only_synonyms);
+
+        Object.assign(PL01_DICT_STATE, {
+            ocrWordFixes,
+            ocrGuardPhrases,
+            ocrContextFixes: compilePl01OcrRegexRules(cfg.context_fixes),
+            ocrPricePhraseFixes: compilePl01OcrRegexRules(cfg.price_phrase_fixes),
+            ocrPriceContextFixes: compilePl01OcrRegexRules(cfg.price_context_fixes)
+        });
+
+        return { protectedMultiWords, confusedPrefixes, accentOnlySynonyms };
+    }
 
     function applyCaseFromOriginalWord(origWord, replacementLower) {
         if (!origWord || !replacementLower) return origWord || "";
@@ -922,11 +988,11 @@
         return replacementLower;
     }
 
-    function compilePl01DisplayDictionary(phrases, synonyms) {
+    function compilePl01DisplayDictionary(phrases, synonyms, guardPhrases) {
         const displayPhrases = new Map();
         const displayWords = new Set();
         let maxDisplayPhraseLen = 1;
-        for (const phrase of [...phrases, ...PL01_OCR_DISPLAY_GUARD_PHRASES]) {
+        for (const phrase of [...phrases, ...(guardPhrases || [])]) {
             const accented = normalizePl01AccentedStr(phrase);
             const plain = stripPl01Accents(accented);
             if (!/^[a-z]+(?: [a-z]+)*$/.test(plain)) continue;
@@ -1028,40 +1094,44 @@
         if (wordPartIdx.length === 0) return str;
 
         const protectedWordPositions = new Set();
+        const guardSet = PL01_DICT_STATE.ocrGuardPhrases;
         const protectedSet = PL01_DICT_STATE.protectedMultiWordsAcc;
+        const maxGuardCheckLen = Math.max(2, PL01_DICT_STATE.ocrMaxGuardLen || 2);
         for (let wi = 0; wi < wordAcc.length; wi++) {
-            const maxLen = Math.min(4, wordAcc.length - wi);
+            const maxLen = Math.min(maxGuardCheckLen, wordAcc.length - wi);
             for (let len = maxLen; len >= 2; len--) {
                 const phrase = wordAcc.slice(wi, wi + len).join(" ");
-                if (PL01_OCR_DISPLAY_GUARD_PHRASES.has(phrase) || (protectedSet && protectedSet.has(phrase))) {
+                if ((guardSet && guardSet.has(phrase)) || (protectedSet && protectedSet.has(phrase))) {
                     for (let k = wi; k < wi + len; k++) protectedWordPositions.add(k);
                     break;
                 }
             }
         }
 
-        if (IS_LOCAL_DEV) restorePl01DisplayAccents(parts, wordPartIdx, wordAcc, protectedWordPositions);
-        for (let wi = 0; wi < wordPartIdx.length; wi++) {
-            if (protectedWordPositions.has(wi)) continue;
-            const fixed = PL01_OCR_DISPLAY_FIXES.get(wordAcc[wi]);
-            if (fixed) {
-                const pIdx = wordPartIdx[wi];
-                parts[pIdx] = applyCaseFromOriginalWord(parts[pIdx], fixed);
+        restorePl01DisplayAccents(parts, wordPartIdx, wordAcc, protectedWordPositions);
+        const wordFixes = PL01_DICT_STATE.ocrWordFixes;
+        if (wordFixes && wordFixes.size > 0) {
+            for (let wi = 0; wi < wordPartIdx.length; wi++) {
+                if (protectedWordPositions.has(wi)) continue;
+                const fixed = wordFixes.get(wordAcc[wi]);
+                if (fixed) {
+                    const pIdx = wordPartIdx[wi];
+                    parts[pIdx] = applyCaseFromOriginalWord(parts[pIdx], fixed);
+                }
             }
         }
-        let display = parts.join("");
-        for (const [pattern, correction] of PL01_OCR_CONTEXT_DISPLAY_FIXES) {
-            display = display.replace(
-                pattern,
-                (_match, prefix, word) => prefix + applyCaseFromOriginalWord(word, correction)
-            );
-        }
-        return display;
+        return applyPl01OcrRegexRules(parts.join(""), PL01_DICT_STATE.ocrContextFixes);
+    }
+
+    function formatPl01PriceName(rawName) {
+        const fixedDisplay = fixPl01OcrDisplayText(rawName);
+        const afterPhrases = applyPl01OcrRegexRules(fixedDisplay, PL01_DICT_STATE.ocrPricePhraseFixes);
+        return applyPl01OcrRegexRules(afterPhrases, PL01_DICT_STATE.ocrPriceContextFixes);
     }
 
     function formatPl01DropdownText(group) {
         const context = fixPl01OcrDisplayText(group.bestContextLine);
-        if (IS_LOCAL_DEV && group.matchedRanges?.length && context.length === group.bestContextLine.length) {
+        if (group.matchedRanges?.length && context.length === group.bestContextLine.length) {
             const start = group.matchedRanges[0][0];
             const end = group.matchedRanges[group.matchedRanges.length - 1][1];
             if (group.bestContextLine.slice(start, end) === group.keyText) {
@@ -1101,11 +1171,12 @@
             }
         };
 
+        const ocrConfig = compilePl01OcrDisplayConfig(dictJson.ocr_display);
         const synByLenAcc = new Map();
         const synByLenUnacc = new Map();
         const synMultiByLenAcc = new Map();
         const synMultiByLenUnacc = new Map();
-        const ocrAccentOnlySingle = new Set(["tô", "sản", "phỏng", "cảnh", "tưởng"]);
+        const ocrAccentOnlySingle = ocrConfig.accentOnlySynonyms;
         let maxSynLen = 1;
         const rawSyns = dictJson.manual_synonyms || {};
         const parseSynTargetWords = (rawTarget) => {
@@ -1177,8 +1248,8 @@
         PL01_DICT_STATE.synMultiByLenUnacc = synMultiByLenUnacc;
         PL01_DICT_STATE.maxSynLen = maxSynLen;
 
-        // Thu thập các cụm đa từ dễ bị từ đơn vá lỗi OCR / đồng nghĩa làm hỏng (vd: "sản": "sàn" làm hỏng "sản xuất", "tô": "trát" làm hỏng "lanh tô")
-        const protectedMulti = new Set(["sản xuất", "sản xuất lắp dựng", "cảnh quan", "cảnh báo", "lanh tô"]);
+        // Thu thập các cụm đa từ dễ bị từ đơn vá lỗi OCR / đồng nghĩa làm hỏng dựa theo cấu hình ocr_display trong Dictionary.json
+        const protectedMulti = new Set(ocrConfig.protectedMultiWords);
         const ae = dictJson.auto_extracted || {};
         const allRawLists = [
             ...(Array.isArray(ae.structures) ? ae.structures : []),
@@ -1186,11 +1257,9 @@
             ...(Array.isArray(ae.locations) ? ae.locations : []),
             ...(Array.isArray(ae.actions) ? ae.actions : [])
         ];
-        if (IS_LOCAL_DEV) {
-            const displayPhrases = Array.isArray(dictJson.display_phrases) ? dictJson.display_phrases : [];
-            compilePl01DisplayDictionary([...allRawLists, ...displayPhrases], rawSyns);
-        }
-        const ocrConfusedPrefixes = new Set(["sản", "cảnh", "tưởng", "phỏng"]);
+        const displayPhrases = Array.isArray(dictJson.display_phrases) ? dictJson.display_phrases : [];
+        compilePl01DisplayDictionary([...allRawLists, ...displayPhrases], rawSyns, PL01_DICT_STATE.ocrGuardPhrases);
+        const ocrConfusedPrefixes = ocrConfig.confusedPrefixes;
         allRawLists.forEach((phrase) => {
             const norm = normalizePl01AccentedStr(phrase);
             if (!norm) return;
@@ -1199,6 +1268,12 @@
                 protectedMulti.add(parts.join(" "));
             }
         });
+        let maxGuardLen = 2;
+        for (const phrase of [...PL01_DICT_STATE.ocrGuardPhrases, ...protectedMulti]) {
+            const len = phrase.split(" ").filter(Boolean).length;
+            if (len > maxGuardLen) maxGuardLen = len;
+        }
+        PL01_DICT_STATE.ocrMaxGuardLen = maxGuardLen;
         PL01_DICT_STATE.protectedMultiWordsAcc = protectedMulti;
 
         const dictByLenAcc = new Map();
@@ -1368,7 +1443,7 @@
             });
     }
 
-    function saveLocalPl01Index(year, updatedAt, indexObj) {
+    function saveLocalPl01Index(year, updatedAt, indexObj, fileId) {
         return openDB()
             .then(function (db) {
                 return new Promise(function (resolve) {
@@ -1381,6 +1456,7 @@
                     };
                     tx.objectStore(PL01_INDEX_STORE).put({
                         year: String(year),
+                        fileId: fileId || "",
                         updatedAt: Number(updatedAt) || Date.now(),
                         indexObj: indexObj
                     });
@@ -1543,10 +1619,10 @@
                 localRows.forEach((row) => {
                     if (row && row.year && row.indexObj) {
                         localByYear.set(String(row.year), row);
-                        PL01_INDEX_STATE.years[String(row.year)] = row.indexObj;
+                        if (!IS_LOCAL_DEV) PL01_INDEX_STATE.years[String(row.year)] = row.indexObj;
                     }
                 });
-                if (localRows.length > 0) rebuildPl01MemoryMaps();
+                if (!IS_LOCAL_DEV && localRows.length > 0) rebuildPl01MemoryMaps();
 
                 const metaList = await callBackend("getPl01IndexMeta");
                 if (!Array.isArray(metaList)) return false;
@@ -1569,16 +1645,31 @@
                     const y = String(meta.year);
                     const cached = localByYear.get(y);
 
-                    const isStale = forceRefresh || !cached || Number(meta.updatedAt) !== Number(cached.updatedAt);
+                    const isStale =
+                        forceRefresh ||
+                        !cached ||
+                        Number(meta.updatedAt) !== Number(cached.updatedAt) ||
+                        (IS_LOCAL_DEV && cached.fileId !== meta.fileId);
 
-                    if (!isStale) continue;
+                    if (!isStale) {
+                        if (PL01_INDEX_STATE.years[y] !== cached.indexObj) {
+                            PL01_INDEX_STATE.years[y] = cached.indexObj;
+                            anyUpdated = true;
+                        }
+                        continue;
+                    }
+
+                    if (IS_LOCAL_DEV && cached?.fileId !== meta.fileId && PL01_INDEX_STATE.years[y]) {
+                        delete PL01_INDEX_STATE.years[y];
+                        anyUpdated = true;
+                    }
 
                     const shardRes = await callBackend("getPl01IndexByYear", y);
                     if (shardRes && shardRes.found && shardRes.data) {
                         const parsedObj = await decompressManifest(shardRes.data);
                         if (parsedObj && parsedObj.files) {
                             PL01_INDEX_STATE.years[y] = parsedObj;
-                            await saveLocalPl01Index(y, shardRes.updatedAt || meta.updatedAt, parsedObj);
+                            await saveLocalPl01Index(y, shardRes.updatedAt || meta.updatedAt, parsedObj, meta.fileId);
                             anyUpdated = true;
                         }
                     }
@@ -2791,7 +2882,7 @@
         return primary ? [primary, ...secondaryList] : secondaryList;
     }
 
-    function matchSinglePl01Record(record, rawQuery) {
+    function matchSinglePl01Record(record, rawQuery, onLineMatch) {
         const rawTrimmed = String(rawQuery || "").trim();
         if (!rawTrimmed) return null;
         const hasRawQuotes = /"[^"]+"/.test(rawTrimmed);
@@ -2915,9 +3006,10 @@
                         );
                     if (!overlaps) {
                         keptLineCands.push(cand);
-                        rawMatches.push(cand);
+                        if (!onLineMatch) rawMatches.push(cand);
                     }
                 }
+                if (onLineMatch && keptLineCands.length > 0) onLineMatch(block, keptLineCands[0]);
             }
         }
 
@@ -3372,7 +3464,32 @@
         sync: syncPl01Indexes,
         clearLocal: clearLocalPl01Indexes,
         matchContract: matchSinglePl01Record,
+        matchPriceRows(rows, queries) {
+            const pages = new Map();
+            const matches = new Map();
+            rows.forEach((row) => {
+                if (!pages.has(row.page)) pages.set(row.page, { pageNum: row.page, lines: [] });
+                pages.get(row.page).lines.push({ raw: row.name, row });
+            });
+            const record = { pages: Array.from(pages.values()) };
+            queries.forEach((query) => {
+                matchSinglePl01Record(record, query, ({ row }, match) => {
+                    const previous = matches.get(row);
+                    if (
+                        match.pct >= 75 &&
+                        (!previous ||
+                            match.pct > previous.pct ||
+                            (match.pct === previous.pct && match.score > previous.score))
+                    ) {
+                        matches.set(row, match);
+                    }
+                });
+            });
+            return Array.from(matches, ([row, { pct, matchedRanges }]) => ({ ...row, pct, matchedRanges }));
+        },
         formatDropdownText: formatPl01DropdownText,
+        formatPriceName: formatPl01PriceName,
+        decodeShard: decompressManifest,
         audit: auditPl01IndexQuality,
         normalize: normalizePl01SearchStr,
         normalizeAccented: normalizePl01AccentedStr
