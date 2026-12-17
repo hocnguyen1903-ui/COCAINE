@@ -19,16 +19,20 @@ Nếu đã có quyền đọc `D:/Projects/AGENTS.md` và nội dung chưa đư�
   - `API_HopDong.js`: export contract (`HDTCXD`) and bid result notice (`TBKQTT`) as Google Docs.
   - `API_PhuLuc.js`: export appendix (`PLHD`), edit/delete rows in `SO HDTCXD BCONS - NTP`, `exportToNewSpreadsheet_PL`, scan PDF upload/delete/overwrite.
   - `API_Supabase.js`: cầu nối GAS ↔ Supabase (`callSupabaseRest_`, `callEdgeFunction_`, `testSupabaseConnection`).
-  - `API_Viewer.js`: digitized JSON cache (`[Số hóa] *.json`), Vision OCR batch, GZIP search index `Index_PL01_<YEAR>.json`.
+  - `API_Viewer.js`: digitized JSON cache (`[Số hóa] *.json`), Vision OCR batch, index tìm kiếm `Index_PL01_<YEAR>.json` và index đơn giá riêng theo phiên bản bộ đọc.
 - `public/js/core/`: `JS_Variables.js` (globals, state, API URL), `JS_Utils.js` (format, toast, tooltip, keyboard nav), `JS_Core_API.js` (fetch wrapper, token).
 - `public/js/modules/`
   - `tab_hd/JS_Tab_HD.js` (`CONTRACT`)
   - `tab_pl/JS_Tab_PL_{Core,Actions,Files}.js` (`EXTENSIONS`: list, context menu, handover, scan files)
+  - `tab_pl/JS_Tab_PL_Prices.js`: tổng hợp đơn giá PL01 trong dashboard Phụ lục hợp đồng.
   - `tab_tb/JS_Tab_TB.js` (`NOTICES`)
   - `drawing/JS_Drawing_{State,Mindmap,Upload,Tasks}.js` (`DRAWING`)
   - `viewer/JS_Viewer_{State,Search,Pipeline,UI}.js`: PDF reader, invisible text layer, AI search, PL01 page jump.
 - `public/css/`: `core/` (`CSS_Base`, `CSS_Forms`, `CSS_Components`, `CSS_Theme_Light`), `modules/` (`CSS_Tab_PL`, `CSS_Viewer`, `CSS_Drawing`).
 - `gdp.js`, `release.js`, `sync.js`: deploy GAS DEV cùng bộ tính đóng gói từ Edge Functions, release (`npm run release`), và sync (`npm run sync`).
+- `scripts/build-pl01-price-index.cjs`: kiểm tra JSON OCR và dựng index đơn giá theo năm bằng bộ đọc của backend.
+- `scripts/audit-pl01-price-coverage.cjs`: rà ngược hàng có đơn vị, đơn giá và thành tiền từ dữ liệu OCR, rồi đối chiếu với index đơn giá.
+- `HANDOFF.md`: tài liệu bàn giao tiến độ, quyết định kỹ thuật và công việc còn lại giữa các AI Agent.
 - `docs/SUPABASE_MIGRATION_PLAN.md`: lộ trình chuyển 8 sheet ẩn sang Supabase (Postgres + Edge Functions), gồm checklist làm tay và 5 phase triển khai.
 - `supabase/`: `deploy.js`, Edge Functions (`health`, `calc-contracts-summary`, `calc-tbkqtt`, `calc-hdtcxd`, `calc-plhd`, `_shared/`) và migrations (`0001_init_core_tables.sql`, `0002_seed_bcons_signers.sql`).
 - `.agents/`: Antigravity lifecycle hooks (`hooks.json`, `format-hook.js`, `post-edit-hook.js`, `backup-hook.js`, `safety-hook.js`, `session-start-hook.js`, `stop-verify-hook.js`, `hook-utils.js`).
@@ -48,7 +52,19 @@ Nếu đã có quyền đọc `D:/Projects/AGENTS.md` và nội dung chưa đư�
 ## 5. Commands
 
 - **Frontend:** open `index.html` with VS Code Live Server (or GitHub Pages).
+- **Dựng index đơn giá:** `node scripts/build-pl01-price-index.cjs <thư mục index #> <thư mục hồ sơ hoặc danh sách JSON OCR> <thư mục kết quả> [--main-test [tệp đối chiếu OCR]]`. Dùng thư mục hồ sơ để tự tìm JSON OCR trong các thư mục con. Nếu dùng danh sách, ghi một đường dẫn JSON OCR mỗi dòng. Khi dựng lại index DEV đọc MAIN, thêm đường dẫn đến tệp trong `PL01_MAIN_PRICE_OCR_REVIEW_FILE_VIEWER` ở thư mục index DEV để giữ các giá đã đối chiếu. Chỉ áp dụng các dòng đối chiếu có JSON OCR gốc trùng phiên bản.
+- **Đối soát đơn giá:** Mỗi lần dựng index xuất `PL01_Price_Audit.json` trong cùng thư mục kết quả. Xem `missingFromPriceIndex` để ưu tiên ứng viên có đủ số liệu và nằm đúng vị trí cột, `priceColumnsToReview` để kiểm tra các ca chưa xác định được cột, `unverifiedPrices` để đọc lại ô OCR, `namesToReview` để kiểm tra tên công tác và `pagesToReview` cho trang thiếu bằng chứng. Báo cáo lưu trang PDF và tọa độ ô nếu xác định được. Các ứng viên trong báo cáo cần được đối chiếu trước khi xác nhận giá.
+- **Đối soát đơn vị PL01.** Dùng ô ĐVT thuộc cùng hàng với khối lượng, đơn giá và thành tiền. Chỉ tách chữ hoặc số OCR lẫn vào ô khi tọa độ cho thấy ký tự chồng lấn hoặc thuộc ô kế bên. Giữ hệ số in trong ĐVT như `100 m2` và phân biệt các đơn vị như `hố` với `hộ`. Khi lưu bản số hóa, thông báo các trang PDF có ứng viên cần đối chiếu ĐVT hoặc đơn giá. Trong `unverifiedPrices`, `missingUnit` là chưa đọc được ô ĐVT, `unrecognizedUnit` là OCR có chữ nhưng chưa xác định được đơn vị, và `unverifiedPrice` là đã đọc được đơn vị nhưng chưa xác nhận giá. Dùng PDF gốc để xác minh ca mơ hồ và ghi kết quả vào tệp đối chiếu gắn với JSON OCR gốc.
+- **Quét lại vùng PL01.** Dùng `reviewBox` trong báo cáo khi đã xác định được biên hàng và bốn cột. Xác nhận theo đúng ô in trên PDF, giữ ký hiệu kỹ thuật trong `workContent` khi hai dòng có cùng tên OCR và giá. Phụ lục giảm trừ dùng đơn giá in dương khi khối lượng và thành tiền đều âm và đối chiếu được phép nhân. Khi OCR ghép ghi chú số người vào thành tiền, chỉ đọc phần tiền nếu ký hiệu tiền là token riêng và phép nhân cùng hàng khớp.
+- **Khôi phục cột PL01.** Khi OCR mất tiêu đề hoặc ghép cột, chỉ khôi phục vị trí ĐVT, khối lượng và thành tiền nếu nhiều hàng cùng ủng hộ vị trí đó qua nội dung ô và phép nhân. Khi tách ĐVT khỏi khối lượng, vách chia phải nằm trong khoảng trống chung của nhiều hàng. Từng dòng vẫn cần đủ đơn vị và phép đối chiếu riêng trước khi ghi vào chỉ mục giá.
+- **Đọc lại token OCR theo cột PL01.** Khi nhiều hàng xác nhận cùng vị trí cột, dùng tọa độ từng token để đọc lại các ô bị OCR gom nhầm. Chỉ xác nhận giá cho dòng đã nhận diện được tên công việc và vị trí ô giá, có đủ ĐVT và phép nhân khớp ngay trên hàng đó. Kiểm tra ngữ cảnh hàng để tránh lấy ghi chú và thông số kỹ thuật làm công việc.
+- **Giữ hệ số và tọa độ khi đối chiếu đơn giá PL01.** Giữ hệ số in trong ĐVT, kể cả `10 m`. Nếu OCR làm mất dấu phân nhóm trong thành tiền, chỉ dùng chuỗi giữ nguyên mọi chữ số để đối chiếu phép nhân. Kết quả OCR theo ô có thể lưu tọa độ ô giá để phân biệt các dòng trùng nội dung và giá trên cùng một trang.
+- **Tiêu đề cột xuống dòng trong BOQ.** Khi bảng có một cột Đơn giá được ghi rõ, có thể khôi phục nhãn cột từ các dòng tiêu đề liền kề nếu kiểu dữ liệu lặp lại ở nhiều hàng. Lượt đọc này giữ các giá đã xác nhận, dùng cột nội dung công việc, bỏ qua phần diễn giải kỹ thuật và chỉ bổ sung giá khi gắn được với đúng hàng công việc cùng phép đối chiếu số liệu.
+- **Theo dõi chất lượng PL01.** `reviewMetrics.pendingPercent` là tỷ lệ ứng viên đã đọc ra giá nhưng còn cần đối chiếu trên tổng số dòng giá đã xác nhận và các ứng viên ấy. Rà thêm `missingFromPriceIndex` để tìm trường hợp có bằng chứng trong OCR mà index bỏ sót. Khi so sánh trước và sau, kiểm tra số dòng giá đã xác nhận có bị mất và chạy trên cùng tập hồ sơ.
+- **Kiểm tra ba cột PL01.** Báo cáo `tableWorkContentToReview`, `tablePricesToReview` và `tablePagesToReview` lưu các ca cần kiểm tra nội dung công việc, ĐVT hoặc đơn giá theo vị trí cột. Để xác nhận chênh lệch, mở PDF gốc ở hàng đã ghi trong báo cáo. Khối lượng và thành tiền làm bằng chứng đối chiếu giá. Khi OCR tách hệ số khỏi ký hiệu ĐVT, chỉ ghép nếu chúng sát nhau trên cùng hàng trong ô ĐVT.
+- **Đối chiếu bố cục trang PL01.** Chỉ mượn ranh giới cột của trang liền kề cùng kích thước và góc xoay khi đọc lại khớp ít nhất ba dòng khác nhau đã xác nhận trên trang đang xét. Lệnh dựng index DEV có thể nhận thêm `--table-layouts <tệp bố cục>` để đối chiếu ranh giới từ lưới PDF gốc. Bố cục gắn với đúng bản JSON OCR, cần có các dòng chứng minh trên trang. Chỉ bổ sung dòng giá chưa có trong index từ hàng PDF xác định được STT, toàn bộ ô tên công việc và các ô số khớp phép nhân.
 - **Deploy backend (DEV):** `node gdp.js` với Node.js 22.13 trở lên. Script đóng gói bộ tính vào thư mục tạm và cập nhật GAS DEV nếu mã thay đổi. Khi dev có sửa `backend/`, tự động chạy lệnh này để test, không cần hỏi.
+- **Dữ liệu thử PL01:** `DEV_PL01_DATA_SOURCE` trong `backend/Code.js` đang là `MAIN`. DEV đọc danh sách hợp đồng và BOQ từ MAIN, các tác vụ ghi vẫn dùng TEST. Chỉ chuyển lại `TEST` khi người dùng yêu cầu.
 - **Deploy Supabase Edge Functions:** `npm run deploy:sb` (hoặc `npm run deploy:sb -- <fn-name>` để deploy 1 hàm; thêm `--yes` khi chạy non-interactive).
 - **Release `dev` → `main`:** `npm run release` / `npm run rl` (tự chạy trong Terminal; merge `dev` sang `main`, giữ cấu hình Prod, deploy GAS `MAIN`, push GitHub `origin/main` và quay lại `dev`; `rl` tự xác nhận `-y`).
 - **Sync giữa các máy:** `npm run sync` / `npm run sy` (tự chạy trong Terminal; đẩy `origin/dev` khi rời máy hoặc kéo `origin/dev` + fast-forward `main` khi sang máy khác; `sy` tự commit nhanh với `-y`; `npm run sr` chạy gộp `sy` rồi `rl`).
@@ -64,4 +80,4 @@ Nếu đã có quyền đọc `D:/Projects/AGENTS.md` và nội dung chưa đư�
 - **Script load order in `index.html` (keep when editing):**
   1. CDN: `flatpickr` → `pdf.min.js` → `pdf-lib.min.js` → `ably.min-2.js`
   2. Core: `JS_Variables.js` (first) → `JS_Utils.js` → `JS_Core_API.js`
-  3. Modules: `tab_hd` → `tab_pl` (Core → Actions → Files) → `tab_tb` → `drawing` (State → Mindmap → Upload → Tasks) → `viewer` (State → Search → Pipeline → UI)
+  3. Modules: `tab_hd` → `tab_pl` (Core → Actions → Files → Prices) → `tab_tb` → `drawing` (State → Mindmap → Upload → Tasks) → `viewer` (State → Search → Pipeline → UI)

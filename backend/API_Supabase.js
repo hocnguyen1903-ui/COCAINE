@@ -36,8 +36,8 @@ function isSupabaseCalcEnabled_() {
   return Boolean(cfg.useCalc && cfg.edgeBaseUrl && cfg.internalApiKey);
 }
 
-function readDevCalculationRanges_(ranges, valueRenderOption) {
-  const result = Sheets.Spreadsheets.Values.batchGet(SHEET_ID, {
+function readDevCalculationRanges_(ranges, valueRenderOption, sheetId = SHEET_ID) {
+  const result = Sheets.Spreadsheets.Values.batchGet(sheetId, {
     ranges: ranges,
     valueRenderOption: valueRenderOption,
     dateTimeRenderOption: "FORMATTED_STRING"
@@ -45,7 +45,7 @@ function readDevCalculationRanges_(ranges, valueRenderOption) {
   return (result.valueRanges || []).map((range) => range.values || []);
 }
 
-function calculateInDev_Backend_(fnName, payload) {
+function calculateInDev_Backend_(fnName, payload, listSheetId = SHEET_ID) {
   // gdp.js đóng gói các hàm tính dùng chung khi deploy DEV.
   if (typeof KEN_DEV_CALCULATORS === "undefined") throw new Error("DEV chưa được deploy kèm bộ tính toán.");
   const calculators = KEN_DEV_CALCULATORS;
@@ -55,7 +55,11 @@ function calculateInDev_Backend_(fnName, payload) {
       const isExport = input.mode === "export";
       const ranges = ["SO HDTCXD BCONS - NTP!B4:S"];
       if (isExport) ranges.push("DATABCONS!A3:B");
-      const [contracts = [], projects = []] = readDevCalculationRanges_(ranges, "UNFORMATTED_VALUE");
+      const [contracts = [], projects = []] = readDevCalculationRanges_(
+        ranges,
+        "UNFORMATTED_VALUE",
+        isExport ? SHEET_ID : listSheetId
+      );
       const { buildSummaryRows, buildField0List, buildExportPayload } = calculators.summary;
       const rows = buildSummaryRows(contracts);
       if (isExport) {

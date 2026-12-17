@@ -1,6 +1,9 @@
 const PROD_SHEET_ID = "1y73SqPevgBN7s0_uhUhYQoGD1OXDbDgvHHXbLQD1EH0";
 const DEV_SCRIPT_ID = "1y--mhtap792H4Pm07uPJJEFKja4IM7R9vmVIf0RoBc1BcWqTjyaMWtqy";
 const IS_DEV_BACKEND = ScriptApp.getScriptId() === DEV_SCRIPT_ID;
+// DEV tạm đọc BOQ MAIN để kiểm thử. Giữ cấu hình này đến khi chuyển lại TEST.
+const DEV_PL01_DATA_SOURCE = "MAIN";
+const DEV_READ_MAIN_PL01 = IS_DEV_BACKEND && DEV_PL01_DATA_SOURCE === "MAIN";
 const SHEET_ID = IS_DEV_BACKEND ? "15EZK7puKwaJWbiN0ll5GinFHTYJQl_7H61Ib0ZL9liM" : PROD_SHEET_ID;
 const SHEET_NAME_TBKQ = "TBKQTT";
 const SHEET_NAME_SO_TB = "SO THONG BAO";
@@ -911,7 +914,11 @@ function getSystemData(token) {
 
   // 5. LẤY DATA PHỤ LỤC (Supabase Edge Function hoặc BẢNG X) - fallback Cột C hoặc Cột D
   const field0PL = useSbCalc
-    ? (callEdgeFunction_("calc-contracts-summary", { mode: "list" }) || {}).field0 || []
+    ? (
+        (DEV_READ_MAIN_PL01
+          ? calculateInDev_Backend_("calc-contracts-summary", { mode: "list" }, PROD_SHEET_ID)
+          : callEdgeFunction_("calc-contracts-summary", { mode: "list" })) || {}
+      ).field0 || []
     : dataX
         .map((r) => {
           const valA = (r[0] || "").toString().trim();
@@ -946,7 +953,7 @@ function getSystemData(token) {
 
   return {
     hd: { project: projectHD, pack: packHD, warranty: warrantyHD, contractor: contractorHD },
-    pl: { field0: field0PL },
+    pl: { field0: field0PL, dataSource: DEV_READ_MAIN_PL01 || !IS_DEV_BACKEND ? "MAIN" : "TEST" },
     locations: locationsList,
     pendingUsers: pendingUsers,
     currentUserRole: GLOBAL_STAFF_ROLE ? GLOBAL_STAFF_ROLE.toUpperCase().trim() : "USER",
@@ -1088,6 +1095,8 @@ function doPost(e) {
     getPdfOverwriteSession_Backend: () => getPdfOverwriteSession_Backend(payload?.[0], payload?.[1], payload?.[2]),
     getPl01IndexMeta: () => getPl01IndexMeta(),
     getPl01IndexByYear: () => getPl01IndexByYear(Array.isArray(payload) ? payload[0] : payload?.year || payload),
+    getPl01PriceIndex: () => getPl01PriceIndex_Viewer_(payload),
+    getPl01PriceRows: () => getPl01PriceRows_Viewer_(payload?.files),
     backfillPl01IndexFromDrive: () => {
       if (GLOBAL_STAFF_ROLE !== "ADMIN") {
         throw new Error("BẢO MẬT: Chỉ ADMIN mới có quyền chạy Backfill Index!");
