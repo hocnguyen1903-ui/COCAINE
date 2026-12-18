@@ -43,8 +43,10 @@ function readTableHeaders(lines, pageWidth, parser) {
     cells.map((cell) => ({ text: cell.text, x: cell.left, xEnd: cell.right, items: cell.tokens }))
   );
   const headerLines = cellLines.slice(0, 23);
-  const headerIndex = headerLines.findIndex((cells) => parser.isTableHeaderLine_Viewer_(cells));
-  const layout = parser.findPl01TotalPriceLayout_Viewer_(headerLines, headerIndex, pageWidth);
+  const singleLineIndex = headerLines.findIndex((cells) => parser.isTableHeaderLine_Viewer_(cells));
+  const groupedHeader = singleLineIndex < 0 ? parser.findPl01GroupedPriceHeader_Viewer_(cellLines, pageWidth) : null;
+  const headerIndex = groupedHeader?.index ?? singleLineIndex;
+  const layout = groupedHeader?.layout ?? parser.findPl01TotalPriceLayout_Viewer_(headerLines, headerIndex, pageWidth);
   if (!layout) return null;
   const headerPrice = layout.headers.find(([role]) => role === "price")?.[2] || [];
   const headerAmount = layout.headers.find(([role, label]) => role === "total" && label === "thanh tien")?.[2] || [];
@@ -79,8 +81,8 @@ function readTableColumnBounds(table, width, parser) {
   const required = Object.values(ref);
   if (required.some((column) => !column) || new Set(required).size !== required.length) return null;
   if (
-    work.boundRight > Math.min(ref.unit.boundLeft, ref.quantity.boundLeft) ||
-    Math.max(ref.unit.boundRight, ref.quantity.boundRight) > ref.price.boundLeft ||
+    work.boundRight > ref.quantity.boundLeft ||
+    ref.quantity.boundRight > ref.price.boundLeft ||
     ref.price.boundRight > ref.total.boundLeft
   )
     return null;
@@ -95,14 +97,15 @@ function readAnchoredTableRows(lines, table, parser) {
   const normalize = (text) => parser.removeDiacriticsLower_Viewer_(text);
   const excluded = (text) =>
     /^(?:[-–—]\s*)?(?:(?:da |khong )?bao gom|khong tinh|khong ap dung)\b/.test(normalize(text));
-  return lines.slice(table.firstDataLine).flatMap(({ line }) => {
+  return lines.slice(table.firstDataLine).flatMap(({ line, rowBounds }) => {
     const items = Object.fromEntries(
-      Object.entries(table.bounds).map(([role, [left, right]]) => [
-        role,
-        line
-          .filter((token) => !/^[|│]+$/u.test(token.str) && token.x >= left - 0.5 && token.x + token.w <= right + 0.5)
-          .sort((a, b) => a.x - b.x)
-      ])
+      Object.entries(table.bounds).map(([role, [left, right]]) => {
+        const tokens = line.filter(
+          (token) => !/^[|│]+$/u.test(token.str) && token.x >= left - 0.5 && token.x + token.w <= right + 0.5
+        );
+        const textLines = rowBounds ? parser.groupItemsIntoHorizontalLines_Viewer_(tokens) : [tokens];
+        return [role, textLines.flatMap((textLine) => textLine.sort((a, b) => a.x - b.x))];
+      })
     );
     const cells = Object.fromEntries(
       Object.entries(items).map(([role, tokens]) => [role, tokens.map((token) => token.str).join(" ")])
@@ -124,7 +127,7 @@ function readAnchoredTableRows(lines, table, parser) {
           );
     const amount = printed ?? (pairs.length === 1 ? reading : null);
     const centerY = (items.price[0] || items.quantity[0] || items.total[0]).midY;
-    const box = { centerY, columns: table.bounds };
+    const box = { centerY, columns: table.bounds, ...rowBounds };
     const result = { name, unit, amount, source: cells, box };
     if (excluded(cells.price) || excluded(cells.total))
       return hasUnit && name ? [{ ...result, reason: "includedOrExcluded" }] : [];
@@ -251,10 +254,14 @@ function createPl01PriceAudit(parser) {
     missingFromPriceIndex: [],
     priceColumnsToReview: [],
     unverifiedPrices: [],
+    rowsWithoutComparableUnit: [],
+    excludedWithoutQuantity: [],
+    excludedFromComparison: [],
     namesToReview: [],
     tablePricesToReview: [],
     tableWorkContentToReview: [],
     tablePagesToReview: [],
+    sourceContractsToReview: [],
     tablePagesRecoveredFromAdjacentLayout: [],
     tablePagesRecoveredFromPrintedGrid: [],
     tablePagesWithoutPricedRows: [],
@@ -353,8 +360,38 @@ function createPl01PriceAudit(parser) {
       ...token,
       x: token.x - evidence.drift * (token.midY - evidence.originY)
     }));
-    const projected = parser.groupItemsIntoHorizontalLines_Viewer_(projectedTokens).map((line) => ({ line }));
-    const table = { bounds, firstDataLine: evidence.firstDataLine };
+    const physical = evidence.physicalRows;
+    let table = { bounds, firstDataLine: evidence.firstDataLine };
+    let projected;
+    if (physical) {
+      const { edges, originX, drift } = physical;
+      if (
+        !Array.isArray(edges) ||
+        edges.length < 2 ||
+        edges.some(
+          (edge, index) =>
+            !Number.isFinite(edge) || edge < 0 || edge > current.height || (index > 0 && edge - edges[index - 1] < 4)
+        ) ||
+        !Number.isFinite(originX) ||
+        originX < 0 ||
+        originX > current.width ||
+        !Number.isFinite(drift) ||
+        Math.abs(drift) > 0.03
+      )
+        return null;
+      const tokens = projectedTokens.map((token, index) => ({
+        ...token,
+        midY: token.midY - drift * (current.tokens[index].x + token.w / 2 - originX)
+      }));
+      // Gom đủ chữ trong ô giữa hai đường kẻ ngang của bảng.
+      projected = edges.slice(1).map((bottom, index) => {
+        const top = edges[index];
+        return { rowBounds: { top, bottom }, line: tokens.filter((token) => token.midY > top && token.midY < bottom) };
+      });
+      table = { bounds, firstDataLine: 0 };
+    } else {
+      projected = parser.groupItemsIntoHorizontalLines_Viewer_(projectedTokens).map((line) => ({ line }));
+    }
     const rows = readAnchoredTableRows(projected, table, parser);
     const proofs = rows.filter((row) => row.reason === "reconciled");
     const indexed = new Set(verified.map((row) => signature(row.workContent || row.name, row.unit, row.amount)));
@@ -420,7 +457,13 @@ function createPl01PriceAudit(parser) {
         const [indexed] = indexedNames;
         report.tablePricesToReview.push({
           ...entry,
-          reason: indexed.amount === row.amount ? "indexedUnitDiffers" : "indexedPriceDiffers",
+          // Tên và ô số có thể lệch qua hàng kế bên khi chỉ ghép theo dòng chữ OCR.
+          reason:
+            !Number.isFinite(row.box.top) || !Number.isFinite(row.box.bottom)
+              ? "rowAlignmentNeedsReview"
+              : indexed.amount === row.amount
+                ? "indexedUnitDiffers"
+                : "indexedPriceDiffers",
           indexedAmount: indexed.amount,
           indexedUnit: indexed.unit
         });
@@ -441,15 +484,37 @@ function createPl01PriceAudit(parser) {
     }
   }
 
-  function auditManifest(manifest, entry, rows, fileName, tablePages = null) {
+  function auditManifest(manifest, entry, rows, fileName, tablePages = null, reviewedGrids = null) {
     report.summary.contracts++;
-    report.summary.verified += rows.filter((row) => row.verified).length;
+    report.summary.verified += parser.getPl01RowsWithUnit_Viewer_(rows).filter((row) => row.verified).length;
     const pageCount = Number(manifest.numPages) || manifest.pages.length;
     const start = Number(manifest.appendixStartPage) || Number(entry.apStart);
     const contract = { contract: entry.maHD, fileName, fileId: manifest.fileId };
     if (!start || start > pageCount) {
       report.pagesToReview.push({ ...contract, reason: "missingAppendixStart" });
       return;
+    }
+    const referencePattern =
+      /(?:\bhop dong(?: thi cong xay dung)?\s+so\s*[:.-]?\s*|(?:^|[^0-9]))(\d{1,4})\s*\/\s*(20\d{2})\s*\/\s*hd(?:tcxd|tv|xd)\b/gu;
+    const expected = entry.maHD.match(/\b(\d{1,4})\s*\/\s*(20\d{2})/);
+    if (expected) {
+      const expectedNumber = `${Number(expected[1])}/${expected[2]}`;
+      const references = manifest.pages
+        .filter((page) => page.pageNum === start || page.pageNum === 1)
+        .flatMap((page) => {
+          const text = normalize(
+            (page.textItems || []).map((item) => (Array.isArray(item) ? item[0] : item?.str)).join(" ")
+          );
+          return [...text.matchAll(referencePattern)].map((match) => `${Number(match[1])}/${match[2]}`);
+        });
+      // Phụ lục có thể dẫn nhiều hợp đồng. Chỉ báo khi tham chiếu duy nhất lặp lại và khác hồ sơ đang đối chiếu.
+      if (references.length >= 2 && new Set(references).size === 1 && references[0] !== expectedNumber)
+        report.sourceContractsToReview.push({
+          ...contract,
+          expectedNumber,
+          printedNumber: references[0],
+          reason: "differentContractReference"
+        });
     }
     const pages = new Map(manifest.pages.map((page, i) => [Number(page.pageNum) || i + 1, page]));
     const pageLayouts = new Map();
@@ -487,7 +552,7 @@ function createPl01PriceAudit(parser) {
         continue;
       }
       const pageRows = rows.filter((row) => row.page === number);
-      const verified = pageRows.filter((row) => row.verified);
+      const verified = parser.getPl01RowsWithUnit_Viewer_(pageRows).filter((row) => row.verified);
       const proofs = [];
       const { pageWidth } = ref;
       const current = readPage(number);
@@ -509,8 +574,38 @@ function createPl01PriceAudit(parser) {
           });
         }
       }
-      if (!table && tablePages?.[number]) {
-        printedGrid = readWithPrintedGrid(current, tablePages[number], verified);
+      if (!table) {
+        const grids = reviewedGrids?.[number] ?? page.priceGrids;
+        const detected =
+          current.rotation || !Array.isArray(grids)
+            ? []
+            : grids.slice(0, 8).flatMap((grid) => {
+                const layout = parser.readPl01PhysicalGrid_Viewer_(current.tokens, grid, current.width, current.height);
+                return layout
+                  ? [
+                      {
+                        drift: grid.columnDrift,
+                        originY: grid.originY,
+                        bounds: {
+                          ...layout.bounds,
+                          quantity: layout.bounds.qty
+                        },
+                        firstDataLine: 0,
+                        headerAgreement: true,
+                        physicalRows: {
+                          originX: grid.originX,
+                          drift: grid.rowDrift,
+                          edges: grid.rows.filter((edge) => edge >= layout.headerBottom)
+                        }
+                      }
+                    ]
+                  : [];
+              });
+        const layouts = [tablePages?.[number], ...detected];
+        printedGrid = layouts
+          .map((layout) => readWithPrintedGrid(current, layout, verified))
+          .filter(Boolean)
+          .sort((a, b) => b.matchedRows - a.matchedRows)[0];
         if (printedGrid) {
           table = printedGrid.table;
           tableRows = printedGrid.rows;
@@ -612,7 +707,8 @@ function createPl01PriceAudit(parser) {
           reason = "unrecognizedUnit";
           report.summary.unrecognizedUnits++;
         }
-        report.unverifiedPrices.push({
+        const destination = reason === "unverifiedPrice" ? report.unverifiedPrices : report.rowsWithoutComparableUnit;
+        destination.push({
           ...ref,
           name: row.name,
           workContent: row.workContent,

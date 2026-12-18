@@ -94,7 +94,13 @@ for (const file of manifests) {
     if (!rows) throw new Error(`Không đọc được JSON OCR của ${entry.maHD}.`);
     let hash;
     const getHash = () => (hash ??= crypto.createHash("sha256").update(text, "utf8").digest("hex"));
-    parser.applyPl01PriceOcrReview_Viewer_(rows, entry, review?.files[manifest.fileId], getHash);
+    const verifiedReview = review?.files[manifest.fileId];
+    const excluded = parser.applyPl01PriceOcrReview_Viewer_(rows, entry, verifiedReview, getHash, manifest);
+    for (const { reason, ...row } of excluded) {
+      const record = { contract: entry.maHD, fileId: manifest.fileId, ...row };
+      if (reason === "noQuantity") audit.report.excludedWithoutQuantity.push(record);
+      else audit.report.excludedFromComparison.push({ ...record, reason });
+    }
     const grid = tableLayouts?.files[manifest.fileId];
     const tablePages =
       grid &&
@@ -104,8 +110,15 @@ for (const file of manifests) {
       grid.manifestHash === getHash()
         ? grid.pages
         : null;
-    audit.auditManifest(manifest, entry, rows, path.basename(file), tablePages);
-    shard.files[manifest.fileId] = { sourceUpdatedAt: Number(entry.sourceUpdatedAt) || 0, rows };
+    const priceGrids =
+      verifiedReview?.priceGrids && verifiedReview.jsonId === entry.jsonId && verifiedReview.manifestHash === getHash()
+        ? verifiedReview.priceGrids
+        : null;
+    audit.auditManifest(manifest, entry, rows, path.basename(file), tablePages, priceGrids);
+    shard.files[manifest.fileId] = {
+      sourceUpdatedAt: Number(entry.sourceUpdatedAt) || 0,
+      rows: parser.getPl01RowsWithUnit_Viewer_(rows)
+    };
   }
 }
 
@@ -138,10 +151,12 @@ for (const category of [
   "missingFromPriceIndex",
   "priceColumnsToReview",
   "unverifiedPrices",
+  "rowsWithoutComparableUnit",
   "namesToReview",
   "tablePricesToReview",
   "tableWorkContentToReview",
   "tablePagesToReview",
+  "sourceContractsToReview",
   "pagesToReview"
 ]) {
   for (const { contract } of audit.report[category]) {
@@ -165,10 +180,14 @@ console.log(
     missingFromPriceIndex: audit.report.missingFromPriceIndex.length,
     priceColumnsToReview: audit.report.priceColumnsToReview.length,
     unverifiedPrices: audit.report.unverifiedPrices.length,
+    rowsWithoutComparableUnit: audit.report.rowsWithoutComparableUnit.length,
+    excludedWithoutQuantity: audit.report.excludedWithoutQuantity.length,
+    excludedFromComparison: audit.report.excludedFromComparison.length,
     namesToReview: audit.report.namesToReview.length,
     tablePricesToReview: audit.report.tablePricesToReview.length,
     tableWorkContentToReview: audit.report.tableWorkContentToReview.length,
     tablePagesToReview: audit.report.tablePagesToReview.length,
+    sourceContractsToReview: audit.report.sourceContractsToReview.length,
     pagesToReview: audit.report.pagesToReview.length,
     unindexedPl01: audit.report.unindexedPl01.length,
     missingOcr: audit.report.missingOcr.length
