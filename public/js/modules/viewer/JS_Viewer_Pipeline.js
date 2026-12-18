@@ -1044,7 +1044,36 @@
         return viewport;
     }
 
-    async function ocrPagesWithVision(pdf, candidateNums, ctx, canvas, skippedBlankPages, maxBudgetRemaining) {
+    function collectPriceGrids(canvas, pageData) {
+        const scale = Math.min(1, 1360 / Math.max(canvas.width, canvas.height));
+        const sample = document.createElement("canvas");
+        sample.width = Math.max(1, Math.round(canvas.width * scale));
+        sample.height = Math.max(1, Math.round(canvas.height * scale));
+        const context = sample.getContext("2d", { alpha: false, willReadFrequently: true });
+        if (!context) return [];
+        context.drawImage(canvas, 0, 0, sample.width, sample.height);
+        const { data } = context.getImageData(0, 0, sample.width, sample.height);
+        const luminance = new Uint8Array(sample.width * sample.height);
+        for (let i = 0; i < luminance.length; i++) {
+            const pixel = i * 4;
+            luminance[i] = (data[pixel] * 77 + data[pixel + 1] * 150 + data[pixel + 2] * 29) >> 8;
+        }
+        const dimensions = [sample.width, sample.height, pageData.width, pageData.height];
+        return [
+            ...BV.findPl01PriceGrids(luminance, ...dimensions),
+            ...BV.findPl01PriceGrids(luminance, ...dimensions, true)
+        ];
+    }
+
+    async function ocrPagesWithVision(
+        pdf,
+        candidateNums,
+        ctx,
+        canvas,
+        skippedBlankPages,
+        maxBudgetRemaining,
+        detectPriceGrid = false
+    ) {
         const pageBatch = [];
 
         for (let i = 0; i < candidateNums.length; i++) {
@@ -1068,6 +1097,14 @@
                 height: U.round1(viewport.height / pageScale),
                 textItems: []
             };
+            if (detectPriceGrid && BV.findPl01PriceGrids) {
+                try {
+                    const priceGrids = collectPriceGrids(canvas, pageData);
+                    if (priceGrids.length) pageData.priceGrids = priceGrids;
+                } catch (error) {
+                    console.warn("Không đọc được lưới giá trong trang PDF:", error.message);
+                }
+            }
             pageBatch.push({ pNum: pNum, pageData: pageData, jpeg: aiJpegImg, scale: pageScale });
         }
 
@@ -1087,6 +1124,7 @@
 
             const rot = visionRes.rotation || 0;
             item.pageData.rotation = rot;
+            if (rot !== 0) delete item.pageData.priceGrids;
             if (rot === 90 || rot === 270) {
                 const origW = item.pageData.width;
                 item.pageData.width = item.pageData.height;
@@ -1145,7 +1183,8 @@
                 ctx,
                 canvas,
                 skippedBlankPages,
-                VISION_PAGE_BUDGET - visionApiPages
+                VISION_PAGE_BUDGET - visionApiPages,
+                true
             );
             throwIfAborted(signal);
             visionApiPages += pairData.length;
@@ -1231,7 +1270,8 @@
                 ctx,
                 canvas,
                 skippedBlankPages,
-                VISION_PAGE_BUDGET - visionApiPages
+                VISION_PAGE_BUDGET - visionApiPages,
+                true
             );
             throwIfAborted(signal);
             visionApiPages += pairData.length;
@@ -1532,7 +1572,8 @@
                             width: p.width,
                             height: p.height,
                             rotation: fixedOriginalOnDrive ? 0 : p.rotation || 0,
-                            textItems: p.textItems
+                            textItems: p.textItems,
+                            priceGrids: p.priceGrids
                         });
                     });
 
@@ -2233,7 +2274,8 @@
                     width: p.width,
                     height: p.height,
                     rotation: fixedPhysical ? 0 : p.rotation || 0,
-                    textItems: p.textItems
+                    textItems: p.textItems,
+                    priceGrids: p.priceGrids
                 });
             });
 
