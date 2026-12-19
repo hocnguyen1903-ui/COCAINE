@@ -6,6 +6,7 @@
     const BV = window.__BconsViewer;
     const S = BV.state;
     const U = BV.utils;
+    let searchSequence = 0;
 
     function stripSearchBoxAccents(str) {
         if (!str) return "";
@@ -132,8 +133,131 @@
         return isEditDistanceOne(strToken, queryToken);
     }
 
+    function naturalWordEndRatio(raw, target) {
+        const leading = String(raw || "").match(/^[^\p{L}\d]*(?:[\p{L}\d]+(?:[.,](?=\d)\d+)*)/u);
+        if (leading && cleanNaturalToken(leading[0]) === target && target !== cleanNaturalToken(raw)) {
+            return leading[0].length / raw.length;
+        }
+        return null;
+    }
+
+    function pl01PrintedCell(page, grid, token) {
+        if (!grid) return "";
+        const x = token[1] + token[3] / 2;
+        const y = page.height - token[2] - token[4] / 2;
+        const gx = x - grid.columnDrift * (y - grid.originY);
+        const gy = y - grid.rowDrift * (x - grid.originX);
+        const col = grid.columns.findIndex((pos) => pos > gx) - 1;
+        const row = (grid.cellRows?.[col] || grid.rows).findIndex((pos) => pos > gy) - 1;
+        return col >= 0 && row >= 0 ? row + ":" + col : "";
+    }
+
+    function crossesPrintedCell(page, grid, left, right) {
+        const leftCell = pl01PrintedCell(page, grid, left);
+        const rightCell = pl01PrintedCell(page, grid, right);
+        return leftCell && rightCell && leftCell !== rightCell;
+    }
+
+    function findBoxedPl01Matches(page, query, grid) {
+        const cellWords = new Map();
+        for (const token of page.textItems) {
+            const raw = String(token[0] || "");
+            if (!raw || !(token[3] > 0 && token[4] > 0)) continue;
+            const cell = pl01PrintedCell(page, grid, token);
+            if (!cellWords.has(cell)) cellWords.set(cell, []);
+            const words = cellWords.get(cell);
+            for (const match of raw.matchAll(/[\p{L}\d²³]+(?:[.,](?=\d)\d+)*/gu)) {
+                const value = cleanNaturalToken(match[0]);
+                if (!value) continue;
+                const step = token[3] / raw.length;
+                words.push({
+                    value,
+                    x: token[1] + match.index * step,
+                    y: token[2],
+                    w: match[0].length * step,
+                    h: token[4]
+                });
+            }
+        }
+        const found = [];
+        for (const [cell, words] of cellWords) {
+            const lines = [];
+            for (const word of words.sort((a, b) => b.y - a.y || a.x - b.x)) {
+                const previous = lines.at(-1);
+                if (!previous || previous.y - word.y > Math.max(3.5, Math.min(previous.h, word.h) * 0.55)) {
+                    lines.push({ y: word.y, h: word.h, words: [word] });
+                } else {
+                    previous.words.push(word);
+                }
+            }
+            const ordered = lines.flatMap((line, index) =>
+                line.words.sort((a, b) => a.x - b.x).map((word) => ({ ...word, line: index }))
+            );
+            for (let start = 0; start + query.length <= ordered.length; start++) {
+                if (ordered[start].value !== query[0]) continue;
+                const span = ordered.slice(start, start + query.length);
+                if (!span.every((word, i) => word.value === query[i])) continue;
+                if (
+                    span.some((word, i) => {
+                        if (!i) return false;
+                        const previous = span[i - 1];
+                        const right = previous.x + previous.w;
+                        const gap = word.x - right;
+                        const height = Math.max(word.h, previous.h);
+                        if (word.line === previous.line) {
+                            if (gap <= Math.max(9, Math.min(word.h, previous.h) * 1.15)) return false;
+                            return (
+                                gap > height * 2.2 ||
+                                !page.textItems.some(
+                                    (token) =>
+                                        /^[:+(),-]+$/.test(token[0]?.trim()) &&
+                                        Math.abs(token[2] - previous.y) <= 4 &&
+                                        token[1] >= right - 1 &&
+                                        token[1] + token[3] <= word.x + 1
+                                )
+                            );
+                        }
+                        if (
+                            !cell ||
+                            word.line !== previous.line + 1 ||
+                            word.x > previous.x + height * 0.5 ||
+                            previous.y - word.y > Math.max(22, word.h * 2.2)
+                        )
+                            return true;
+                        return (
+                            previous.y - word.y > height * 1.3 &&
+                            page.textItems.some(
+                                (token) =>
+                                    /^[.!?;]+$/.test(token[0]?.trim()) &&
+                                    Math.abs(token[2] - previous.y) <= 4 &&
+                                    token[1] >= right - 1 &&
+                                    token[1] <= right + 4
+                            )
+                        );
+                    })
+                )
+                    continue;
+                const boxes = [];
+                for (const word of span) {
+                    const box = boxes.at(-1);
+                    if (box?.line === word.line) {
+                        const top = Math.max(box.y + box.h, word.y + word.h);
+                        box.w = Math.max(box.w, word.x + word.w - box.x);
+                        box.y = Math.min(box.y, word.y);
+                        box.h = top - box.y;
+                    } else {
+                        boxes.push({ line: word.line, x: word.x, y: word.y, w: word.w, h: word.h });
+                    }
+                }
+                found.push({ page: page.pageNum, pageWidth: page.width, pageHeight: page.height, ...boxes[0], boxes });
+            }
+        }
+        return found;
+    }
+
     async function executeSearch(options = {}) {
         const returnRawOnly = Boolean(options && options.returnRawOnly);
+        const sequence = returnRawOnly ? null : ++searchSequence;
         if (!returnRawOnly && S.isDocumentReady === false) return [];
         const rawQuery =
             options && options.overrideQuery !== undefined
@@ -150,7 +274,7 @@
         const excludeKeys = options && Array.isArray(options.excludeKeys) ? options.excludeKeys : [];
 
         if (!returnRawOnly) {
-            S.lastSearchedQuery = stripSearchBoxAccents(rawQuery).trim();
+            S.lastSearchedQuery = "";
             clearSearchState();
         }
 
@@ -166,6 +290,7 @@
 
         const isCodeMode = isSingleTechnicalCode(rawQuery);
         const matches = [];
+        const ocrFallbackMatches = [];
 
         function isOverlapping(m1, m2) {
             if (m1.page !== m2.page) return false;
@@ -182,10 +307,11 @@
 
         function addMatch(newMatch) {
             newMatch.isCode = isCodeMode;
-            for (let i = 0; i < matches.length; i++) {
-                if (isOverlapping(matches[i], newMatch)) return;
+            const group = newMatch.isOcrFallback ? ocrFallbackMatches : matches;
+            for (let i = 0; i < group.length; i++) {
+                if (isOverlapping(group[i], newMatch)) return;
             }
-            matches.push(newMatch);
+            group.push(newMatch);
         }
 
         function isStrictTokenMatch(strToken, queryToken) {
@@ -227,6 +353,29 @@
         const totalPages = S.currentManifest.numPages || S.currentManifest.pages.length;
         const fallbackAppendixStart = Math.max(1, totalPages - 6);
         const appendixStart = S.currentManifest.appendixStartPage || fallbackAppendixStart;
+        const searchManifest = S.currentManifest;
+        const localGrids = new Map();
+        if (numTokens >= 2 && S.currentPdfDoc && BV.pipeline?.getPreviewSearchGrids) {
+            const gridPages = searchManifest.pages
+                .filter(
+                    (page) =>
+                        page.pageNum >= appendixStart &&
+                        !page.rotation &&
+                        !page.priceGrids?.some((grid) => grid.cellRows) &&
+                        page.textItems?.some((item) => cleanSentenceNatural(item[0]).split(" ").includes(qTokens[0])) &&
+                        page.textItems.some((item) => cleanSentenceNatural(item[0]).includes(qTokens.at(-1)))
+                )
+                .sort((a, b) => Number(b.pageNum === preferPage) - Number(a.pageNum === preferPage));
+            for (let i = 0; i < gridPages.length; i += 4) {
+                await Promise.all(
+                    gridPages
+                        .slice(i, i + 4)
+                        .map(async (page) => localGrids.set(page, await BV.pipeline.getPreviewSearchGrids(page)))
+                );
+                if (S.currentManifest !== searchManifest || (sequence !== null && sequence !== searchSequence))
+                    return [];
+            }
+        }
 
         // Kiểm tra ranh giới cột bảng (chặn nối từ xuyên vách ngăn cột)
         function isCrossColumnBoundary(items, leftIt, rightIt, isAppendix) {
@@ -278,6 +427,17 @@
             if (pl01Only && p.pageNum < appendixStart) return;
             const isAppendixPage = p.pageNum >= appendixStart || p.textItems.length > 250;
             const matchedIndicesInA = new Set();
+            let printedGrid;
+            if (isAppendixPage && numTokens >= 2) {
+                const grids = (localGrids.get(p)?.length ? localGrids.get(p) : p.priceGrids || [])
+                    .filter(
+                        (grid) =>
+                            !p.rotation && !grid.lowContrast && grid.columns?.length >= 6 && grid.rows?.length >= 5
+                    )
+                    .slice(0, 1);
+                [printedGrid] = grids;
+                for (const result of findBoxedPl01Matches(p, qTokens, printedGrid)) addMatch(result);
+            }
 
             if (numTokens === 1) {
                 const targetWord = qTokens[0];
@@ -459,6 +619,16 @@
                         let foundNext = false;
                         const isLastSearchToken = k === numTokens - 1;
                         const prevItem = matchedList[matchedList.length - 1].it;
+                        const canCorrectName = (item, clean) =>
+                            isAppendixPage &&
+                            numTokens >= 4 &&
+                            fuzzyUsed === 0 &&
+                            strictCount >= 2 &&
+                            /^\d{2,}$/.test(qTokens[k + 1] || "") &&
+                            /^[a-z]{5,}$/u.test(qTokens[k]) &&
+                            /^\p{Lu}\p{Ll}{4,}$/u.test(item[0].trim()) &&
+                            clean.length === qTokens[k].length &&
+                            isSoftOcrTokenMatch(clean, qTokens[k]);
 
                         // 1. Quét tìm trên cùng một dòng ngang
                         let tempIdx = currentItemIdx;
@@ -505,7 +675,7 @@
                                 }
                             }
 
-                            const isSoft = false;
+                            const isSoft = !isStrictOrPrefix && canCorrectName(it, clean);
 
                             if (isStrictOrPrefix || isSoft) {
                                 const yDiff = Math.abs(it[2] - lastSameLineIt[2]);
@@ -580,11 +750,12 @@
                                     }
                                 }
 
-                                const isSoft = false;
+                                const isSoft = !isStrictOrPrefix && canCorrectName(it, clean);
 
                                 if (isStrictOrPrefix || isSoft) {
                                     const yDrop = prevItem[2] - it[2];
                                     const isWrapLeft = it[1] < prevItem[1] + prevItem[3] - 10;
+                                    if (crossesPrintedCell(p, printedGrid, prevItem, it)) continue;
 
                                     const scanMin = Math.max(0, Math.min(currentItemIdx, tempIdx) - 35);
                                     const scanMax = Math.min(
@@ -796,7 +967,9 @@
                             if (isLastLine) {
                                 const lastTargetToken = endItem.targetToken || qTokens[numTokens - 1];
                                 let endRatio = Math.min(1, lastTargetToken.length / Math.max(1, endItem.clean.length));
-                                if (isAppendixPage && /[0-9]/.test(endItem.clean)) endRatio = 1;
+                                if (isAppendixPage && /[0-9]/.test(endItem.clean)) {
+                                    endRatio = naturalWordEndRatio(endItem.it[0], lastTargetToken) ?? 1;
+                                }
                                 exactEndX = endItem.it[1] + endRatio * endItem.it[3];
                             }
 
@@ -814,7 +987,8 @@
                             y: boxes[0].y,
                             w: boxes[0].w,
                             h: boxes[0].h,
-                            boxes: boxes
+                            boxes: boxes,
+                            ...(fuzzyUsed ? { isOcrFallback: true } : {})
                         });
                     }
                 }
@@ -867,6 +1041,7 @@
             }
         });
 
+        if (!matches.length) matches.push(...ocrFallbackMatches);
         if (returnRawOnly) {
             return matches;
         }
@@ -902,6 +1077,8 @@
             }
         }
 
+        if (S.currentManifest !== searchManifest || sequence !== searchSequence) return [];
+        S.lastSearchedQuery = stripSearchBoxAccents(rawQuery).trim();
         const hasPl01Variants = BV.ui?.syncPl01VariantsForQuery?.(rawQuery, matches.length === 0 && !silentNotFound);
 
         if (matches.length > 0) {
@@ -951,6 +1128,7 @@
             }
         }
         if (!isEnabled) {
+            searchSequence++;
             isSearchComposing = false;
             cancelLiveSearchTimer();
         } else {
@@ -984,6 +1162,7 @@
         cancelLiveSearchTimer();
 
         if (raw.length < 2) {
+            searchSequence++;
             S.lastSearchedQuery = "";
             S.activePl01Context = null;
             clearSearchState();
@@ -994,6 +1173,7 @@
         const strippedRaw = stripSearchBoxAccents(raw);
         if (strippedRaw === stripSearchBoxAccents(S.lastSearchedQuery)) return;
 
+        searchSequence++;
         liveSearchTimer = setTimeout(() => {
             liveSearchTimer = null;
             const latestInput = document.getElementById("ai-search-input");

@@ -2,6 +2,12 @@
 
 Nếu đã có quyền đọc `D:/Projects/AGENTS.md` và nội dung chưa được nạp, đọc [quy tắc chung](../AGENTS.md) trước khi làm việc trong COCAINE.
 
+## 0. Quy tắc xử lý dữ liệu bắt buộc
+
+- Toàn bộ COCAINE phải dùng quy tắc chung để xử lý dữ liệu, gồm đọc PDF/OCR, tìm kiếm, highlight, gộp công việc và thống kê đơn giá. Cùng điều kiện đầu vào thì áp dụng cùng cách xử lý.
+- `Dictionary.json` là nơi duy nhất được khai báo ngoại lệ xử lý dữ liệu đặc biệt. Tuyệt đối không đặt nhánh xử lý dành riêng cho một hợp đồng, ID tệp, trang PDF, dòng dữ liệu, đầu mục hoặc từ khóa cụ thể trong mã nguồn hay bất kỳ tệp cấu hình nào khác.
+- Dùng các trường hợp cụ thể làm mẫu đối chiếu và kiểm thử. Khi quy tắc chung và `Dictionary.json` chưa cung cấp đủ căn cứ, ghi nhận ca cần đối chiếu và nguyên nhân.
+
 ## 1. Architecture
 
 - **Frontend:** Vanilla HTML/CSS/JS SPA (`index.html` + `public/`), hosted on GitHub Pages. Calls backend via `fetch()` POST `{action, data, token}` to the Google Apps Script Web App (`doPost`). API URL is in `public/js/core/JS_Variables.js`.

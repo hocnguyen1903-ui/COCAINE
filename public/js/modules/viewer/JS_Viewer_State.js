@@ -1129,6 +1129,22 @@
         return applyPl01OcrRegexRules(afterPhrases, PL01_DICT_STATE.ocrPriceContextFixes);
     }
 
+    function normalizePl01PriceGroupingName(name) {
+        return name.replace(/^\p{Lu}{2,}(?=\s)/u, (abbreviation) => {
+            const words = PL01_DICT_STATE.synByLenAcc.get(1)?.get(normalizePl01AccentedStr(abbreviation));
+            return words?.length > 1 ? words.map((word) => word.normAcc).join(" ") : abbreviation;
+        });
+    }
+
+    function findPl01PriceLocationLabel(text) {
+        const words = text.split(" ");
+        for (let length = Math.min(words.length, PL01_DICT_STATE.maxDictLen); length > 0; length--) {
+            const label = words.slice(-length).join(" ");
+            if (PL01_DICT_STATE.dictByLenUnacc.get(length)?.get(label)?.category === "locations") return label;
+        }
+        return "";
+    }
+
     function formatPl01DropdownText(group) {
         const context = fixPl01OcrDisplayText(group.bestContextLine);
         if (group.matchedRanges?.length && context.length === group.bestContextLine.length) {
@@ -3469,7 +3485,7 @@
             const matches = new Map();
             rows.forEach((row) => {
                 if (!pages.has(row.page)) pages.set(row.page, { pageNum: row.page, lines: [] });
-                pages.get(row.page).lines.push({ raw: row.name, row });
+                pages.get(row.page).lines.push({ raw: row.workContent ?? row.name, row });
             });
             const record = { pages: Array.from(pages.values()) };
             queries.forEach((query) => {
@@ -3481,14 +3497,21 @@
                             match.pct > previous.pct ||
                             (match.pct === previous.pct && match.score > previous.score))
                     ) {
-                        matches.set(row, match);
+                        matches.set(row, { ...match, matchedPriceQuery: query });
                     }
                 });
             });
-            return Array.from(matches, ([row, { pct, matchedRanges }]) => ({ ...row, pct, matchedRanges }));
+            return Array.from(matches, ([row, { pct, matchedRanges, matchedPriceQuery }]) => ({
+                ...row,
+                pct,
+                matchedRanges,
+                matchedPriceQuery
+            }));
         },
         formatDropdownText: formatPl01DropdownText,
         formatPriceName: formatPl01PriceName,
+        normalizePriceGroupingName: normalizePl01PriceGroupingName,
+        findPriceLocationLabel: findPl01PriceLocationLabel,
         decodeShard: decompressManifest,
         audit: auditPl01IndexQuality,
         normalize: normalizePl01SearchStr,
