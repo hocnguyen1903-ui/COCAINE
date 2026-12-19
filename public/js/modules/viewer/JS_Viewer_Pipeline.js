@@ -757,10 +757,10 @@
         });
     }
 
-    function isScannedPageBlank(srcCanvas) {
+    function scannedPageInkPercent(srcCanvas) {
         const w = srcCanvas.width;
         const h = srcCanvas.height;
-        if (w === 0 || h === 0) return true;
+        if (w === 0 || h === 0) return 0;
 
         const sw = 120;
         const sh = 160;
@@ -788,8 +788,11 @@
             }
         }
 
-        const inkRatio = (darkPixels / Math.max(1, totalExamined)) * 100;
-        return inkRatio < 0.12;
+        return (darkPixels / Math.max(1, totalExamined)) * 100;
+    }
+
+    function isScannedPageBlank(srcCanvas) {
+        return scannedPageInkPercent(srcCanvas) < 0.12;
     }
 
     async function ensurePdfLibLoaded() {
@@ -933,6 +936,61 @@
         }
     }
 
+    async function alignPreviewPagesAfterBlankRemoval(manifest, pdf, epoch) {
+        if (
+            !manifest?.mapsOriginalPdf ||
+            manifest.sourcePageCount !== pdf.numPages ||
+            !Array.isArray(manifest.pages) ||
+            manifest.pages.length >= pdf.numPages ||
+            !manifest.pages.every((page, index) => (page.pdfPageNum || page.pageNum) === index + 1)
+        )
+            return null;
+
+        const canvas = document.createElement("canvas");
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        if (!context) return null;
+        const inspected = [];
+        for (let physicalPage = 1; physicalPage <= pdf.numPages; physicalPage++) {
+            if (epoch !== S.currentSessionEpoch) return null;
+            const page = await pdf.getPage(physicalPage);
+            try {
+                const native = page.getViewport({ scale: 1 });
+                const preview = page.getViewport({ scale: 360 / Math.max(native.width, native.height) });
+                canvas.width = Math.ceil(preview.width);
+                canvas.height = Math.ceil(preview.height);
+                await page.render({ canvasContext: context, viewport: preview }).promise;
+                inspected.push({
+                    physicalPage,
+                    width: native.width,
+                    height: native.height,
+                    ink: scannedPageInkPercent(canvas)
+                });
+            } finally {
+                page.cleanup();
+            }
+        }
+        const omittedCount = inspected.length - manifest.pages.length;
+        const [lastOmitted, firstKept] = inspected
+            .slice()
+            .sort((a, b) => a.ink - b.ink)
+            .slice(omittedCount - 1, omittedCount + 1);
+        if (!lastOmitted || !firstKept || lastOmitted.ink >= 0.12) return null;
+        // Khi nhiều trang ít mực, chỉ ánh xạ nếu có khoảng cách rõ giữa nhóm bỏ và nhóm giữ.
+        if (firstKept.ink < 0.12 && firstKept.ink - lastOmitted.ink < 0.035) return null;
+        const keep = inspected.filter((page) => page.ink >= firstKept.ink);
+        if (keep.length !== manifest.pages.length) return null;
+        const aligned = [];
+        for (const [index, page] of keep.entries()) {
+            const entry = manifest.pages[index];
+            const rotated = entry.rotation === 90 || entry.rotation === 270;
+            const width = rotated ? page.height : page.width;
+            const height = rotated ? page.width : page.height;
+            if (Math.abs(width - entry.width) > 2 || Math.abs(height - entry.height) > 2) return null;
+            aligned.push({ ...entry, pdfPageNum: page.physicalPage });
+        }
+        return { ...manifest, pages: aligned };
+    }
+
     function ensurePdfPreloaded(fileId, endPct = 95, isFromLocalCache = false, prefetchedPdfPromise = null) {
         if (S.currentPdfDoc) {
             U.stopSoftProgress();
@@ -1020,6 +1078,19 @@
                 }
             }
 
+            if (S.currentManifest?.pdfByteLength && S.currentManifest.pdfByteLength !== pdfByteLength) {
+                const aligned = await alignPreviewPagesAfterBlankRemoval(S.currentManifest, pdf, epoch).catch(
+                    () => null
+                );
+                if (epoch !== S.currentSessionEpoch) {
+                    try {
+                        pdf.destroy();
+                    } catch (e) {}
+                    throw new Error("ABORTED");
+                }
+                if (aligned) S.currentManifest = aligned;
+            }
+
             S.currentPdfDoc = pdf;
             return pdf;
         })();
@@ -1044,7 +1115,7 @@
         return viewport;
     }
 
-    function collectPriceGrids(canvas, pageData) {
+    function collectPriceGrids(canvas, pageData, forPreview = false) {
         const scale = Math.min(1, 1360 / Math.max(canvas.width, canvas.height));
         const sample = document.createElement("canvas");
         sample.width = Math.max(1, Math.round(canvas.width * scale));
@@ -1059,10 +1130,47 @@
             luminance[i] = (data[pixel] * 77 + data[pixel + 1] * 150 + data[pixel + 2] * 29) >> 8;
         }
         const dimensions = [sample.width, sample.height, pageData.width, pageData.height];
+        if (forPreview) {
+            return BV.findPl01PriceGrids(luminance, ...dimensions)
+                .slice(0, 1)
+                .map((grid) => ({ ...grid, cellRows: BV.findPl01PreviewCellRows?.(luminance, ...dimensions, grid) }));
+        }
         return [
             ...BV.findPl01PriceGrids(luminance, ...dimensions),
             ...BV.findPl01PriceGrids(luminance, ...dimensions, true)
         ];
+    }
+
+    const previewGridCache = new WeakMap();
+    function getPreviewSearchGrids(pageData) {
+        const pdf = S.currentPdfDoc;
+        if (!pdf || !BV.findPl01PriceGrids || pageData.rotation) return Promise.resolve([]);
+        let pages = previewGridCache.get(pdf);
+        if (!pages) {
+            pages = new WeakMap();
+            previewGridCache.set(pdf, pages);
+        }
+        if (pages.has(pageData)) return pages.get(pageData);
+        const work = (async () => {
+            const canvas = document.createElement("canvas");
+            const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+            if (!context) return [];
+            const page = await pdf.getPage(pageData.pdfPageNum || pageData.pageNum);
+            const native = page.getViewport({ scale: 1 });
+            if (Math.abs(native.width - pageData.width) > 2 || Math.abs(native.height - pageData.height) > 2) return [];
+            const viewport = page.getViewport({ scale: 1360 / Math.max(native.width, native.height) });
+            canvas.width = Math.ceil(viewport.width);
+            canvas.height = Math.ceil(viewport.height);
+            try {
+                await page.render({ canvasContext: context, viewport }).promise;
+                return collectPriceGrids(canvas, pageData, true);
+            } finally {
+                canvas.width = 0;
+                canvas.height = 0;
+            }
+        })().catch(() => []);
+        pages.set(pageData, work);
+        return work;
     }
 
     async function ocrPagesWithVision(
@@ -2332,6 +2440,7 @@
     }
 
     BV.pipeline = {
+        getPreviewSearchGrids,
         getDriveTokenAsync,
         invalidateDriveToken,
         clearKnownJsonId,

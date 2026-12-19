@@ -75,3 +75,39 @@ Các quyết định kỹ thuật quan trọng đã được thống nhất và 
 - Ghi riêng vào `excludedFromComparison` khi dòng in rõ ghi chú loại trừ phạm vi hoặc khi ứng viên thiếu ĐVT trùng một phần mã trên dấu mộc nằm sau khu vực bảng giá. Việc loại bỏ cần khớp tọa độ ô của bản OCR đã đối chiếu và chỉ áp dụng cho ứng viên chưa có giá xác nhận.
 - Với ĐVT `m²`, nếu khối lượng in mâu thuẫn với thành tiền nhưng bảng có đủ cột Rộng, Cao và Số lượng, dùng kích thước để đối chiếu đơn giá khi phép tính khớp với thành tiền in và ít nhất ba hàng khác của cùng bảng xác nhận cách tính diện tích. Giữ nguyên khối lượng in trên PDF gốc.
 - Xác định cột ĐVT theo tiêu đề và ranh giới ô. Khi tiêu đề ĐVT rõ, vị trí của cột có thể độc lập với các cột số. Các dòng thiếu ĐVT hợp lệ được lưu tại `rowsWithoutComparableUnit` để rà dữ liệu OCR và được loại khỏi chỉ mục so sánh giá cùng mẫu số thống kê chờ xác nhận giá.
+
+## 13. Tô sáng cụm từ xuống dòng trong preview PL01
+
+- Đọc cụm từ theo thứ tự dòng trong cùng ô của bảng. Dùng đường kẻ ngang riêng của từng cột khi xác định được và tạo một vùng tô cho từng dòng. Dùng chỉ mục `#` như trước để tìm hồ sơ.
+- Khi tìm nguyên văn không có kết quả, chỉ cho phép sửa một ký tự OCR trong tên kỹ thuật nếu có ngữ cảnh khớp ở trước và mã số khớp ngay sau tên. Các từ khớp nguyên văn được ưu tiên.
+- Nếu PDF trên Drive còn trang trắng đã bỏ trong bản số hóa, ánh xạ trang PDF trong phiên preview khi số trang, ngưỡng độ phủ mực và kích thước trang đồng nhất. Giữ nguồn PDF, bản số hóa và chỉ mục `#` trên Drive như cũ.
+
+## 14. Chọn đơn vị trong bảng so sánh đơn giá
+
+- Bảng và các thẻ Min, Avg, Max dùng cùng một đơn vị. Khi có nhiều đơn vị, mặc định chọn nhóm có nhiều dòng khớp 100% nhất sau khi gộp các dòng trùng. Giữ lựa chọn của người dùng trong cùng lượt tìm khi đơn vị đó có kết quả.
+- Chỉ gộp các cách ghi tương đương của cùng đơn vị như `m²` và `m2`. Đơn vị có hệ số in kèm như `100 m2` có nhóm riêng.
+
+## 15. Gộp nội dung công việc gần giống trong kết quả khớp 100%
+
+- Trong kết quả tìm kiếm khớp 100%, có thể gộp các dòng cùng hợp đồng gốc, đơn giá và ĐVT khi tên sau chuẩn hóa giống nhau hoặc thỏa một trong hai điều kiện về cấu trúc bên dưới.
+- Khi mô tả kết thúc bằng danh sách nhãn một chữ cái phân cách bằng dấu phẩy, so nguyên phần mô tả đến nhãn đầu tiên. Chỉ gộp nếu phần này khớp và danh sách ngắn là phần đầu nguyên vẹn của danh sách dài. Độ dài danh sách nối thêm không ảnh hưởng đến kết quả.
+- Nếu hai mô tả có phần công việc giống nhau trước dấu phân cách, so từ khóa đã khớp với phần công việc đó. Các từ khóa cần xuất hiện theo đúng thứ tự ở bất kỳ vị trí nào trong phần công việc. Phần phân loại sau dấu phân cách có thể là một từ kèm số đứng cuối dòng hoặc nhãn kèm số và danh sách mã có nhãn sau dấu hai chấm. Cho phép gộp khác biệt ở số phân loại và danh sách mã khi hai mô tả có cùng các nhãn. Khi từ khóa bao gồm phần phân loại, giữ riêng các số phân loại khác nhau.
+- Với dạng nhãn một từ đứng cuối dòng, có thể gộp mô tả thiếu số phân loại vào nhóm có số nếu cùng phần công việc, cùng nhãn và từ khóa khớp trong phần công việc.
+- Trong phần phân loại đã tách rõ, nhận dạng cả số Ả Rập và số La Mã ngắn. Giữ nguyên nội dung nguồn để mở preview.
+- Với vị trí ở cuối mô tả, chỉ gộp phần khác biệt khi nhãn thuộc nhóm vị trí của từ điển hiện có và đi kèm mã, phần công việc còn lại giống nhau và chứa các từ trong key theo đúng thứ tự. Dòng chỉ có phần công việc có thể vào nhóm nếu phần đó trùng đầy đủ. Khi so nhóm trong cùng hợp đồng, chỉ bung từ viết tắt đứng đầu nếu từ điển có đúng một cách diễn giải.
+- Một biến thể chỉ vào nhóm khi thỏa điều kiện gộp với mọi mô tả trong nhóm. Các dòng tìm kiếm khớp 75% được bổ sung theo lựa chọn của người dùng.
+- Giữa các hợp đồng, gộp các dòng có cùng nội dung đại diện đã chuẩn hóa, đơn giá và ĐVT theo cơ chế so khớp nguyên văn. Chọn hợp đồng mới nhất theo năm rồi đến STT và hiển thị các mã dự án của cả nhóm. Bảng và thống kê dùng dòng đại diện.
+
+## 16. Quy tắc chung và ngoại lệ dữ liệu trong COCAINE
+
+- Áp dụng quy tắc chung trên toàn bộ phần mềm. `Dictionary.json` là nơi duy nhất được khai báo cấu hình ngoại lệ cho dữ liệu đặc biệt. Dùng hợp đồng, tệp, trang, dòng, đầu mục hoặc cụm từ cụ thể làm mẫu đối chiếu và kiểm thử, tránh biến các mẫu đó thành điều kiện xử lý riêng trong phần mềm.
+- Khi so công việc gần giống, dùng quy tắc chung tại mục 15. Tuyệt đối không thêm nhánh tự cắt đuôi theo cụm từ hoặc mẫu riêng để gộp một ca cụ thể. Các trường hợp chưa có căn cứ xử lý cần được ghi nhận cùng nguyên nhân.
+- Các tệp đối chiếu OCR theo hồ sơ được nêu ở các quyết định trước mục này là cơ chế đã có. Khi bổ sung hoặc sửa cấu hình ngoại lệ, áp dụng quy tắc tại mục này.
+
+## 17. Khôi phục ô công việc hai dòng từ vị trí đơn giá
+
+- Dùng ranh giới cột giá để tìm ô công việc có hai dòng, trong đó dòng phụ có dấu gạch in ở đầu và ĐVT nằm ngang với dòng tên đầu. Chỉ dùng token nằm trong cột ĐVT. Yêu cầu khối lượng, đơn giá và thành tiền khớp trên hàng giá.
+- Khi nối được dòng đã đọc theo đúng vị trí giá, chỉ bổ sung tên đầy đủ nếu tên cũ nằm trong ô và giá cùng ĐVT đã xác nhận trùng khớp. Lượt đọc này dùng cho chỉ mục giá PL01.
+- Với dòng đã xác nhận giá, khi OCR gán khối lượng hoặc STT sang dòng chữ lân cận, chỉ khôi phục nếu hai dòng nằm trong cột công việc, khớp với điểm bắt đầu và ô đơn giá đã nhận diện, ghép lại đúng tên OCR đã gắn với ô giá và số liệu đối chiếu ngay quanh ô giá. Giữ các ký hiệu được đọc trong ô công việc.
+- Nếu tiêu đề nhiều tầng đã cho biết vị trí cột tổng đơn giá hoặc thành tiền nhưng tên cột con bị OCR tách, có thể dùng tọa độ tiêu đề để đối chiếu tên công việc cho giá đã xác nhận. Giữ nguyên các điều kiện khớp tọa độ và số liệu của hàng.
+- Bảng giá dùng cùng nội dung cột công việc để chấm khớp, tô từ khóa và hiển thị. Tên OCR gộp từ nhiều ô không làm một mô tả thiếu ngữ cảnh trở thành kết quả khớp.

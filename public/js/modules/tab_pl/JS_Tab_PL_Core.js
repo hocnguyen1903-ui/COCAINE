@@ -975,7 +975,7 @@ function getPl01MatchBadge_PL(pct, count, lowerTier) {
         : "";
     return {
         style: `color: ${color}; background: rgba(${rgb}, 0.12);`,
-        content: `${pct}% ×${count}${plus}`
+        content: count == null ? `${pct}%` : `${pct}% ×${count}${plus}`
     };
 }
 

@@ -115,6 +115,48 @@
             .slice(0, 4)
             .map((item) => item.grid);
     }
-    if (typeof module !== "undefined" && module.exports) module.exports = findPriceGrids;
-    else root.__BconsViewer.findPl01PriceGrids = findPriceGrids;
+    function findPreviewCellRows(luminance, width, height, pageWidth, pageHeight, grid) {
+        const sx = width / pageWidth;
+        const sy = height / pageHeight;
+        const top = Math.max(2, Math.ceil(grid.rows[0] * sy));
+        const bottom = Math.min(height - 2, Math.floor(grid.rows.at(-1) * sy));
+        return grid.columns.slice(1).map((right, index) => {
+            const left = grid.columns[index];
+            if (right - left < 25) return null;
+            const edges = [];
+            let groupStart = -1;
+            for (let y = top; y < bottom; y++) {
+                const drift = grid.columnDrift * (y / sy - grid.originY);
+                const from = Math.max(1, Math.ceil((left + drift + 2) * sx));
+                const to = Math.min(width - 1, Math.floor((right + drift - 2) * sx));
+                let count = 0;
+                let total = 0;
+                for (let x = from; x < to; x += 2) {
+                    const dy = y + Math.round(grid.rowDrift * (x / sx - grid.originX) * sy);
+                    if (dy <= 0 || dy >= height - 1) continue;
+                    total++;
+                    if (Math.min(luminance[dy * width + x], luminance[(dy + 1) * width + x]) < 166) count++;
+                }
+                if (count >= 0.72 * total && total >= 12) {
+                    if (groupStart < 0) groupStart = y;
+                } else if (groupStart >= 0) {
+                    if (y - groupStart <= Math.max(5, 3 * sy)) edges.push((groupStart + y) / (2 * sy));
+                    groupStart = -1;
+                }
+            }
+            if (edges.length < 4) return null;
+            return [
+                grid.rows[0],
+                ...edges.filter((y) => y > grid.rows[0] + 2 && y < grid.rows.at(-1) - 2),
+                grid.rows.at(-1)
+            ];
+        });
+    }
+    if (typeof module !== "undefined" && module.exports) {
+        module.exports = findPriceGrids;
+        module.exports.findPreviewCellRows = findPreviewCellRows;
+    } else {
+        root.__BconsViewer.findPl01PriceGrids = findPriceGrids;
+        root.__BconsViewer.findPl01PreviewCellRows = findPreviewCellRows;
+    }
 })(globalThis);

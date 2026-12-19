@@ -535,7 +535,7 @@ function getPdfBase64Chunk(fileId, chunkIndex) {
 
 const PL01_INDEX_FOLDER_ID_VIEWER = "1MwHH66jXjXZycSYvyAmC9DeVq0XvKwgW";
 // Tăng phiên bản khi thay đổi cách tách hoặc xác nhận đơn giá.
-const PL01_PRICE_RULE_VERSION_VIEWER = 41;
+const PL01_PRICE_RULE_VERSION_VIEWER = 44;
 const PL01_MAIN_PRICE_OCR_REVIEW_FILE_VIEWER = "Index_PL01_Price_OCR_MAIN_TEST_v19.json";
 const PL01_PRICE_ANCHORS_VIEWER_ = new WeakMap();
 
@@ -2590,9 +2590,8 @@ function pl01SignedNumbers_Viewer_(text, field, recoverNumeric = false) {
   return deduction ? amounts.map((amount) => -amount) : amounts;
 }
 
-function pl01PriceRowBand_Viewer_(price, priceRows, middle) {
+function pl01PriceRowBand_Viewer_(price, priceRows, middle, radius = 6) {
   const anchor = middle(price);
-  const radius = 6;
   let lower = anchor - radius;
   let upper = anchor + radius;
   // Dừng ở trung điểm với đơn giá hàng kế bên để tránh ghép chéo hai công tác.
@@ -2605,6 +2604,151 @@ function pl01PriceRowBand_Viewer_(price, priceRows, middle) {
     else upper = Math.min(upper, anchor + distance / 2);
   }
   return { top: lower, bottom: upper };
+}
+
+function recoverPl01MultilinePriceRows_Viewer_(output, columns, requiresTotal, pageNum, items, layout) {
+  const work = pl01WorkNameColumn_Viewer_(columns);
+  const columnOf = (role) => {
+    const found = columns.filter((column) => pl01PriceColumnType_Viewer_(column.headerNorm) === role);
+    return found.length === 1 ? found[0] : null;
+  };
+  const unit = columnOf("unit");
+  const quantity = columnOf("quantity");
+  const rateRole = requiresTotal ? "totalPrice" : "price";
+  const rateByHeader = columnOf(rateRole);
+  const totalByHeader = columnOf("total");
+  const columnAtAnchor = (role) => {
+    const anchors = (layout?.headers || []).filter(([type]) => type === role).flatMap(([, , values]) => values);
+    if (anchors.length !== 1) return null;
+    return columns.find(
+      (column) =>
+        anchors[0] >= column.boundLeft &&
+        anchors[0] < column.boundRight &&
+        !pl01PriceColumnType_Viewer_(column.headerNorm)
+    );
+  };
+  const rate = rateByHeader || columnAtAnchor(rateRole);
+  const total = totalByHeader || columnAtAnchor("total");
+  if (
+    !work ||
+    !unit ||
+    !quantity ||
+    !rate ||
+    !total ||
+    !(quantity.boundRight <= rate.boundLeft && rate.boundRight <= total.boundLeft)
+  )
+    return;
+
+  const middle = (row) => row.baselineY - row.avgH / 2;
+  const normalize = (text) => removeDiacriticsLower_Viewer_(cleanPl01Punctuation_Viewer_(text));
+  const dashes = items.filter((item) => /^[-\u2010-\u2015\u2212]$/.test(item.str));
+  const hasLeadingDash = (row) => {
+    const word = row.items[0];
+    return dashes.some((dash) => {
+      const gap = word.x - dash.x - dash.w;
+      return gap >= -0.5 && gap <= word.h && Math.abs(dash.midY - word.midY) <= word.h / 2;
+    });
+  };
+  const units = unit.rows.flatMap((row) => row.items);
+  const quantities = new Map(quantity.rows.map((row) => [row.lineIndex, row]));
+  const totals = new Map(total.rows.map((row) => [row.lineIndex, row]));
+  for (const price of rate.rows) {
+    const amount = parsePl01UnitPrice_Viewer_(price.text);
+    const line = price.lineIndex;
+    if (!(amount > 0)) continue;
+    const matches = output.filter((row) => row.priceLine === line);
+    if (matches.length > 1) continue;
+    const [previous] = matches;
+    const checkVerified = previous?.verified && previous.amount === amount && previous.unit;
+    if (!checkVerified && (!quantities.has(line) || !totals.has(line))) continue;
+
+    const band = pl01PriceRowBand_Viewer_(price, rate.rows, middle, 9);
+    if (!band) continue;
+    const inside = (value) => value > band.top && value < band.bottom;
+    const textRows = work.rows.filter((row) => inside(middle(row)));
+    if (textRows.length !== 2) continue;
+    const [first, last] = textRows;
+    if (
+      first.isHeading ||
+      first.isGroupStt ||
+      last.isHeading ||
+      last.isGroupStt ||
+      hasLeadingDash(first) ||
+      !/^\p{L}/u.test(first.text) ||
+      first.items.length < 3 ||
+      !(middle(first) < middle(price) && middle(last) >= middle(price))
+    )
+      continue;
+
+    const workContent = pl01WorkContent_Viewer_(
+      textRows.flatMap((row) => row.items),
+      work
+    );
+    const name = cleanPl01Punctuation_Viewer_(workContent);
+    if (!name || !/\p{L}/u.test(last.text)) continue;
+    const oldName = previous ? normalize(previous.workContent || previous.name) : "";
+    const complete = normalize(workContent);
+    if (previous?.verified && oldName === complete) continue;
+    if (previous && (!oldName || !(" " + complete + " ").includes(" " + oldName + " "))) continue;
+
+    // Khi ĐVT hoặc khối lượng bị OCR đặt ở dòng chữ bên cạnh, chỉ đọc lại giá đã xác nhận
+    // nếu tên từ hai dòng trong đúng cột công việc khớp với tên đã gắn với ô giá.
+    const verifiedFragment =
+      checkVerified &&
+      previous.line === first.lineIndex &&
+      last.lineIndex === line &&
+      normalize(previous.name) === complete &&
+      normalize(last.text) === oldName &&
+      Math.abs(first.items[0].x - last.items[0].x) <= first.items[0].h;
+    if ((!rateByHeader || !totalByHeader) && !verifiedFragment) continue;
+    if ((!hasLeadingDash(last) || last.hasStt) && !verifiedFragment) continue;
+    const canReadNearby = Boolean(verifiedFragment);
+    const nearbyUnits = units.filter(
+      (token) =>
+        inside(token.midY) &&
+        (Math.abs(token.midY - middle(first)) <= 4 || (canReadNearby && Math.abs(token.midY - middle(price)) <= 4))
+    );
+    const unitTokens = nearbyUnits.filter((token) => token.x >= unit.boundLeft && token.x + token.w <= unit.boundRight);
+    if (
+      !unitTokens.length ||
+      nearbyUnits.some(
+        (token) =>
+          !unitTokens.includes(token) &&
+          /^\d+$/.test(token.str) &&
+          pl01UnitTokensAreAdjacent_Viewer_(token, unitTokens[0])
+      )
+    )
+      continue;
+    const unitText = unitTokens.map((token) => token.str).join(" ");
+    const numericCells = (sameLine, column) =>
+      canReadNearby
+        ? column.rows.filter((row) => inside(middle(row)) && Math.abs(middle(row) - middle(price)) <= 4)
+        : sameLine
+          ? [sameLine]
+          : [];
+    const proof = readPl01PriceCells_Viewer_(
+      {
+        unit: [{ text: unitText, items: unitTokens }],
+        price: [price],
+        quantity: numericCells(quantities.get(line), quantity),
+        total: numericCells(totals.get(line), total)
+      },
+      4
+    );
+    if (!proof.verified) continue;
+
+    if (previous) {
+      if (previous.amount !== amount || (previous.unit && previous.unit !== proof.unit)) continue;
+      Object.assign(previous, { workContent, name, unit: proof.unit, verified: true });
+      delete previous.reviewBox;
+    } else {
+      const row = { page: pageNum, workContent, name, unit: proof.unit, amount, verified: true, line, priceLine: line };
+      const firstToken = price.items[0];
+      const lastToken = price.items.at(-1);
+      PL01_PRICE_ANCHORS_VIEWER_.set(row, { x: (firstToken.x + lastToken.x + lastToken.w) / 2, y: middle(price) });
+      output.push(row);
+    }
+  }
 }
 
 function readNearbyPl01PriceCells_Viewer_(price, fields, middle, recoverNumeric = false) {
@@ -3486,6 +3630,7 @@ function extractCleanPl01PagesFromManifest_(manifest, priceRows = null) {
       }
       if (!pageRows.length || pageRows.some((row) => !row.verified))
         recoverPl01PriceTokenRows_Viewer_(pageRows, activeCols, strippedLines, pageW, requiresTotal, totalPriceLayout);
+      recoverPl01MultilinePriceRows_Viewer_(pageRows, activeCols, requiresTotal, pNum, normItems, totalPriceLayout);
       if (!requiresTotal)
         appendPl01PricesFromRecoveredHeaders_Viewer_(
           pageRows,
