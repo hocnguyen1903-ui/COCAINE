@@ -1424,17 +1424,7 @@
         const match = S.searchResults[index];
         if (!match) return;
 
-        let queryChanged = false;
-        if (match.matchQuery) {
-            const displayQuery = stripSearchBoxAccents(match.matchQuery);
-            const inp = document.getElementById("ai-search-input");
-            if (inp && inp.value !== displayQuery) {
-                inp.value = displayQuery;
-            }
-            queryChanged = displayQuery.trim().toLowerCase() !== S.lastSearchedQuery.toLowerCase();
-            S.lastSearchedQuery = displayQuery.trim();
-        }
-        BV.ui?.updatePl01VariantsForMatch?.(queryChanged);
+        BV.ui?.updatePl01VariantsForMatch?.();
 
         const pageEl = document.getElementById("page-wrapper-" + match.page);
         if (!pageEl) return;

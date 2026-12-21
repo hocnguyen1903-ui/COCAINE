@@ -20,10 +20,10 @@ Các quyết định kỹ thuật quan trọng đã được thống nhất và 
 - **Ràng buộc**: Bảo toàn các dòng đã xác nhận (`lost === 0`) và giữ 0 sai khác trên chỉ mục tìm kiếm `#`.
 - **Phương án đã loại bỏ**: Ngoại lệ hardcode theo từng hợp đồng hoặc suy đoán ĐVT khi bản in PDF gốc để trống.
 
-## 4. Nguồn đọc thử nghiệm DEV (`DEV_PL01_DATA_SOURCE = "MAIN"`)
+## 4. Nguồn đọc thử nghiệm DEV
 
-- **Quyết định**: Trên môi trường DEV, `DEV_PL01_DATA_SOURCE` trong `backend/Code.js` đặt là `"MAIN"` để đọc danh sách hợp đồng và BOQ từ dữ liệu MAIN khi kiểm thử; mọi thao tác ghi vẫn hướng về TEST.
-- **Ràng buộc**: Chỉ chuyển lại `"TEST"` hoặc release lên Production (`npm run release`) khi người dùng yêu cầu/phê duyệt.
+- **Quyết định**: DEV đã chuyển về `"TEST"` theo yêu cầu của người dùng sau đợt kiểm thử đơn giá với dữ liệu MAIN. `DEV_PL01_DATA_SOURCE` xác định nguồn đọc danh sách hợp đồng, BOQ và chỉ mục PL01. Các thao tác ghi DEV dùng TEST.
+- **Ràng buộc**: Đổi nguồn đọc DEV hoặc release lên Production (`npm run release`) khi có yêu cầu hoặc phê duyệt của người dùng.
 
 ## 5. Bảo trì mốc Giấy ủy quyền (GUQ) BCONS và an toàn dữ liệu ghi
 
@@ -81,6 +81,7 @@ Các quyết định kỹ thuật quan trọng đã được thống nhất và 
 - Đọc cụm từ theo thứ tự dòng trong cùng ô của bảng. Dùng đường kẻ ngang riêng của từng cột khi xác định được và tạo một vùng tô cho từng dòng. Dùng chỉ mục `#` như trước để tìm hồ sơ.
 - Khi tìm nguyên văn không có kết quả, chỉ cho phép sửa một ký tự OCR trong tên kỹ thuật nếu có ngữ cảnh khớp ở trước và mã số khớp ngay sau tên. Các từ khớp nguyên văn được ưu tiên.
 - Nếu PDF trên Drive còn trang trắng đã bỏ trong bản số hóa, ánh xạ trang PDF trong phiên preview khi số trang, ngưỡng độ phủ mực và kích thước trang đồng nhất. Giữ nguồn PDF, bản số hóa và chỉ mục `#` trên Drive như cũ.
+- Khi mở preview từ danh sách hợp đồng hoặc bảng giá, ô tìm kiếm giữ cụm `#` người dùng đã nhập, bỏ ký tự `#` mở đầu. Tên công việc của dòng giá chỉ dùng để định vị kết quả trên trang nguồn. Điều hướng giữa các highlight giữ nguyên cụm đang tìm.
 
 ## 14. Chọn đơn vị trong bảng so sánh đơn giá
 

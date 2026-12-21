@@ -141,7 +141,8 @@
 
 #pl-dock-preview-panel .ai-highlight-box.active-match {
     background: rgba(255, 87, 34, 0.38) !important;
-    border: 1.5px solid #ff3d00 !important;
+    border-color: #ff3d00 !important;
+    border-width: 1.5px !important;
     z-index: 20;
 }
 

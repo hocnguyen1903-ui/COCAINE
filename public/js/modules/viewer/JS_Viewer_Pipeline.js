@@ -2111,7 +2111,7 @@
 
         SR.clearSearchState();
         const searchInp = document.getElementById("ai-search-input");
-        if (searchInp && !S.pendingPl01Context) searchInp.value = "";
+        if (searchInp) searchInp.value = S.pendingPl01Context?.rawQuery || "";
         const inp = document.getElementById("jump-page-input");
         if (inp) inp.value = "1";
 
@@ -2289,11 +2289,11 @@
             const skippedBlankPages = new Set();
 
             // 1. Quét Phụ lục bằng Cloud Vision
-            report(15, "DIGITIZING APPENDIX (AI)...");
+            report(15, "DIGITIZING FILE SCAN...");
             const isPlDoc = isPlAppendixDoc(fileObj && fileObj.name, "", targetMaHD);
             const onScanPct = (scanPct) => {
                 const mapped = 15 + Math.round(((scanPct - 20) / 22) * 35);
-                report(Math.max(15, Math.min(50, mapped)), "DIGITIZING APPENDIX (AI)...");
+                report(Math.max(15, Math.min(50, mapped)), "DIGITIZING FILE SCAN...");
             };
             const { appendixStartPage, appendixPages } = isPlDoc
                 ? await scanPlAppendixWithVision(pdf, ctx, canvas, skippedBlankPages, onScanPct, signal)
