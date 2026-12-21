@@ -385,6 +385,22 @@ function filterField0_PL(isSearching = false, immediate = false) {
 function submitPriceSearch_PL() {
     const input = document.getElementById("field0-pl");
     if (!input || !window.Pl01Prices?.isOpen()) return;
+
+    const button = document.getElementById("pl-price-submit");
+    if (button?.animate && !button.hidden) {
+        const animationId = "pl-price-submit-press";
+        button
+            .getAnimations()
+            .find((animation) => animation.id === animationId)
+            ?.cancel();
+        const pressed = { offset: 0.35, backgroundColor: "rgba(255, 186, 8, 0.36)" };
+        if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            pressed.transform = "translateY(-50%) scale(0.88)";
+        }
+        const animation = button.animate([pressed], { duration: 180, easing: "ease-out" });
+        animation.id = animationId;
+    }
+
     syncField0Highlight_PL();
     executeFilter_PL(false, false, false, false, input.value.trim().toLowerCase());
 }

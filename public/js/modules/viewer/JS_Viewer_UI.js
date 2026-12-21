@@ -1811,13 +1811,8 @@
         return true;
     }
 
-    function updatePl01VariantsForMatch(queryChanged) {
-        if (queryChanged) {
-            syncPl01VariantsForQuery(S.lastSearchedQuery, false);
-        } else if (
-            S.activePl01Context &&
-            document.getElementById("pl01-variants-dropdown")?.classList.contains("show")
-        ) {
+    function updatePl01VariantsForMatch() {
+        if (S.activePl01Context && document.getElementById("pl01-variants-dropdown")?.classList.contains("show")) {
             renderPl01VariantsDropdown(S.activePl01Context);
         }
     }
@@ -1920,19 +1915,17 @@
             (match) => !ctx.sourcePage || Number(match.page) === Number(ctx.sourcePage)
         );
 
+        SR.clearSearchState();
+        S.lastSearchedQuery = SR.stripSearchBoxAccents(ctx.rawQuery).trim();
         if (combinedMatches.length > 0) {
-            S.lastSearchedQuery = SR.stripSearchBoxAccents(ctx.rawQuery).trim();
-            SR.clearSearchState();
             S.searchResults = combinedMatches;
-            SR.onSearchReady(true, 0);
-            // Bảo toàn danh sách gợi ý khớp của hợp đồng khi lần khớp đầu tiên khớp theo cụm biến thể.
-            S.activePl01Context = ctx;
-        } else {
-            const counter = document.getElementById("search-counter");
-            if (counter) counter.textContent = "0/0";
+            SR.onSearchReady(true, Number(ctx.sourcePage) || 0, {
+                preferKeyText: ctx.sourceDescription,
+                preferContext: ctx.sourceDescription
+            });
+        } else if (ctx.sourcePage) {
+            jumpToPageNumber(ctx.sourcePage, false);
         }
-
-        if (ctx.sourcePage) jumpToPageNumber(ctx.sourcePage, false);
 
         if (hasGroups) {
             if (btn) btn.style.display = "inline-flex";
@@ -1950,14 +1943,17 @@
         S.pendingPl01Context = null;
         S.activePl01Context = ctx || null;
 
-        if (!ctx || !ctx.rawQuery) {
+        const inp = document.getElementById("ai-search-input");
+        if (inp) inp.value = ctx?.rawQuery || "";
+
+        if (!ctx?.rawQuery) {
+            SR.clearSearchState();
+            S.lastSearchedQuery = "";
             resetPl01VariantsUI(true);
+            if (ctx?.sourcePage) jumpToPageNumber(ctx.sourcePage, false);
             if (SR.focusSearchBox) SR.focusSearchBox();
             return;
         }
-
-        const inp = document.getElementById("ai-search-input");
-        if (inp) inp.value = SR.stripSearchBoxAccents ? SR.stripSearchBoxAccents(ctx.rawQuery) : ctx.rawQuery;
 
         await applyPl01ContextToViewer(ctx);
         if (SR.focusSearchBox) SR.focusSearchBox();
@@ -2073,7 +2069,11 @@
         },
         applyPl01Context: function (ctx) {
             S.pendingPl01Context = ctx || null;
-            if (ctx?.sourcePage && !S.isDocumentReady) return;
+            if (!S.isDocumentReady) {
+                const input = document.getElementById("ai-search-input");
+                if (input) input.value = ctx?.rawQuery || "";
+                return;
+            }
             return applyPl01SearchContextIfAny();
         },
         setTransitionGate: function (promise) {

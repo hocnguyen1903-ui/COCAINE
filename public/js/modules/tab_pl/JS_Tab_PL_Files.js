@@ -746,15 +746,18 @@ function viewScanFile_PL(id, name, targetRowElement = null, source = null) {
 
     clearPendingPreviewClose_PL();
 
-    const hashContext = window.activeHashContext_PL?.byFileId?.get(targetId) || null;
-    let pl01Context = hashContext;
-    if (source) {
-        pl01Context = {
-            ...(hashContext || {}),
-            sourcePage: source.page,
-            rawQuery: source.name || hashContext?.rawQuery || ""
-        };
-    }
+    const activeHash = window.activeHashContext_PL;
+    const hashContext = activeHash?.byFileId?.get(targetId);
+    const rawQuery = source?.requestedPriceQuery || hashContext?.rawQuery || activeHash?.query;
+    const pl01Context =
+        rawQuery || source
+            ? {
+                  ...hashContext,
+                  rawQuery,
+                  sourcePage: source?.page,
+                  sourceDescription: source?.workContent ?? source?.name
+              }
+            : null;
 
     const wasAlreadyOpen = Boolean(tabPL && tabPL.classList.contains("split-preview-active"));
 
@@ -2227,10 +2230,10 @@ function executeActualDelete_PL() {
     executeFilter_PL(false, false, true); // Giữ nguyên vị trí cuộn
 
     // Chỉ thông báo đang xử lý; chỉ báo thành công khi Backend đã xử lý xong
-    showToast_PL("⏳ Đang xóa file, vui lòng đợi...", "success");
+    const pendingToast = showToast_PL("⏳ Đang xóa file, vui lòng đợi...", "pending");
 
     // 3. XẾP HÀNG TUẦN TỰ GỌI BACKEND (tránh tranh chấp ScriptLock khi xóa nhiều file liên tiếp)
-    deleteScanQueuePromise_PL = deleteScanQueuePromise_PL
+    const deletion = deleteScanQueuePromise_PL
         .catch(() => {})
         .then(() => callBackend("deleteScanFilePermanently", [targetMaHD, targetFileId]))
         .then((res) => {
@@ -2277,7 +2280,11 @@ function executeActualDelete_PL() {
             if (isOutOfSync && typeof loadSystemData === "function") {
                 loadSystemData(true);
             }
+        })
+        .finally(() => {
+            if (deleteScanQueuePromise_PL === deletion) pendingToast.remove();
         });
+    deleteScanQueuePromise_PL = deletion;
 }
 
 // ==========================================================================

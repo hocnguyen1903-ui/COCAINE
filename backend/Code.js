@@ -1,8 +1,8 @@
 const PROD_SHEET_ID = "1y73SqPevgBN7s0_uhUhYQoGD1OXDbDgvHHXbLQD1EH0";
 const DEV_SCRIPT_ID = "1y--mhtap792H4Pm07uPJJEFKja4IM7R9vmVIf0RoBc1BcWqTjyaMWtqy";
 const IS_DEV_BACKEND = ScriptApp.getScriptId() === DEV_SCRIPT_ID;
-// DEV tạm đọc BOQ MAIN để kiểm thử. Giữ cấu hình này đến khi chuyển lại TEST.
-const DEV_PL01_DATA_SOURCE = "MAIN";
+// DEV đọc danh sách hợp đồng và BOQ từ TEST.
+const DEV_PL01_DATA_SOURCE = "TEST";
 const DEV_READ_MAIN_PL01 = IS_DEV_BACKEND && DEV_PL01_DATA_SOURCE === "MAIN";
 const SHEET_ID = IS_DEV_BACKEND ? "15EZK7puKwaJWbiN0ll5GinFHTYJQl_7H61Ib0ZL9liM" : PROD_SHEET_ID;
 const SHEET_NAME_TBKQ = "TBKQTT";

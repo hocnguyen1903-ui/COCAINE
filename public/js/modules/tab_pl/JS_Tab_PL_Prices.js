@@ -396,10 +396,8 @@
         const isActive = state.sortBy === key;
         const direction = isActive ? ` aria-sort="${state.ascending ? "ascending" : "descending"}"` : "";
         const nextAscending = isActive ? !state.ascending : key === "amount";
-        const note =
-            key === "contract"
-                ? `Sort contracts ${nextAscending ? "oldest first" : "newest first"}`
-                : `Sort by unit price, ${nextAscending ? "lowest first" : "highest first"}`;
+        const [ascendingNote, descendingNote] = key === "contract" ? ["Oldest", "Newest"] : ["Lowest", "Highest"];
+        const note = nextAscending ? ascendingNote : descendingNote;
         return `<th scope="col"${direction}><button type="button" data-price-sort="${key}" data-price-note="${note}" aria-label="${label}">
             <span>${label}</span><span class="pl-price-caret" aria-hidden="true"></span>
         </button></th>`;
@@ -766,6 +764,7 @@
             const result = {
                 ...candidate,
                 ...row,
+                requestedPriceQuery: candidate.queries[queries.indexOf(row.matchedPriceQuery)],
                 unitKey: row.unit.normalize("NFKC").toLowerCase().replace(/\s+/g, "")
             };
             if (row.pct === 100 && idx.findPriceLocationLabel) {

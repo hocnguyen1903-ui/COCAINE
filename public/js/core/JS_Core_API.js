@@ -667,10 +667,13 @@ function closeAllDropdowns() {
 }
 
 function showToast_PL(message, type) {
-    let toast = document.getElementById("toastNotification-pl");
+    const isPending = type === "pending";
+    const toastId = isPending ? "toastNotification-pl-pending" : "toastNotification-pl";
+    let toast = document.getElementById(toastId);
     if (!toast) {
         toast = document.createElement("div");
-        toast.id = "toastNotification-pl";
+        toast.id = toastId;
+        if (isPending) toast.setAttribute("role", "status");
         toast.style.cssText = `position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background-color: #222831; color: white; padding: 12px 25px; border-radius: 8px; font-size: 14.5px; font-weight: 500; z-index: 100000005 !important; opacity: 0; visibility: hidden; transition: all 0.3s ease-in-out; text-align: center;`;
         document.body.appendChild(toast);
     }
@@ -678,6 +681,9 @@ function showToast_PL(message, type) {
     if (type === "success") {
         toast.style.border = "1px solid #2ECC71";
         toast.style.boxShadow = "0 0 15px rgba(46, 204, 113, 0.3)";
+    } else if (isPending) {
+        toast.style.border = "1px solid #ffba08";
+        toast.style.boxShadow = "0 0 15px rgba(255, 186, 8, 0.25)";
     } else {
         toast.style.border = "1px solid #ff4d4d";
         toast.style.boxShadow = "0 0 15px rgba(255, 77, 77, 0.3)";
@@ -687,8 +693,9 @@ function showToast_PL(message, type) {
     toast._showTimer = setTimeout(() => {
         toast.style.opacity = "1";
         toast.style.visibility = "visible";
-        toast.style.bottom = "50px";
+        toast.style.bottom = isPending ? "98px" : "50px";
     }, 10);
+    if (isPending) return toast;
     toast._hideTimer = setTimeout(() => {
         toast.style.opacity = "0";
         toast.style.visibility = "hidden";
