@@ -146,13 +146,21 @@ function writeToSheetAndExportDoc_PL(data) {
           "[Tiến độ đã ký]": String(metrics.signedProgress),
           "[Gia hạn tiến độ đã ký]": metrics.signedExtDateStr,
           "[Tổng tiến độ]": metrics.totalProgressDays === "" ? "" : String(metrics.totalProgressDays),
-          "[PL gia hạn]": metrics.plExtDays === "" ? "" : String(metrics.plExtDays)
+          "[PL gia hạn]": metrics.plExtDays === "" ? "" : String(metrics.plExtDays),
+          ...metrics.signedValuePlaceholders
         };
 
+        const existingKeys = new Set();
         for (let i = 0; i < placeholders.length; i++) {
           const key = (placeholders[i] || "").toString().trim();
+          existingKeys.add(key);
           if (!Object.prototype.hasOwnProperty.call(computedOverrides, key)) continue;
           replaceVals[i] = computedOverrides[key];
+        }
+        for (const [key, value] of Object.entries(metrics.signedValuePlaceholders)) {
+          if (existingKeys.has(key)) continue;
+          placeholders.push(key);
+          replaceVals.push(value);
         }
       }
     }
@@ -322,6 +330,7 @@ function computeContractMetrics_PL_(targetSheet, data) {
   const rows = targetSheet.getRange(4, 2, targetSheet.getLastRow() - 3, 10).getValues();
   let parentRow = null;
   const prevPlRows = [];
+  const previousAdjustments = new Map();
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -330,14 +339,14 @@ function computeContractMetrics_PL_(targetSheet, data) {
     const eUpper = eStr.toUpperCase();
     if (eUpper === parentCodeUpper && !parentRow) {
       parentRow = row;
-    } else if (eUpper !== plCodeUpper && /^PL\d+\s*-\s*/i.test(eStr)) {
-      const rowParentUpper = eStr
-        .replace(/^PL\d+\s*-\s*/i, "")
-        .trim()
-        .toUpperCase();
-      if (rowParentUpper === parentCodeUpper) {
-        prevPlRows.push(row);
-      }
+      continue;
+    }
+    const previousCode = eStr.match(/^PL(\d+)\s*-\s*(.+)$/i);
+    if (eUpper === plCodeUpper || previousCode?.[2].trim().toUpperCase() !== parentCodeUpper) continue;
+    prevPlRows.push(row);
+    const prevNo = Number(previousCode[1]);
+    if (prevNo > 0 && (!plNum || prevNo < plNum)) {
+      previousAdjustments.set(prevNo, (previousAdjustments.get(prevNo) || 0) + parseVndNumber_PL_(row[9]));
     }
   }
 
@@ -359,7 +368,7 @@ function computeContractMetrics_PL_(targetSheet, data) {
   const goiThauUpper = goiThauCap.toUpperCase();
 
   const baseValue = parseVndNumber_PL_(parentRow[9]);
-  const prevPlValueSum = prevPlRows.reduce((sum, r) => sum + parseVndNumber_PL_(r[9]), 0);
+  const prevPlValueSum = Array.from(previousAdjustments.values()).reduce((sum, adjustment) => sum + adjustment, 0);
   const deltaValue = parseVndNumber_PL_(data.field2);
   const totalValue = baseValue + prevPlValueSum + deltaValue;
 
@@ -383,19 +392,30 @@ function computeContractMetrics_PL_(targetSheet, data) {
     totalProgressDays !== "" && totalProgressDays - signedProgress > 0 ? totalProgressDays - signedProgress : "";
 
   const sectionIds = [];
+  const hasPl01 = plNum === 1 || previousAdjustments.has(1);
   let bpId = "";
   let bqId = "";
   if (deltaValue !== 0) {
-    const hasPl01 = plNum === 1 || prevPlRows.some((r) => /^PL01\s*-/i.test((r[3] || "").toString().trim()));
     const bp = hasPl01 ? 404 : 410;
     bpId = String(bp);
     sectionIds.push(bpId);
     if (bp === 404 && plNum >= 2 && plNum <= 6) {
       bqId = String(403 + plNum);
       sectionIds.push(bqId);
-    } else if (bp === 410 && plNum >= 2 && plNum <= 10) {
+    } else if (bp === 410 && plNum >= 2 && plNum <= 12) {
       bqId = String(408 + plNum);
       sectionIds.push(bqId);
+    }
+  }
+
+  const signedValuePlaceholders = {};
+  if (bqId) {
+    let signedValue = baseValue;
+    for (let k = hasPl01 ? 1 : 2; k < plNum; k++) {
+      const adjustment = previousAdjustments.get(k);
+      signedValue += adjustment ?? 0;
+      signedValuePlaceholders[`[${bpId}PL${String(k).padStart(2, "0")}]`] =
+        adjustment === undefined ? "" : formatVndNumber_PL_(signedValue);
     }
   }
 
@@ -410,6 +430,7 @@ function computeContractMetrics_PL_(targetSheet, data) {
     baseValue: baseValue,
     deltaValue: deltaValue,
     totalValue: totalValue,
+    signedValuePlaceholders,
     tbcGtps: tbcGtps,
     tbcTgthd: tbcTgthd,
     signedProgress: signedProgress,

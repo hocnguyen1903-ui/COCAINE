@@ -203,7 +203,7 @@ export function computePlhdPayload(
   // Metrics từ Sổ gốc (SO HDTCXD BCONS - NTP!B4:M -> B=0, C=1, D=2, E=3, I=7, K=9)
   let parentRow: unknown[] | null = null;
   const prevPlRows: unknown[][] = [];
-  const prevPlValueByNum = new Map<number, number>();
+  const previousAdjustments = new Map<number, number>();
 
   for (const row of soRows) {
     const eStr = cellStr(row, 3).trim();
@@ -211,16 +211,14 @@ export function computePlhdPayload(
     const eUpper = eStr.toUpperCase();
     if (eUpper === parentCodeUpper && !parentRow) {
       parentRow = row;
-    } else if (eUpper !== plCodeUpper && /^PL\d+\s*-\s*/i.test(eStr)) {
-      const rowParentUpper = eStr.replace(/^PL\d+\s*-\s*/i, "").trim().toUpperCase();
-      if (rowParentUpper === parentCodeUpper) {
-        prevPlRows.push(row);
-        const m = eStr.match(/^PL(\d+)/i);
-        if (m) {
-          const prevNo = parseInt(m[1], 10);
-          prevPlValueByNum.set(prevNo, (prevPlValueByNum.get(prevNo) || 0) + parseVndNumber(row[9]));
-        }
-      }
+      continue;
+    }
+    const previousCode = eStr.match(/^PL(\d+)\s*-\s*(.+)$/i);
+    if (eUpper === plCodeUpper || previousCode?.[2].trim().toUpperCase() !== parentCodeUpper) continue;
+    prevPlRows.push(row);
+    const prevNo = Number(previousCode[1]);
+    if (prevNo > 0 && (!plNum || prevNo < plNum)) {
+      previousAdjustments.set(prevNo, (previousAdjustments.get(prevNo) || 0) + parseVndNumber(row[9]));
     }
   }
 
@@ -240,7 +238,7 @@ export function computePlhdPayload(
   const goiThauUpper = goiThauCap.toUpperCase();
 
   const baseValue = parentRow ? parseVndNumber(parentRow[9]) : 0;
-  const prevPlValueSum = prevPlRows.reduce((sum, r) => sum + parseVndNumber(r[9]), 0);
+  const prevPlValueSum = Array.from(previousAdjustments.values()).reduce((sum, adjustment) => sum + adjustment, 0);
   const deltaValue = parseVndNumber(effectiveField2);
   const totalValue = baseValue + prevPlValueSum + deltaValue;
 
@@ -316,7 +314,7 @@ export function computePlhdPayload(
       : "176/1-176/3 Nguyễn Văn Thương, Phường 25, Q. Bình Thạnh, TP. HCM";
 
   // Nhánh 404 vs 410 & Dynamic placeholders [404PLxx] / [410PLxx]
-  const hasPl01 = plNum === 1 || prevPlRows.some((r) => /^PL01\s*-/i.test(cellStr(r, 3).trim()));
+  const hasPl01 = plNum === 1 || previousAdjustments.has(1);
   const bpId = hasPl01 ? "404" : "410";
   let bqId = "";
   const valueSectionIds: string[] = [];
@@ -334,25 +332,13 @@ export function computePlhdPayload(
 
   const dynamicPlaceholders: string[] = [];
   const dynamicValues: string[] = [];
-  if (bpId === "404" && bqId) {
-    const bqNum = parseInt(bqId, 10);
-    if (bqNum >= 405 && bqNum <= 409) {
-      const count = bqNum - 404;
-      for (let k = 1; k <= count; k++) {
-        dynamicPlaceholders.push(`[404PL${String(k).padStart(2, "0")}]`);
-        const val = prevPlValueByNum.get(k);
-        dynamicValues.push(val !== undefined ? formatVndNumber(val) : "");
-      }
-    }
-  } else if (bpId === "410" && bqId) {
-    const bqNum = parseInt(bqId, 10);
-    if (bqNum >= 411 && bqNum <= 420) {
-      const maxPl = bqNum - 409;
-      for (let k = 2; k <= maxPl; k++) {
-        dynamicPlaceholders.push(`[410PL${String(k).padStart(2, "0")}]`);
-        const val = prevPlValueByNum.get(k);
-        dynamicValues.push(val !== undefined ? formatVndNumber(val) : "");
-      }
+  if (bqId) {
+    let signedValue = baseValue;
+    for (let k = hasPl01 ? 1 : 2; k < plNum; k++) {
+      const adjustment = previousAdjustments.get(k);
+      signedValue += adjustment ?? 0;
+      dynamicPlaceholders.push(`[${bpId}PL${String(k).padStart(2, "0")}]`);
+      dynamicValues.push(adjustment === undefined ? "" : formatVndNumber(signedValue));
     }
   }
 

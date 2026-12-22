@@ -112,3 +112,8 @@ Các quyết định kỹ thuật quan trọng đã được thống nhất và 
 - Với dòng đã xác nhận giá, khi OCR gán khối lượng hoặc STT sang dòng chữ lân cận, chỉ khôi phục nếu hai dòng nằm trong cột công việc, khớp với điểm bắt đầu và ô đơn giá đã nhận diện, ghép lại đúng tên OCR đã gắn với ô giá và số liệu đối chiếu ngay quanh ô giá. Giữ các ký hiệu được đọc trong ô công việc.
 - Nếu tiêu đề nhiều tầng đã cho biết vị trí cột tổng đơn giá hoặc thành tiền nhưng tên cột con bị OCR tách, có thể dùng tọa độ tiêu đề để đối chiếu tên công việc cho giá đã xác nhận. Giữ nguyên các điều kiện khớp tọa độ và số liệu của hàng.
 - Bảng giá dùng cùng nội dung cột công việc để chấm khớp, tô từ khóa và hiển thị. Tên OCR gộp từ nhiều ô không làm một mô tả thiếu ngữ cảnh trở thành kết quả khớp.
+
+## 18. Giá trị đã ký theo từng phụ lục khi xuất PLHĐ
+
+- Các dòng “Giá trị hợp đồng đã ký theo PLHĐ” trong mẫu xuất hiển thị giá trị hợp đồng gốc cộng phát sinh qua từng số PL. Dùng cùng phép tính trong bộ tính PLHĐ và nhánh Sheet dự phòng.
+- Cột K của sổ theo dõi vẫn lưu phát sinh riêng của mỗi PL. Tổng sau điều chỉnh cộng giá trị gốc, phát sinh của các PL có số nhỏ hơn PL đang xuất, và phát sinh kỳ hiện tại. Khi hồ sơ thiếu một mốc PL, giữ ô giá trị của mốc đó trống.
