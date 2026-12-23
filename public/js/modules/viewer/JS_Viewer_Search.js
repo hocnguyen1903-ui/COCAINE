@@ -133,6 +133,99 @@
         return isEditDistanceOne(strToken, queryToken);
     }
 
+    let cachedDictVersion = -1;
+    let cachedDictEquivMap = new Map();
+    function getDictWordFixEquivMap() {
+        const dictState = BV.pl01Index?.dictState;
+        const fixes = dictState?.ocrWordFixes;
+        if (!fixes || !(fixes instanceof Map) || fixes.size === 0) return null;
+        const ver = Number(dictState.version || 0);
+        if (ver === cachedDictVersion && cachedDictEquivMap.size > 0) return cachedDictEquivMap;
+        const map = new Map();
+        const addPair = (a, b) => {
+            if (!a || !b || a === b) return;
+            if (!map.has(a)) map.set(a, new Set());
+            if (!map.has(b)) map.set(b, new Set());
+            map.get(a).add(b);
+            map.get(b).add(a);
+        };
+        fixes.forEach((toAcc, fromAcc) => {
+            const a = cleanNaturalToken(fromAcc);
+            const b = cleanNaturalToken(toAcc);
+            if (a && b && a !== b) addPair(a, b);
+        });
+        cachedDictVersion = ver;
+        cachedDictEquivMap = map;
+        return map;
+    }
+
+    function isDictWordFixMatch(strToken, queryToken) {
+        if (!strToken || !queryToken || strToken === queryToken) return false;
+        const map = getDictWordFixEquivMap();
+        if (!map || map.size === 0) return false;
+        return Boolean(map.get(strToken)?.has(queryToken));
+    }
+
+    // Cách 1: Gộp nét dọc giống nhau (I/i/l <-> 1) chỉ cho token mã/quy cách có số & chữ
+    function isVerticalGlyphPairMatch(strToken, queryToken) {
+        if (!strToken || !queryToken || strToken === queryToken) return false;
+        if (strToken.length < 4 || strToken.length !== queryToken.length) return false;
+        if (strToken.includes(".") !== queryToken.includes(".")) return false;
+        if (!/[0-9]/.test(strToken) || !/[0-9]/.test(queryToken)) return false;
+        if (!/[a-z]/.test(strToken) && !/[a-z]/.test(queryToken)) return false;
+        return strToken.replace(/[il]/g, "1") === queryToken.replace(/[il]/g, "1");
+    }
+
+    function isOcrEquivTokenMatch(strToken, queryToken) {
+        return isVerticalGlyphPairMatch(strToken, queryToken) || isDictWordFixMatch(strToken, queryToken);
+    }
+
+    // Cơ chế A: Ghép 2 token mã chữ-số liền kề bị OCR tách khoảng trắng (VD: "W A07" <-> "WA07")
+    function isSplitCodePairMatch(cleanA, xA, yA, wA, hA, cleanB, xB, yB, wB, hB, queryToken) {
+        if (!cleanA || !cleanB || !queryToken) return false;
+        const aSingleLetter = cleanA.length === 1 && /^[a-z]$/.test(cleanA);
+        const bSingleLetter = cleanB.length === 1 && /^[a-z]$/.test(cleanB);
+        if (!((aSingleLetter && /[0-9]/.test(cleanB)) || (bSingleLetter && /[0-9]/.test(cleanA)))) return false;
+        const merged = cleanA + cleanB;
+        if (merged !== queryToken && !isVerticalGlyphPairMatch(merged, queryToken)) return false;
+        if (Math.abs(yA - yB) > 5) return false;
+        const gap = xB - (xA + wA);
+        const avgH = Math.max(6, (hA + hB) / 2);
+        return gap >= -3 && gap <= Math.max(4, avgH * 0.55);
+    }
+
+    // Cơ chế C: Bỏ qua duy nhất 1 token vạch đơn ("1"/"I"/"|"/"\") do OCR đọc nhầm dấu "/" kẹp giữa 2 từ chữ
+    function isSlashMisreadSeparator(rawStr, cleanStr, prevClean, nextClean) {
+        const raw = String(rawStr || "").trim();
+        if (raw !== "|" && raw !== "\\" && cleanStr !== "1" && cleanStr !== "i") return false;
+        if (!prevClean || !nextClean) return false;
+        if (prevClean.length < 2 || nextClean.length < 2) return false;
+        return !/[0-9]/.test(prevClean) && !/[0-9]/.test(nextClean);
+    }
+
+    function isMergedDictFixMatch(rawStr, qTokens, startK, endK) {
+        const map = getDictWordFixEquivMap();
+        if (!map || map.size === 0 || !rawStr) return false;
+        const parts = String(rawStr)
+            .split(/[.\-\/\\,:]+/)
+            .map(cleanNaturalToken)
+            .filter(Boolean);
+        const spanLen = endK - startK + 1;
+        if (parts.length !== spanLen || parts.length < 2) return false;
+        let usedFix = false;
+        for (let idx = 0; idx < spanLen; idx++) {
+            const qt = qTokens[startK + idx];
+            const pt = parts[idx];
+            if (pt === qt) continue;
+            if (isDictWordFixMatch(pt, qt)) {
+                usedFix = true;
+                continue;
+            }
+            return false;
+        }
+        return usedFix;
+    }
+
     function naturalWordEndRatio(raw, target) {
         const leading = String(raw || "").match(/^[^\p{L}\d]*(?:[\p{L}\d]+(?:[.,](?=\d)\d+)*)/u);
         if (leading && cleanNaturalToken(leading[0]) === target && target !== cleanNaturalToken(raw)) {
@@ -172,6 +265,7 @@
                 const step = token[3] / raw.length;
                 words.push({
                     value,
+                    raw: match[0],
                     x: token[1] + match.index * step,
                     y: token[2],
                     w: match[0].length * step,
@@ -193,10 +287,63 @@
             const ordered = lines.flatMap((line, index) =>
                 line.words.sort((a, b) => a.x - b.x).map((word) => ({ ...word, line: index }))
             );
-            for (let start = 0; start + query.length <= ordered.length; start++) {
-                if (ordered[start].value !== query[0]) continue;
-                const span = ordered.slice(start, start + query.length);
-                if (!span.every((word, i) => word.value === query[i])) continue;
+            for (let start = 0; start < ordered.length; start++) {
+                let pos = start;
+                let qIdx = 0;
+                let usedOcrEquiv = false;
+                const span = [];
+                while (qIdx < query.length && pos < ordered.length) {
+                    const cur = ordered[pos];
+                    if (cur.value === query[qIdx]) {
+                        span.push(cur);
+                        pos++;
+                        qIdx++;
+                        continue;
+                    }
+                    if (isOcrEquivTokenMatch(cur.value, query[qIdx])) {
+                        usedOcrEquiv = true;
+                        span.push(cur);
+                        pos++;
+                        qIdx++;
+                        continue;
+                    }
+                    if (pos + 1 < ordered.length) {
+                        const nxt = ordered[pos + 1];
+                        if (
+                            cur.line === nxt.line &&
+                            isSplitCodePairMatch(
+                                cur.value,
+                                cur.x,
+                                cur.y,
+                                cur.w,
+                                cur.h,
+                                nxt.value,
+                                nxt.x,
+                                nxt.y,
+                                nxt.w,
+                                nxt.h,
+                                query[qIdx]
+                            )
+                        ) {
+                            usedOcrEquiv = true;
+                            span.push(cur, nxt);
+                            pos += 2;
+                            qIdx++;
+                            continue;
+                        }
+                    }
+                    if (
+                        span.length > 0 &&
+                        pos + 1 < ordered.length &&
+                        isSlashMisreadSeparator(cur.raw, cur.value, span.at(-1).value, ordered[pos + 1].value)
+                    ) {
+                        usedOcrEquiv = true;
+                        pos++;
+                        continue;
+                    }
+                    break;
+                }
+                if (qIdx !== query.length || span.length === 0) continue;
                 if (
                     span.some((word, i) => {
                         if (!i) return false;
@@ -249,7 +396,14 @@
                         boxes.push({ line: word.line, x: word.x, y: word.y, w: word.w, h: word.h });
                     }
                 }
-                found.push({ page: page.pageNum, pageWidth: page.width, pageHeight: page.height, ...boxes[0], boxes });
+                found.push({
+                    page: page.pageNum,
+                    pageWidth: page.width,
+                    pageHeight: page.height,
+                    ...boxes[0],
+                    boxes,
+                    ...(usedOcrEquiv ? { isOcrEquiv: true } : {})
+                });
             }
         }
         return found;
@@ -290,6 +444,7 @@
 
         const isCodeMode = isSingleTechnicalCode(rawQuery);
         const matches = [];
+        const ocrEquivMatches = [];
         const ocrFallbackMatches = [];
 
         function isOverlapping(m1, m2) {
@@ -307,7 +462,7 @@
 
         function addMatch(newMatch) {
             newMatch.isCode = isCodeMode;
-            const group = newMatch.isOcrFallback ? ocrFallbackMatches : matches;
+            const group = newMatch.isOcrFallback ? ocrFallbackMatches : newMatch.isOcrEquiv ? ocrEquivMatches : matches;
             for (let i = 0; i < group.length; i++) {
                 if (isOverlapping(group[i], newMatch)) return;
             }
@@ -345,7 +500,10 @@
                 merged += qTokens[endK];
                 const isLast = endK === numTokens - 1;
                 const ok = isLast ? isPrefixTokenMatch(clean, merged) : isStrictTokenMatch(clean, merged);
-                if (ok) return { span: endK - startK + 1, target: merged };
+                if (ok) return { span: endK - startK + 1, target: merged, isOcrEquiv: false };
+                if (isOcrEquivTokenMatch(clean, merged) || isMergedDictFixMatch(rawStr, qTokens, startK, endK)) {
+                    return { span: endK - startK + 1, target: merged, isOcrEquiv: true };
+                }
             }
             return null;
         }
@@ -478,8 +636,9 @@
                     const solidPure = pure.replace(/\s+/g, "");
 
                     const isMatched = isPrefixTokenMatch(solidPure, targetWord);
+                    const isEquivMatched = !isMatched && isOcrEquivTokenMatch(solidPure, targetWord);
 
-                    if (isMatched) {
+                    if (isMatched || isEquivMatched) {
                         let widthRatio = 1;
                         if (!isAppendixPage || !/[0-9]/.test(solidPure)) {
                             widthRatio = targetWord.length / Math.max(1, solidPure.length);
@@ -493,7 +652,8 @@
                             y: b.y,
                             w: b.w,
                             h: b.h,
-                            boxes: [b]
+                            boxes: [b],
+                            ...(isEquivMatched ? { isOcrEquiv: true } : {})
                         });
                     } else if (solidPure.length > targetWord.length) {
                         let startIdx = 0;
@@ -575,6 +735,7 @@
 
                     let isFirstMatch = false;
                     let firstIsFuzzy = false;
+                    let firstIsOcrEquiv = false;
                     let firstStartRatio = 0;
                     let firstSpan = 1;
                     let firstTargetToken = qTokens[0];
@@ -584,6 +745,9 @@
                     } else if (isAppendixPage && firstClean.endsWith(qTokens[0]) && /[0-9]/.test(firstClean)) {
                         isFirstMatch = true;
                         firstStartRatio = firstClean.indexOf(qTokens[0]) / firstClean.length;
+                    } else if (isOcrEquivTokenMatch(firstClean, qTokens[0])) {
+                        isFirstMatch = true;
+                        firstIsOcrEquiv = true;
                     }
 
                     if (!isFirstMatch) {
@@ -592,6 +756,7 @@
                             isFirstMatch = true;
                             firstSpan = mergedFirst.span;
                             firstTargetToken = mergedFirst.target;
+                            firstIsOcrEquiv = Boolean(mergedFirst.isOcrEquiv);
                         }
                     }
 
@@ -611,6 +776,7 @@
                     let sequenceValid = true;
                     let lineBreakCount = 0;
                     let fuzzyUsed = firstIsFuzzy ? 1 : 0;
+                    let ocrEquivUsed = firstIsOcrEquiv;
                     let strictCount = firstIsFuzzy ? 0 : firstSpan;
                     let maxStrictLen = firstIsFuzzy ? 0 : firstClean.length;
                     const maxFuzzy = 1;
@@ -661,6 +827,7 @@
                             let isStrictOrPrefix = false;
                             let stepSpan = 1;
                             let stepTarget = qTokens[k];
+                            let stepOcrEquiv = false;
 
                             isStrictOrPrefix = isLastSearchToken
                                 ? isPrefixTokenMatch(clean, qTokens[k])
@@ -672,6 +839,56 @@
                                     isStrictOrPrefix = true;
                                     stepSpan = mergedMatch.span;
                                     stepTarget = mergedMatch.target;
+                                    stepOcrEquiv = Boolean(mergedMatch.isOcrEquiv);
+                                }
+                            }
+
+                            if (!isStrictOrPrefix && isOcrEquivTokenMatch(clean, qTokens[k])) {
+                                isStrictOrPrefix = true;
+                                stepOcrEquiv = true;
+                            }
+
+                            // Cơ chế A: kiểm tra ghép 2 token mã bị tách khoảng trắng (VD: "W A07" <-> "WA07")
+                            let stepSecondIt = null;
+                            if (!isStrictOrPrefix && tempIdx + 1 < p.textItems.length) {
+                                const nxtIt = p.textItems[tempIdx + 1];
+                                const nxtClean = cleanNaturalToken(nxtIt[0]);
+                                if (
+                                    nxtClean &&
+                                    isSplitCodePairMatch(
+                                        clean,
+                                        it[1],
+                                        it[2],
+                                        it[3],
+                                        it[4],
+                                        nxtClean,
+                                        nxtIt[1],
+                                        nxtIt[2],
+                                        nxtIt[3],
+                                        nxtIt[4],
+                                        qTokens[k]
+                                    )
+                                ) {
+                                    isStrictOrPrefix = true;
+                                    stepOcrEquiv = true;
+                                    stepSecondIt = nxtIt;
+                                    tempIdx = tempIdx + 1;
+                                }
+                            }
+
+                            // Cơ chế C: bỏ qua token vạch đơn ("1"/"I"/"|"/"\") kẹp giữa 2 từ chữ khớp truy vấn kế tiếp
+                            if (!isStrictOrPrefix && k > 0 && tempIdx + 1 < p.textItems.length) {
+                                const nxtIt = p.textItems[tempIdx + 1];
+                                const nxtClean = cleanNaturalToken(nxtIt[0]);
+                                if (
+                                    isSlashMisreadSeparator(it[0], clean, matchedList.at(-1)?.clean || "", nxtClean) &&
+                                    (isLastSearchToken
+                                        ? isPrefixTokenMatch(nxtClean, qTokens[k])
+                                        : isStrictTokenMatch(nxtClean, qTokens[k]))
+                                ) {
+                                    lastSameLineIt = it;
+                                    ocrEquivUsed = true;
+                                    continue;
                                 }
                             }
 
@@ -700,7 +917,17 @@
                                         isWrap: false,
                                         targetToken: stepTarget
                                     });
+                                    if (stepSecondIt) {
+                                        matchedList.push({
+                                            it: stepSecondIt,
+                                            clean: cleanNaturalToken(stepSecondIt[0]),
+                                            sR: 0,
+                                            isWrap: false,
+                                            targetToken: ""
+                                        });
+                                    }
                                     consumedTokens += stepSpan;
+                                    if (stepOcrEquiv) ocrEquivUsed = true;
                                     if (!isSoft) {
                                         strictCount += stepSpan;
                                         if (clean.length > maxStrictLen) maxStrictLen = clean.length;
@@ -740,6 +967,7 @@
                                     : isStrictTokenMatch(clean, qTokens[k]);
                                 let stepSpan = 1;
                                 let stepTarget = qTokens[k];
+                                let stepOcrEquiv = false;
 
                                 if (!isStrictOrPrefix) {
                                     const mergedMatch = matchMergedTokensAt(clean, it[0], k, isAppendixPage);
@@ -747,7 +975,13 @@
                                         isStrictOrPrefix = true;
                                         stepSpan = mergedMatch.span;
                                         stepTarget = mergedMatch.target;
+                                        stepOcrEquiv = Boolean(mergedMatch.isOcrEquiv);
                                     }
+                                }
+
+                                if (!isStrictOrPrefix && isOcrEquivTokenMatch(clean, qTokens[k])) {
+                                    isStrictOrPrefix = true;
+                                    stepOcrEquiv = true;
                                 }
 
                                 const isSoft = !isStrictOrPrefix && canCorrectName(it, clean);
@@ -916,6 +1150,7 @@
                                                 targetToken: stepTarget
                                             });
                                             consumedTokens += stepSpan;
+                                            if (stepOcrEquiv) ocrEquivUsed = true;
                                             if (!isSoft) {
                                                 strictCount += stepSpan;
                                                 if (clean.length > maxStrictLen) maxStrictLen = clean.length;
@@ -988,7 +1223,7 @@
                             w: boxes[0].w,
                             h: boxes[0].h,
                             boxes: boxes,
-                            ...(fuzzyUsed ? { isOcrFallback: true } : {})
+                            ...(fuzzyUsed ? { isOcrFallback: true } : ocrEquivUsed ? { isOcrEquiv: true } : {})
                         });
                     }
                 }
@@ -1041,6 +1276,9 @@
             }
         });
 
+        for (const em of ocrEquivMatches) {
+            if (!matches.some((m) => isOverlapping(m, em))) matches.push(em);
+        }
         if (!matches.length) matches.push(...ocrFallbackMatches);
         if (returnRawOnly) {
             return matches;

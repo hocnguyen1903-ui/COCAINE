@@ -477,7 +477,8 @@ function callCloudVisionApiBatch(imagesBase64Array) {
         return { str: w.str, x: nx, y: ny, w: nw, h: nh, conf: w.conf };
       });
 
-      const cleanWords = filterVisionSingleCharWords_Viewer_(correctedWords);
+      const noBleedWords = filterVisionBleedThroughWords_Viewer_(correctedWords);
+      const cleanWords = filterVisionSingleCharWords_Viewer_(noBleedWords);
 
       return { words: cleanWords, rotation: pdfRotation };
     });
@@ -820,6 +821,44 @@ function findNeighborWordsAroundIndex_Viewer_(items, idx, maxGap) {
  * Lọc token 1 chữ cái sau khi Cloud Vision trả tọa độ đã xoay chuẩn hướng đọc.
  * Giữ lại "Ô"/"O" có dấu hoặc nằm trong ngữ cảnh BOQ, chỉ loại nhiễu chồng nét/đốm nhỏ/bullet.
  */
+/**
+ * Cơ chế B: Lọc bóng chữ xuyên giấy mặt sau khi đồng thời thỏa 3 điều kiện an toàn:
+ * (1) chiều cao token >= 1.8× medH của các token bình thường cùng hàng (>= 3 token),
+ * (2) chồng lấn >= 50% diện tích lên ít nhất 1 token chữ bình thường khác,
+ * (3) độ tin cậy OCR thấp (< 0.78). Không xóa tiêu đề to hay 2 dòng sát nhau rõ nét.
+ */
+function filterVisionBleedThroughWords_Viewer_(correctedWords) {
+  if (!Array.isArray(correctedWords) || correctedWords.length < 4) return correctedWords;
+  return correctedWords.filter(function (cw) {
+    if (!cw || !(cw.str || "").trim()) return false;
+    const conf = typeof cw.conf === "number" ? cw.conf : 1;
+    if (conf >= 0.78) return true;
+
+    const cwCy = cw.y + cw.h / 2;
+    const neighbors = correctedWords.filter(function (o) {
+      if (!o || o === cw || !(o.str || "").trim()) return false;
+      const oCy = o.y + o.h / 2;
+      return Math.abs(oCy - cwCy) <= Math.max(12, Math.max(cw.h, o.h) * 0.65);
+    });
+    if (neighbors.length < 3) return true;
+
+    const hs = neighbors
+      .map(function (o) {
+        return Math.max(1, o.h || 1);
+      })
+      .sort(function (a, b) {
+        return a - b;
+      });
+    const medH = hs[Math.floor(hs.length / 2)];
+    if (cw.h < medH * 1.8) return true;
+
+    const overlapsNormalWord = neighbors.some(function (o) {
+      return o.h <= medH * 1.35 && has2dOverlapRatio_Viewer_(cw, o, 0.5);
+    });
+    return !overlapsNormalWord;
+  });
+}
+
 function filterVisionSingleCharWords_Viewer_(correctedWords) {
   const out = [];
   for (let idx = 0; idx < correctedWords.length; idx++) {

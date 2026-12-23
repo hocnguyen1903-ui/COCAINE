@@ -23,7 +23,9 @@
       "sản": "sàn",
       "cảnh": "cánh",
       "gach": "gạch",
-      "tuong": "tường"
+      "tuong": "tường",
+      "shca": "shcđ",
+      "we": "wc"
     },
     "guard_phrases": [
       "sản xuất",
@@ -94,7 +96,9 @@
     "ramp": "ram",
     "silicone": "silicon",
     "hồ bơi": "bể bơi",
-    "bột bả": "bột trét"
+    "bột bả": "bột trét",
+    "shca": "shcđ",
+    "we": "wc"
   },
   "auto_extracted": {
     "structures": [
