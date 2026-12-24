@@ -752,7 +752,7 @@ function viewScanFile_PL(id, name, targetRowElement = null, source = null) {
     const pl01Context =
         rawQuery || source
             ? {
-                  ...hashContext,
+                  ...(source ? {} : hashContext),
                   rawQuery,
                   sourcePage: source?.page,
                   sourceDescription: source?.workContent ?? source?.name

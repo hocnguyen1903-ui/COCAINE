@@ -142,10 +142,12 @@ function saveDriveCacheFast(fileId, fileName, jsonDataString) {
   if (priceUpdate) {
     try {
       const { year, revision, previousRevision, manifest, apStart, sourceUpdatedAt } = priceUpdate;
-      const rows = extractPl01PriceRows_Viewer_(manifest, fileId, apStart);
+      const quantityProofs = [];
+      const rows = extractPl01PriceRows_Viewer_(manifest, fileId, apStart, quantityProofs);
       if (rows) {
-        const files = { [fileId]: { sourceUpdatedAt, rows } };
+        const files = { [fileId]: { sourceUpdatedAt, rows, quantityProofs } };
         savePl01PriceIndexes_Viewer_(new Map([[year, { revision, previousRevision, files }]]), false);
+        if (quantityProofs.length) result.quantityProofs = quantityProofs;
       }
     } catch (err) {
       console.warn("Bỏ qua cập nhật chỉ mục đơn giá PL01:", err.message);
@@ -477,7 +479,8 @@ function callCloudVisionApiBatch(imagesBase64Array) {
         return { str: w.str, x: nx, y: ny, w: nw, h: nh, conf: w.conf };
       });
 
-      const cleanWords = filterVisionSingleCharWords_Viewer_(correctedWords);
+      const noBleedWords = filterVisionBleedThroughWords_Viewer_(correctedWords);
+      const cleanWords = filterVisionSingleCharWords_Viewer_(noBleedWords);
 
       return { words: cleanWords, rotation: pdfRotation };
     });
@@ -535,7 +538,7 @@ function getPdfBase64Chunk(fileId, chunkIndex) {
 
 const PL01_INDEX_FOLDER_ID_VIEWER = "1MwHH66jXjXZycSYvyAmC9DeVq0XvKwgW";
 // Tăng phiên bản khi thay đổi cách tách hoặc xác nhận đơn giá.
-const PL01_PRICE_RULE_VERSION_VIEWER = 44;
+const PL01_PRICE_RULE_VERSION_VIEWER = 48;
 const PL01_MAIN_PRICE_OCR_REVIEW_FILE_VIEWER = "Index_PL01_Price_OCR_MAIN_TEST_v19.json";
 const PL01_PRICE_ANCHORS_VIEWER_ = new WeakMap();
 
@@ -820,6 +823,44 @@ function findNeighborWordsAroundIndex_Viewer_(items, idx, maxGap) {
  * Lọc token 1 chữ cái sau khi Cloud Vision trả tọa độ đã xoay chuẩn hướng đọc.
  * Giữ lại "Ô"/"O" có dấu hoặc nằm trong ngữ cảnh BOQ, chỉ loại nhiễu chồng nét/đốm nhỏ/bullet.
  */
+/**
+ * Cơ chế B: Lọc bóng chữ xuyên giấy mặt sau khi đồng thời thỏa 3 điều kiện an toàn:
+ * (1) chiều cao token >= 1.8× medH của các token bình thường cùng hàng (>= 3 token),
+ * (2) chồng lấn >= 50% diện tích lên ít nhất 1 token chữ bình thường khác,
+ * (3) độ tin cậy OCR thấp (< 0.78). Không xóa tiêu đề to hay 2 dòng sát nhau rõ nét.
+ */
+function filterVisionBleedThroughWords_Viewer_(correctedWords) {
+  if (!Array.isArray(correctedWords) || correctedWords.length < 4) return correctedWords;
+  return correctedWords.filter(function (cw) {
+    if (!cw || !(cw.str || "").trim()) return false;
+    const conf = typeof cw.conf === "number" ? cw.conf : 1;
+    if (conf >= 0.78) return true;
+
+    const cwCy = cw.y + cw.h / 2;
+    const neighbors = correctedWords.filter(function (o) {
+      if (!o || o === cw || !(o.str || "").trim()) return false;
+      const oCy = o.y + o.h / 2;
+      return Math.abs(oCy - cwCy) <= Math.max(12, Math.max(cw.h, o.h) * 0.65);
+    });
+    if (neighbors.length < 3) return true;
+
+    const hs = neighbors
+      .map(function (o) {
+        return Math.max(1, o.h || 1);
+      })
+      .sort(function (a, b) {
+        return a - b;
+      });
+    const medH = hs[Math.floor(hs.length / 2)];
+    if (cw.h < medH * 1.8) return true;
+
+    const overlapsNormalWord = neighbors.some(function (o) {
+      return o.h <= medH * 1.35 && has2dOverlapRatio_Viewer_(cw, o, 0.5);
+    });
+    return !overlapsNormalWord;
+  });
+}
+
 function filterVisionSingleCharWords_Viewer_(correctedWords) {
   const out = [];
   for (let idx = 0; idx < correctedWords.length; idx++) {
@@ -1634,7 +1675,7 @@ function pl01PriceColumnType_Viewer_(text) {
   return "";
 }
 
-function pl01PositiveNumbers_Viewer_(text, field, recoverNumeric = false) {
+function pl01PositiveNumbers_Viewer_(text, field) {
   let raw = String(text || "")
     .trim()
     .replace(/\s+[.;:]$/, "")
@@ -1644,9 +1685,6 @@ function pl01PositiveNumbers_Viewer_(text, field, recoverNumeric = false) {
     const annotated = raw.match(/^(\d[\d.,]*(?:\s+\d{3})*)\s+(?:[-–—]\s*)?([\p{L}(].*)$/u);
     if (annotated && /\p{L}/u.test(annotated[2])) raw = annotated[1];
     raw = raw.replace(/\s+[|│–—-]+$/, "");
-    // OCR có thể chèn khoảng trắng giữa các chữ số trong một nhóm hàng nghìn.
-    const joined = raw.replace(/(?<=\d)\s+(?=\d)/g, "");
-    if (/^\d{1,3}(?:\.\d{3})+$|^\d{1,3}(?:,\d{3})+$/.test(joined)) raw = joined;
   } else if (field === "quantity") {
     // Cột khối lượng có thể bị dính vách ngăn "|" hoặc chữ chú thích từ cột kế bên.
     const clipped = raw.match(/^(\d[\d.,]*)\s+(?:[|│]\s*)?[\p{L}].*$/u) || raw.match(/^(\d[\d.,]*)\s*[|│]\s*[^\d].*$/u);
@@ -1655,10 +1693,6 @@ function pl01PositiveNumbers_Viewer_(text, field, recoverNumeric = false) {
   const values = new Set();
   const monetary = parsePl01UnitPrice_Viewer_(raw);
   if (monetary !== null) values.add(monetary);
-  // Chỉ đối chiếu ứng viên này với khối lượng × đơn giá khi OCR dính một số vào cuối thành tiền.
-  if (recoverNumeric && field === "total" && /^\d{1,3}(?:[.,]\d{3})+[.,]\d{4}$/.test(raw)) {
-    values.add(Number(raw.slice(0, -1).replace(/[.,]/g, "")));
-  }
   if (/^\d+[.,]\d{1,5}$/.test(raw)) {
     const decimal = Number(raw.replace(",", "."));
     if (decimal > 0) values.add(decimal);
@@ -2592,14 +2626,14 @@ function appendPl01TotalPriceRows_Viewer_(output, columns, pageNum, pageW, lines
     });
     const quantities = byColumn(layout.quantity, (text) => pl01PositiveNumbers_Viewer_(text, "quantity").length);
     const prices = byColumn(layout.price, (text) => parsePl01UnitPrice_Viewer_(text) !== null);
-    const totals = byColumn(layout.total, (text) => pl01PositiveNumbers_Viewer_(text, "total").length);
+    const totals = byColumn(layout.total, (text, cell) => pl01TotalCellNumbers_Viewer_(cell).length);
     if ([units, quantities, prices, totals].some((cells) => cells.length !== 1)) continue;
     const [unit, qty, price, total] = [units[0], quantities[0], prices[0], totals[0]];
     const numericY = [qty, price, total].map((cell) => cell.baselineY - cell.avgH / 2);
     if (Math.max(...numericY) - Math.min(...numericY) > Math.max(5, price.avgH * 0.6)) continue;
     const amount = parsePl01UnitPrice_Viewer_(price.text);
     const reconciled = pl01PositiveNumbers_Viewer_(qty.text, "quantity").flatMap((q) =>
-      pl01PositiveNumbers_Viewer_(total.text, "total").filter((value) => Math.abs(q * amount - value) < 1)
+      pl01TotalCellNumbers_Viewer_(total).filter((value) => Math.abs(q * amount - value) < 1)
     );
     const name = cleanPl01Punctuation_Viewer_(block.map((item) => item.str).join(" "));
     if (name && reconciled.length === 1)
@@ -2716,8 +2750,53 @@ function readPl01PriceCells_Viewer_(
   };
 }
 
-function pl01TotalCellNumbers_Viewer_(cell, recoverNumeric = false, totalSeparator = "") {
-  const amounts = pl01SignedNumbers_Viewer_(cell.text, "total", recoverNumeric);
+function pl01TotalCellNumbers_Viewer_(cell, _recoverNumeric = false, totalSeparator = "") {
+  const items = cell.items || [];
+  // Hai mảnh của một nhóm nghìn chỉ được ghép khi cùng dòng và sát nhau trong ô.
+  const split = cell.text.trim().match(/^([1-9]\d{0,2}([.,])\d{1,2})\s+(\d{1,2}(?:\2\d{3})+)$/);
+  if (split) {
+    if (items.length !== 2) return [];
+    const [left, right] = items;
+    if (left.str !== split[1] || right.str !== split[3]) return [];
+    const gap = right.x - left.x - left.w;
+    const charWidth = Math.min(left.w / left.str.length, right.w / right.str.length);
+    const height = Math.min(left.h, right.h);
+    const joined = left.str + right.str;
+    if (
+      gap >= 0 &&
+      gap <= 1.25 * charWidth &&
+      Math.abs(left.midY - right.midY) < 0.35 * height &&
+      /^\d{1,3}([.,])\d{3}(?:\1\d{3})+$/.test(joined)
+    )
+      return pl01SignedNumbers_Viewer_(joined, "total");
+    return [];
+  }
+  // Chữ dấu mộc tách khỏi dòng tiền: chỉ dùng một token tiền nguyên vẹn để đối chiếu.
+  if (items.length >= 2) {
+    const moneyItems = items.filter(({ str }) => /^[1-9]\d{0,2}(?:[.,]\d{3})+$/.test(str));
+    const amount = moneyItems[0];
+    if (
+      moneyItems.length === 1 &&
+      items.every(
+        (item) => item === amount || (/^(?:\p{Lu}\.?){1,6}$/u.test(item.str) && !/^(?:VND|VNĐ)$/i.test(item.str))
+      )
+    ) {
+      // Ghi chú của cột bên phải có thể cùng dòng nhưng cách hẳn mép phải của số tiền.
+      if (
+        !(amount.h > 0) ||
+        !items.every(
+          (item) =>
+            item === amount ||
+            Math.abs(item.midY - amount.midY) > amount.h ||
+            item.x - (amount.x + amount.w) >= Math.max(8, 1.2 * Math.max(amount.h, item.h))
+        )
+      )
+        return [];
+      const parsed = parsePl01MoneyByColumnSeparator_Viewer_(amount.str, totalSeparator);
+      return Number.isSafeInteger(parsed?.value) ? [parsed.value] : [];
+    }
+  }
+  const amounts = pl01SignedNumbers_Viewer_(cell.text, "total");
   if (totalSeparator === "." || totalSeparator === ",") {
     const byColumn = parsePl01MoneyByColumnSeparator_Viewer_(cell.text, totalSeparator);
     if (byColumn?.recovered && Number.isFinite(byColumn.value) && !amounts.includes(byColumn.value)) {
@@ -2735,7 +2814,7 @@ function pl01TotalCellNumbers_Viewer_(cell, recoverNumeric = false, totalSeparat
   // Ghi chú số người cạnh thành tiền có thể bị OCR ghép vào cùng ô.
   const annotated = cell.text.match(/^([-−–]?\s*\d{1,3}(?:[.,]\d{3})+)\s+(?:[|–-]\s*)?\d{1,3}\s+người\.?$/iu);
   if (annotated && cell.items[0].str.trim() === annotated[1].trim())
-    return pl01SignedNumbers_Viewer_(annotated[1], "total", recoverNumeric);
+    return pl01SignedNumbers_Viewer_(annotated[1], "total");
   // Số ký hiệu hoặc dấu mộc đứng sau thành tiền (ví dụ mã 03121) có thể lọt vào cùng ô.
   const firstTotal = cell.items[0].str.trim();
   const secondItem = cell.items[1];
@@ -2744,7 +2823,7 @@ function pl01TotalCellNumbers_Viewer_(cell, recoverNumeric = false, totalSeparat
     /^[-−–]?\d{1,3}(?:[.,]\d{3})+$/.test(firstTotal) &&
     (gapAfterFirst >= Math.max(8, cell.avgH * 1.2) || /^0\d{2,}$/.test(secondItem.str.trim()))
   ) {
-    const leading = pl01SignedNumbers_Viewer_(firstTotal, "total", recoverNumeric);
+    const leading = pl01SignedNumbers_Viewer_(firstTotal, "total");
     if (leading.length) return leading;
   }
   // Nếu OCR gộp hai ô thành tiền có cùng giá trị, dùng giá trị chung để đối chiếu phép nhân.
@@ -2753,18 +2832,128 @@ function pl01TotalCellNumbers_Viewer_(cell, recoverNumeric = false, totalSeparat
   // Khi ô thành tiền bị chữ từ cột ghi chú bao quanh một số tiền định dạng chuẩn duy nhất, chỉ tách số đó để đối chiếu.
   const proseWrapped = cell.text.match(/^[^\d]*?(\d{1,3}(?:[.,]\d{3})+)(?:[^\d].*)?$/);
   if (proseWrapped && !/\d/.test(cell.text.replace(proseWrapped[1], ""))) {
-    const wrapped = pl01SignedNumbers_Viewer_(proseWrapped[1], "total", recoverNumeric);
+    const wrapped = pl01SignedNumbers_Viewer_(proseWrapped[1], "total");
     if (wrapped.length) return wrapped;
   }
   return [];
 }
 
-function pl01SignedNumbers_Viewer_(text, field, recoverNumeric = false) {
+function pl01SignedNumbers_Viewer_(text, field) {
   const raw = String(text || "").trim();
   const deduction = raw.match(/^[-−–]\s*(\d.*)$|^\(\s*(\d[\d.,]*(?:\s+\d[\d.,]*)*)\s*\)$/u);
-  const amounts = pl01PositiveNumbers_Viewer_(deduction?.[1] ?? deduction?.[2] ?? raw, field, recoverNumeric);
+  const amounts = pl01PositiveNumbers_Viewer_(deduction?.[1] ?? deduction?.[2] ?? raw, field);
   // Phụ lục giảm trừ vẫn có đơn giá dương, còn khối lượng và thành tiền cùng âm.
   return deduction ? amounts.map((amount) => -amount) : amounts;
+}
+
+function confirmPl01ComponentQuantity_Viewer_(quantityText, components) {
+  const quantities = pl01SignedNumbers_Viewer_(quantityText, "quantity");
+  const readable = components.flatMap(({ label, price, total }) => {
+    const rate = parsePl01UnitPrice_Viewer_(price.text);
+    const amounts = pl01TotalCellNumbers_Viewer_(total);
+    return rate > 0 && amounts.length === 1 && Number.isSafeInteger(amounts[0]) && amounts[0] !== 0
+      ? [{ label, rate, amount: amounts[0] }]
+      : [];
+  });
+  if (!readable.length) return null;
+  const matches = quantities.filter((quantity) =>
+    readable.every(({ rate, amount }) => {
+      const extended = quantity * rate;
+      return Math.sign(extended) === Math.sign(amount) && Math.round(Math.abs(extended)) === Math.abs(amount);
+    })
+  );
+  return matches.length === 1 ? { quantity: matches[0], components: readable } : null;
+}
+
+function collectPl01ComponentQuantities_Viewer_(columns, headerLines, layout, page, output) {
+  const columnAt = (x) => columns.findIndex((col) => x >= col.boundLeft && x < col.boundRight);
+  const anchoredColumn = (type) => {
+    const indices = [
+      ...new Set(layout.headers.filter(([role]) => role === type).flatMap(([, , anchors]) => anchors.map(columnAt)))
+    ];
+    return indices.length === 1 ? indices[0] : -1;
+  };
+  const unitIndex = anchoredColumn("unit");
+  const qtyIndex = anchoredColumn("quantity");
+  const priceIndex = anchoredColumn("price");
+  const totalIndex = anchoredColumn("total");
+  if (unitIndex < 0 || !(unitIndex < qtyIndex && qtyIndex < priceIndex && priceIndex < totalIndex)) return;
+
+  const componentLabel = (text) => {
+    const label = removeDiacriticsLower_Viewer_(text)
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+    const name = label.match(/^(?:vat tu|vat lieu|nhan cong|may thi cong|thiet bi|vtp|mtc|vl|nc)(?:\s|$)/)?.[0].trim();
+    if (!name) return "";
+    const aliases = { "vat lieu": "vat tu", vl: "vat tu", nc: "nhan cong", mtc: "may thi cong" };
+    return (aliases[name] || name) + label.slice(name.length);
+  };
+  const componentColumns = (start, end) => {
+    const byLabel = new Map();
+    columns.slice(start, end).forEach((column, offset) => {
+      const index = start + offset;
+      const label =
+        componentLabel(column.headerNorm) ||
+        headerLines
+          .flatMap((line) => line)
+          .filter((cell) => columnAt((cell.x + cell.xEnd) / 2) === index)
+          .map((cell) => componentLabel(cell.text))
+          .find(Boolean);
+      if (label) byLabel.set(label, byLabel.has(label) ? null : column);
+    });
+    return byLabel;
+  };
+  const prices = componentColumns(priceIndex, totalIndex);
+  const endOfAmounts = columns.findIndex(
+    (column, index) => index > totalIndex && /^(?:tong cong|tong thanh tien|ghi chu)\b/.test(column.headerNorm)
+  );
+  const totals = componentColumns(totalIndex, endOfAmounts < 0 ? columns.length : endOfAmounts);
+  const withinColumn = (row, column) =>
+    row.items.length &&
+    row.items.every((item) => item.x >= column.boundLeft - 1 && item.x + item.w <= column.boundRight + 1);
+  const atLine = (col) => new Map(col.rows.filter((row) => withinColumn(row, col)).map((row) => [row.lineIndex, row]));
+  const pairs = [...prices].flatMap(([label, price]) => {
+    const total = totals.get(label);
+    return price && total ? [{ label, price: atLine(price), total: atLine(total) }] : [];
+  });
+  if (!pairs.length) return;
+
+  const unitRows = atLine(columns[unitIndex]);
+  const verified = [];
+  const middle = (cell) => cell.baselineY - cell.avgH / 2;
+  for (const row of columns[qtyIndex].rows) {
+    const unit = unitRows.get(row.lineIndex);
+    if (
+      !row.hasStt ||
+      row.isGroupStt ||
+      !withinColumn(row, columns[qtyIndex]) ||
+      !unit ||
+      !isSupportedPl01PriceUnit_Viewer_(normalizePl01PriceUnit_Viewer_(unit.text, unit.items))
+    )
+      continue;
+    const components = pairs.flatMap(({ label, price, total }) => {
+      const rateCell = price.get(row.lineIndex);
+      const amountCell = total.get(row.lineIndex);
+      if (!rateCell || !amountCell) return [];
+      const ys = [unit, row, rateCell, amountCell].map(middle);
+      return Math.max(...ys) - Math.min(...ys) <= Math.max(4, row.avgH * 0.65)
+        ? [{ label, price: rateCell, total: amountCell }]
+        : [];
+    });
+    const proof = confirmPl01ComponentQuantity_Viewer_(row.text, components);
+    if (proof) verified.push({ row, proof });
+  }
+  if (verified.length < 3) return;
+  for (const { row, proof } of verified) {
+    const raw = row.text.trim();
+    const printed = /^[-−–]?(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d+)?$/.test(raw)
+      ? Number(raw.replace(/[−–]/g, "-").replace(/\./g, "").replace(",", "."))
+      : null;
+    if (printed === proof.quantity) continue;
+    const first = row.items[0];
+    const last = row.items.at(-1);
+    output.push({ page, raw, ...proof, x: first.x, y: middle(row), width: last.x + last.w - first.x });
+  }
 }
 
 function pl01PriceRowBand_Viewer_(price, priceRows, middle, radius = 6) {
@@ -2997,7 +3186,7 @@ function appendPl01AlignedPriceRows_Viewer_(output, nameColumn, fields, usedPric
   const priceAnchors = [...boundaryRows.values()];
   const nearPrice = (row) => priceAnchors.some((price) => Math.abs(middle(price) - middle(row)) <= 4.5);
   for (const [line, row] of totals) {
-    if (!units.has(line) && !nearPrice(row) && pl01PositiveNumbers_Viewer_(row.text, "total").length) {
+    if (!units.has(line) && !nearPrice(row) && pl01TotalCellNumbers_Viewer_(row).length) {
       boundaryRows.set(line, row);
     }
   }
@@ -3379,7 +3568,7 @@ function appendPl01PriceRows_Viewer_(output, columns, pageNum, pageW, requiresTo
     appendPl01AlignedPriceRows_Viewer_(aligned, nameColumn, { ...fields, total: amountFields }, usedPrices, pageNum);
 }
 
-function extractCleanPl01PagesFromManifest_(manifest, priceRows = null) {
+function extractCleanPl01PagesFromManifest_(manifest, priceRows = null, quantityProofs = null) {
   if (!manifest || !Array.isArray(manifest.pages) || manifest.pages.length === 0) return [];
   const total = manifest.numPages || manifest.pages.length;
   const apStart = Number(manifest.appendixStartPage);
@@ -3489,9 +3678,10 @@ function extractCleanPl01PagesFromManifest_(manifest, priceRows = null) {
     let headerLineIdx = -1;
     const headerScanLimit = Math.min(parsedLineCells.length, pNum === apStart ? 20 : 8);
     for (let l = 0; l < headerScanLimit; l++) {
-      const types = priceRows
-        ? new Set(parsedLineCells[l].map((cell) => pl01PriceColumnType_Viewer_(cell.text)))
-        : null;
+      const types =
+        priceRows || quantityProofs
+          ? new Set(parsedLineCells[l].map((cell) => pl01PriceColumnType_Viewer_(cell.text)))
+          : null;
       if (
         isTableHeaderLine_Viewer_(parsedLineCells[l]) ||
         (types?.has("name") && types.has("unit") && (types.has("price") || types.has("totalPrice")))
@@ -3502,7 +3692,7 @@ function extractCleanPl01PagesFromManifest_(manifest, priceRows = null) {
       }
     }
     let totalPriceLayout = null;
-    if (priceRows && headerLineIdx < 0) {
+    if ((priceRows || quantityProofs) && headerLineIdx < 0) {
       const groupedHeader = findPl01GroupedPriceHeader_Viewer_(parsedLineCells, pageW);
       if (groupedHeader) {
         headerLineIdx = groupedHeader.index;
@@ -3510,10 +3700,14 @@ function extractCleanPl01PagesFromManifest_(manifest, priceRows = null) {
         totalPriceLayout = groupedHeader.layout;
       }
     }
-    if (priceRows && !totalPriceLayout)
+    if ((priceRows || quantityProofs) && !totalPriceLayout)
       totalPriceLayout = findPl01TotalPriceLayout_Viewer_(parsedLineCells, headerLineIdx, pageW);
     const inheritedTotal = !headerCells && prevPageCols && Math.abs(pageW - prevPageW) <= 25 && previousRequiresTotal;
     const rawHeaderSnapshot = priceRows && headerLineIdx !== -1 ? parsedLineCells.slice() : null;
+    const componentHeaders =
+      quantityProofs && headerLineIdx >= 0 && totalPriceLayout?.requiresTotal
+        ? parsedLineCells.slice(headerLineIdx, headerLineIdx + 4)
+        : null;
 
     if (pNum === apStart) {
       if (headerLineIdx !== -1) {
@@ -3760,6 +3954,8 @@ function extractCleanPl01PagesFromManifest_(manifest, priceRows = null) {
 
     // Ghép phần tiêu đề xuống dòng khi các từ nằm trong cùng một cột vật lý.
     completePl01PriceHeaders_Viewer_(cols, totalPriceLayout);
+    if (componentHeaders)
+      collectPl01ComponentQuantities_Viewer_(cols, componentHeaders, totalPriceLayout, pNum, quantityProofs);
 
     // Lưu cấu trúc cột để kế thừa cho trang PL01 tiếp theo (nếu không lặp tiêu đề)
     if (detectedColCount >= 2) {
@@ -4471,6 +4667,84 @@ function parsePl01GridInteger_Viewer_(text) {
   return Number.isSafeInteger(value) && value > 0 ? (accounting || /^[−–-]/.test(clean) ? -value : value) : null;
 }
 
+function detectPl01VerifiedQuantityPrecision_Viewer_(rows) {
+  const precisions = new Map();
+  for (const { text, value } of rows) {
+    const raw = String(text || "")
+      .trim()
+      .replace(/^[−–-]\s*/, "");
+    const match = /^(\d[\d.,]*)[.,](\d{1,5})$/.exec(raw);
+    if (!match) continue;
+    const places = match[2].length;
+    const digits = Number(raw.replace(/[.,]/g, ""));
+    if (digits / 10 ** places !== Math.abs(value)) continue;
+    precisions.set(places, (precisions.get(places) || 0) + 1);
+  }
+  const [entry] = precisions;
+  return precisions.size === 1 && entry[1] >= 3 ? entry[0] : 0;
+}
+
+function readPl01GridRecoveryPrice_Viewer_(cell) {
+  let text = cell.text.trim();
+  const edges = cell.bounds;
+  if (Array.isArray(edges) && edges.length === 2 && Array.isArray(cell.items)) {
+    const [left, right] = edges;
+    const marks = cell.items.filter(
+      ({ str, x, w }) => /^[|│]$/.test(str) && Math.min(Math.abs(x + w / 2 - left), Math.abs(x + w / 2 - right)) <= 2
+    );
+    if (marks.length === 1)
+      text = cell.items
+        .filter((item) => item !== marks[0])
+        .map(({ str }) => str)
+        .join(" ");
+  }
+  // Chỉ tạo ứng viên nguyên VND bằng cách gom lại dấu phân nhóm, giữ nguyên dãy chữ số.
+  const regrouped = /^\d{1,3}(?:[.,\s]+\d{1,3}){2,}$/.test(text) ? Number(text.replace(/[.,\s]/g, "")) : null;
+  const value = parsePl01UnitPrice_Viewer_(text) ?? parsePl01GridInteger_Viewer_(text) ?? regrouped;
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function recoverPl01GridRowNumbers_Viewer_(quantityText, priceCells, totalValues, quantityPrecision = 0) {
+  if (!priceCells.length || totalValues.length !== 1 || !Number.isSafeInteger(totalValues[0])) return null;
+  const [total] = totalValues;
+  const amounts = priceCells.map(({ text }) =>
+    /^\s*[-–—]?\s*$/.test(text) && priceCells.length > 1
+      ? 0
+      : (parsePl01UnitPrice_Viewer_(text) ?? parsePl01GridInteger_Viewer_(text))
+  );
+  const quantities = pl01SignedNumbers_Viewer_(quantityText, "quantity");
+  const tiesOut = (quantity, prices) => {
+    if (!prices.every(Number.isSafeInteger)) return false;
+    const amount = prices.reduce((sum, price) => sum + price, 0);
+    const computed = quantity * amount;
+    return amount > 0 && Math.sign(computed) === Math.sign(total) && Math.round(Math.abs(computed)) === Math.abs(total);
+  };
+  if (quantities.some((quantity) => tiesOut(quantity, amounts))) return null;
+  const candidates = [];
+  for (const [index, cell] of priceCells.entries()) {
+    if (amounts[index] !== null) continue;
+    const recovered = readPl01GridRecoveryPrice_Viewer_(cell);
+    if (recovered === null) continue;
+    const prices = amounts.slice();
+    prices[index] = recovered;
+    for (const quantity of quantities) {
+      if (tiesOut(quantity, prices)) candidates.push({ quantity, prices, total, priceIndex: index });
+    }
+  }
+  // Chỉ đặt lại dấu thập phân bị mất khi các hàng đã xác nhận cùng cột cho đúng một độ chính xác.
+  if (
+    Number.isInteger(quantityPrecision) &&
+    quantityPrecision >= 1 &&
+    quantityPrecision <= 5 &&
+    /^[-−–]?\d+$/.test(quantityText.trim()) &&
+    quantities.length === 1
+  ) {
+    const quantity = quantities[0] / 10 ** quantityPrecision;
+    if (tiesOut(quantity, amounts)) candidates.push({ quantity, prices: amounts, total, priceIndex: null });
+  }
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
 function readPl01PhysicalGrid_Viewer_(items, grid, pageW, pageH) {
   const { columns, rows, originX, originY, columnDrift, rowDrift } = grid || {};
   const valid = (edges, max, min, maxCount) =>
@@ -4511,6 +4785,11 @@ function readPl01PhysicalGrid_Viewer_(items, grid, pageW, pageH) {
     removeDiacriticsLower_Viewer_(text)
       .replace(/[^a-z0-9]+/g, " ")
       .trim();
+  const headerFixes = typeof PL01_TABLE_HEADER_FIXES_VIEWER === "undefined" ? {} : PL01_TABLE_HEADER_FIXES_VIEWER;
+  const normalizeHeader = (text) => {
+    const label = normalize(text);
+    return Object.prototype.hasOwnProperty.call(headerFixes, label) ? normalize(headerFixes[label]) : label;
+  };
   function rolesOf(header) {
     const find = (re) => header.flatMap((text, index) => (re.test(text) ? [index] : []));
     const names = find(
@@ -4545,11 +4824,12 @@ function readPl01PhysicalGrid_Viewer_(items, grid, pageW, pageH) {
     let header = contents[head].map((cell) => cell.text);
     for (let end = head; end <= Math.min(head + 2, contents.length - 1) && rows[end + 1] - rows[head] <= 65; end++) {
       if (end > head) header = header.map((text, col) => [text, contents[end][col].text].filter(Boolean).join(" "));
-      const roles = rolesOf(header.map(normalize));
+      const roles = rolesOf(header.map(normalizeHeader));
       if (!roles) continue;
       const workLeft = columns[roles.work],
         workRight = columns[roles.work + 1];
       const verified = [];
+      const pendingNumeric = [];
       for (let i = end + 1; i < contents.length; i++) {
         const line = contents[i],
           ordinal = line[roles.stt].text.trim(),
@@ -4573,7 +4853,7 @@ function readPl01PhysicalGrid_Viewer_(items, grid, pageW, pageH) {
         if (roles.sharedUnit && !/^(?:bo|cai|thanh|goi|md|met|m[23])$/.test(normalize(unitCell.text))) continue;
         const unit = canonicalPl01PriceUnit_Viewer_(normalizePl01PriceUnit_Viewer_(unitCell.text, unitCell.items));
         const amount = parsePl01UnitPrice_Viewer_(priceCell.text) ?? parsePl01GridInteger_Viewer_(priceCell.text);
-        if (!unit || !(amount > 0)) continue;
+        if (!unit) continue;
         const lastQtyToken = qtyCell.items.at(-1);
         // Bỏ dấu ngoặc vuông đơn lẻ mà OCR đọc từ vách ô, sau đó vẫn yêu cầu phép đối chiếu cùng hàng khớp.
         const quantityText =
@@ -4589,20 +4869,21 @@ function readPl01PhysicalGrid_Viewer_(items, grid, pageW, pageH) {
           const amountFromGroups = parsePl01GridInteger_Viewer_(totalCell.text);
           if (amountFromGroups !== null) totals.push(amountFromGroups);
         }
-        const proof = quantities.flatMap((q) => totals.filter((t) => Math.abs(q * amount - t) < 1).map((t) => [q, t]));
-        if (proof.length !== 1) continue;
-        verified.push({
+        const proof =
+          amount > 0
+            ? quantities.flatMap((q) => totals.filter((t) => Math.abs(q * amount - t) < 1).map((t) => [q, t]))
+            : [];
+        const row = {
           ordinal,
           workContent: work,
           name: cleanPl01Punctuation_Viewer_(work),
           unit,
-          amount,
-          verified: true,
           printed: { work, unit: unitCell.text, price: priceCell.text, quantity: qtyCell.text, total: totalCell.text },
-          proof: proof[0],
           top: rows[i],
           bottom: rows[i + 1]
-        });
+        };
+        if (proof.length === 1) verified.push({ ...row, amount, verified: true, proof: proof[0] });
+        if (!proof.length) pendingNumeric.push({ row, quantityText, priceCell, totals });
       }
       const minRows = grid.lowContrast && !roles.sharedUnit ? 2 : 3;
       if (new Set(verified.map((r) => r.ordinal)).size >= minRows && new Set(verified.map((r) => r.amount)).size >= 2) {
@@ -4610,7 +4891,16 @@ function readPl01PhysicalGrid_Viewer_(items, grid, pageW, pageH) {
         const bounds = Object.fromEntries(
           Object.entries(roleColumns).map(([role, col]) => [role, columns.slice(col, col + 2)])
         );
-        proposals.push({ verified, bounds, headerBottom: rows[end + 1] });
+        const quantityPrecision = detectPl01VerifiedQuantityPrecision_Viewer_(
+          verified.map(({ printed, proof }) => ({ text: printed.quantity, value: proof[0] }))
+        );
+        const recovered = pendingNumeric.flatMap(({ row, quantityText, priceCell, totals }) => {
+          const result = recoverPl01GridRowNumbers_Viewer_(quantityText, [priceCell], totals, quantityPrecision);
+          return result
+            ? [{ ...row, amount: result.prices[0], verified: true, proof: [result.quantity, result.total] }]
+            : [];
+        });
+        proposals.push({ verified, recovered, bounds, headerBottom: rows[end + 1] });
       }
     }
   }
@@ -4657,11 +4947,11 @@ function appendPl01GridPrices_Viewer_(rows, manifest, start, reviewedGrids) {
       const y = anchor.y - grid.rowDrift * (anchor.x - grid.originX);
       return x > chosen.bounds.price[0] && x < chosen.bounds.price[1] && y > candidate.top && y < candidate.bottom;
     };
-    const isAmbiguous = (row, identity) =>
+    const isAmbiguous = (row, identity, includeRecovered = false) =>
       others.some(
         (option) =>
           option.lowContrast === chosen.lowContrast &&
-          option.verified.some(
+          (includeRecovered ? [...option.verified, ...option.recovered] : option.verified).some(
             (other) =>
               Math.min(other.bottom, row.bottom) - Math.max(other.top, row.top) >
                 Math.min(other.bottom - other.top, row.bottom - row.top) * 0.5 && key(other) !== identity
@@ -4737,11 +5027,25 @@ function appendPl01GridPrices_Viewer_(rows, manifest, start, reviewedGrids) {
     const prices = new Set(existing.map((row) => row.amount));
     const names = new Set(existing.map((row) => normalize(row.workContent || row.name)));
     const added = new Set();
-    for (const row of chosen.verified) {
-      if (prices.has(row.amount) || names.has(normalize(row.workContent))) continue;
+    const acceptedNames = new Set(names);
+    const recovered = new Set(chosen.recovered);
+    for (const row of [...chosen.verified, ...chosen.recovered]) {
+      const normalizedName = normalize(row.workContent);
+      const recoveredRow = recovered.has(row);
+      if (prices.has(row.amount) || names.has(normalizedName)) continue;
       const identity = key(row);
-      if (added.has(identity) || isAmbiguous(row, identity)) continue;
+      if (added.has(identity) || isAmbiguous(row, identity, recoveredRow)) continue;
+      if (
+        recoveredRow &&
+        (acceptedNames.has(normalizedName) ||
+          existing.some((item) => {
+            const anchor = PL01_PRICE_ANCHORS_VIEWER_.get(item);
+            return anchor && isOnPrintedPrice(anchor, row);
+          }))
+      )
+        continue;
       added.add(identity);
+      acceptedNames.add(normalizedName);
       const { name, workContent, unit, amount } = row;
       rows.push({ page: page.pageNum, name, workContent, unit, amount, verified: true });
     }
@@ -4751,11 +5055,11 @@ function appendPl01GridPrices_Viewer_(rows, manifest, start, reviewedGrids) {
   }
 }
 
-function extractPl01PriceRows_Viewer_(manifest, fileId, apStart) {
+function extractPl01PriceRows_Viewer_(manifest, fileId, apStart, quantityProofs = null) {
   if (!Array.isArray(manifest?.pages) || (manifest.fileId && manifest.fileId !== fileId)) return null;
   const rows = [];
   const start = Number(manifest.appendixStartPage) || Number(apStart);
-  extractCleanPl01PagesFromManifest_({ ...manifest, appendixStartPage: start }, rows);
+  extractCleanPl01PagesFromManifest_({ ...manifest, appendixStartPage: start }, rows, quantityProofs);
   if (start > 0) appendPl01GridPrices_Viewer_(rows, manifest, start);
   return rows;
 }
@@ -5090,7 +5394,7 @@ function getPl01PriceRows_Viewer_(requests) {
       const index = indexes.get(year);
       const entry = index && Object.prototype.hasOwnProperty.call(index.files, fileId) && index.files[fileId];
       const cacheKey = entry?.jsonId
-        ? `PL01_PRICE_ROWS_V${PL01_PRICE_RULE_VERSION_VIEWER}:${index.fileId}:${index.updatedAt}:${fileId}:${entry.jsonId}`
+        ? `PL01_PRICE_DETAIL_V${PL01_PRICE_RULE_VERSION_VIEWER}:${index.fileId}:${index.updatedAt}:${fileId}:${entry.jsonId}`
         : "";
       return { fileId, year, entry, cacheKey, revision: index?.revision || 0 };
     } catch (err) {
@@ -5122,17 +5426,17 @@ function getPl01PriceRows_Viewer_(requests) {
   const results = files.map(({ fileId, year, entry, cacheKey, revision }) => {
     if (!entry) return { fileId, status: "unavailable" };
     const sourceUpdatedAt = Number(entry.sourceUpdatedAt) || 0;
-    const success = (rows) => {
+    const success = ({ rows, quantityProofs }) => {
       if (revision) {
         if (!indexUpdates.has(year)) indexUpdates.set(year, { revision, files: {} });
-        indexUpdates.get(year).files[fileId] = { sourceUpdatedAt, rows };
+        indexUpdates.get(year).files[fileId] = { sourceUpdatedAt, rows, quantityProofs };
       }
-      return { fileId, status: "ok", rows, revision, sourceUpdatedAt };
+      return { fileId, status: "ok", rows, quantityProofs, revision, sourceUpdatedAt };
     };
     if (cached[cacheKey]) {
       try {
-        const rows = JSON.parse(decompressGzipString_Viewer_(cached[cacheKey]));
-        if (Array.isArray(rows)) return success(rows);
+        const detail = JSON.parse(decompressGzipString_Viewer_(cached[cacheKey]));
+        if (Array.isArray(detail?.rows) && Array.isArray(detail.quantityProofs)) return success(detail);
       } catch (err) {
         // Đọc lại tệp khi cache không còn hợp lệ.
       }
@@ -5141,7 +5445,8 @@ function getPl01PriceRows_Viewer_(requests) {
       const text = manifests.get(entry.jsonId) || readPl01PriceManifest_Viewer_(fileId, entry.jsonId);
       if (!text) return { fileId, status: "unavailable" };
       const manifest = JSON.parse(decompressGzipString_Viewer_(text));
-      const rows = extractPl01PriceRows_Viewer_(manifest, fileId, entry.apStart);
+      const quantityProofs = [];
+      const rows = extractPl01PriceRows_Viewer_(manifest, fileId, entry.apStart, quantityProofs);
       if (!rows) return { fileId, status: "unavailable" };
       if (DEV_READ_MAIN_PL01) {
         if (reviewedFiles === undefined) reviewedFiles = readMainPl01PriceOcrReview_Viewer_();
@@ -5156,16 +5461,16 @@ function getPl01PriceRows_Viewer_(requests) {
           manifest
         );
       }
-      const rowsWithUnit = getPl01RowsWithUnit_Viewer_(rows);
+      const detail = { rows: getPl01RowsWithUnit_Viewer_(rows), quantityProofs };
       if (cacheKey) {
         try {
-          const packed = compressGzipString_Viewer_(JSON.stringify(rowsWithUnit));
+          const packed = compressGzipString_Viewer_(JSON.stringify(detail));
           if (packed.length < 95000) cacheUpdates[cacheKey] = packed;
         } catch (err) {
           // Vẫn trả kết quả khi cache không ghi được.
         }
       }
-      return success(rowsWithUnit);
+      return success(detail);
     } catch (err) {
       return { fileId, status: "unavailable" };
     }

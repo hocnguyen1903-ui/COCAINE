@@ -18,7 +18,7 @@ Nếu đã có quyền đọc `D:/Projects/AGENTS.md` và nội dung chưa đư�
 ## 2. File Map (read the relevant file directly; do NOT scan the repo)
 
 - `index.html`: 5 tabs (`tab-about`, `tab-hdtcxd`, `tab-plhd`, `tab-tbkq`, `tab-drawing`), modals, right dock preview (`#pl-dock-preview-panel`).
-- `Dictionary.json`: PL01 `#` search config (`scoring_config`, `manual_synonyms`, `auto_extracted`).
+- `Dictionary.json`: cấu hình tìm kiếm PL01 `#`, sửa OCR hiển thị và sửa nhãn tiêu đề lưới đơn giá (`pl01_table_header_fixes`).
 - `backend/`
   - `Code.js`: `doPost(e)` router, HMAC session auth (`BCONS2.*`), users (`User_Registry`), `getSystemData()`, Ably.
   - `API_Drawing.js`: mindmap (`Drawing_Log`), tasks (`Task_Log`), chunked Drive upload, OCR + Gemini extraction (`extractDataFromImages`).
@@ -38,7 +38,9 @@ Nếu đã có quyền đọc `D:/Projects/AGENTS.md` và nội dung chưa đư�
 - `public/css/`: `core/` (`CSS_Base`, `CSS_Forms`, `CSS_Components`, `CSS_Theme_Light`), `modules/` (`CSS_Tab_PL`, `CSS_Viewer`, `CSS_Drawing`).
 - `gdp.js`, `release.js`, `sync.js`: deploy GAS DEV cùng bộ tính đóng gói từ Edge Functions, release (`npm run release`), và sync (`npm run sync`).
 - `scripts/build-pl01-price-index.cjs`: kiểm tra JSON OCR và dựng index đơn giá theo năm bằng bộ đọc của backend.
+- `scripts/gas-staging.cjs`: đóng gói quy tắc sửa nhãn tiêu đề PL01 từ `Dictionary.json` cùng mã GAS khi deploy.
 - `scripts/audit-pl01-price-coverage.cjs`: rà ngược hàng có đơn vị, đơn giá và thành tiền từ dữ liệu OCR, rồi đối chiếu với index đơn giá.
+- `scripts/test-pl01-total-cell.cjs`: chạy bằng Node để kiểm tra cách đọc số tiền bị tách, chữ dấu mộc và các trường hợp phải giữ chờ đối chiếu.
 - `HANDOFF.md`: tài liệu bàn giao tiến độ, quyết định kỹ thuật và công việc còn lại giữa các AI Agent.
 - `docs/SUPABASE_MIGRATION_PLAN.md`: lộ trình chuyển 8 sheet ẩn sang Supabase (Postgres + Edge Functions), gồm checklist làm tay và 5 phase triển khai.
 - `supabase/`: `deploy.js`, Edge Functions (`health`, `calc-contracts-summary`, `calc-tbkqtt`, `calc-hdtcxd`, `calc-plhd`, `_shared/`) và migrations (`0001_init_core_tables.sql`, `0002_seed_bcons_signers.sql`).

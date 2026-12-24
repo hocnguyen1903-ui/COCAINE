@@ -120,6 +120,7 @@
 /* 3. Ô HIGHLIGHT TÌM KIẾM TỌA ĐỘ AI */
 #pl-dock-preview-panel .ai-highlight-box {
     position: absolute;
+    box-sizing: border-box;
     background: rgba(255, 235, 59, 0.28);
     border: 1px solid rgba(255, 186, 8, 0.85);
     border-radius: 2px;

@@ -1133,7 +1133,11 @@
         if (forPreview) {
             return BV.findPl01PriceGrids(luminance, ...dimensions)
                 .slice(0, 1)
-                .map((grid) => ({ ...grid, cellRows: BV.findPl01PreviewCellRows?.(luminance, ...dimensions, grid) }));
+                .map((grid) => {
+                    const cellRows = BV.findPl01PreviewCellRows?.(luminance, ...dimensions, grid);
+                    const mergedRows = BV.findPl01PreviewMergedRows?.(luminance, ...dimensions, grid);
+                    return { ...grid, cellRows, ...(mergedRows ? { mergedRows } : {}) };
+                });
         }
         return [
             ...BV.findPl01PriceGrids(luminance, ...dimensions),

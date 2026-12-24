@@ -1911,21 +1911,21 @@
 
         if (S.activePl01Context !== ctx) return;
 
-        const combinedMatches = [...primaryMatches, ...variantMatches].filter(
-            (match) => !ctx.sourcePage || Number(match.page) === Number(ctx.sourcePage)
-        );
+        const combinedMatches = [...primaryMatches, ...variantMatches];
+        const sourcePage = Number(ctx.sourcePage) || 0;
+        const hasMatchOnSourcePage = combinedMatches.some((match) => Number(match.page) === sourcePage);
 
         SR.clearSearchState();
         S.lastSearchedQuery = SR.stripSearchBoxAccents(ctx.rawQuery).trim();
         if (combinedMatches.length > 0) {
             S.searchResults = combinedMatches;
-            SR.onSearchReady(true, Number(ctx.sourcePage) || 0, {
+            SR.onSearchReady(true, sourcePage, {
                 preferKeyText: ctx.sourceDescription,
-                preferContext: ctx.sourceDescription
+                preferContext: ctx.sourceDescription,
+                scrollToMatch: !sourcePage || hasMatchOnSourcePage
             });
-        } else if (ctx.sourcePage) {
-            jumpToPageNumber(ctx.sourcePage, false);
         }
+        if (sourcePage && !hasMatchOnSourcePage) jumpToPageNumber(sourcePage, false);
 
         if (hasGroups) {
             if (btn) btn.style.display = "inline-flex";

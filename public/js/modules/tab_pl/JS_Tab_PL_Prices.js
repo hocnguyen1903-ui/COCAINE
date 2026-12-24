@@ -987,7 +987,7 @@
         return true;
     }
 
-    function update(query, data, idx) {
+    function update(query, eligible, idx) {
         if (!bindControls()) return false;
         summaryAvailable = Boolean(window.activeHashContext_PL?.query && idx?.matchPriceRows);
         syncSummaryToggle();
@@ -999,10 +999,12 @@
         }
 
         const candidates = new Map();
-        data.forEach((item) => {
-            const match = item._pl01Match;
-            const record = match && idx.state.byFileId.get(match.fileId);
-            if (!record || match.bestPct < 75 || candidates.has(record.fileId)) return;
+        eligible.forEach(({ item, record, queries }) => {
+            const existing = candidates.get(record.fileId);
+            if (existing) {
+                existing.queries = [...new Set([...existing.queries, ...queries])];
+                return;
+            }
             const source = idx.state.years[record.year];
             candidates.set(record.fileId, {
                 fileId: record.fileId,
@@ -1020,9 +1022,7 @@
                     ?.split(";;")
                     .find((entry) => entry.startsWith(record.fileId + "|"))
                     ?.split("|")[1],
-                queries: match.sections?.filter((section) => section.matched).map((section) => section.query) || [
-                    match.rawQuery
-                ]
+                queries
             });
         });
 
