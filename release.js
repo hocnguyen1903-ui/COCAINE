@@ -2,6 +2,7 @@
 const fs = require("fs");
 const readline = require("readline");
 const { execFileSync, execSync } = require("child_process");
+const { readPl01TableHeaderFixes, withGasStaging } = require("./scripts/gas-staging.cjs");
 
 function runGit(args, inherit = false) {
   return execFileSync("git", args, {
@@ -107,18 +108,22 @@ async function main() {
       process.exit(0);
     }
 
-    const backendChanged = staged.split(/\r?\n/).some((f) => f.trim().startsWith("backend/"));
+    const stagedFiles = staged.split(/\r?\n/).map((file) => file.trim());
+    const headerFixesChanged =
+      stagedFiles.includes("Dictionary.json") &&
+      JSON.stringify(JSON.parse(runGit(["show", "HEAD:Dictionary.json"])).pl01_table_header_fixes ?? {}) !==
+        JSON.stringify(readPl01TableHeaderFixes(__dirname));
+    const backendChanged = stagedFiles.some((file) => file.startsWith("backend/")) || headerFixesChanged;
+    const depMatch =
+      backendChanged && fs.readFileSync("gdp.js", "utf8").match(/const\s+DEPLOYMENT_ID\s*=\s*["']([^"']+)["']/);
+    if (backendChanged && !depMatch) throw new Error("Không tìm thấy cấu hình deploy GAS MAIN trong gdp.js.");
 
     runGit(["commit", "-m", commitMsg], true);
     if (backendChanged) {
-      execSync("npx clasp push --force", { stdio: "inherit" });
-      const gdpSrc = fs.readFileSync("gdp.js", "utf8");
-      const depMatch = gdpSrc.match(/const\s+DEPLOYMENT_ID\s*=\s*["']([^"']+)["']/);
-      if (depMatch) {
-        execSync(`npx clasp deploy -i ${depMatch[1]} -d "Quick update"`, { stdio: "inherit" });
-      } else {
-        execSync("node gdp.js", { stdio: "inherit" });
-      }
+      withGasStaging(__dirname, (cwd) => {
+        execSync("npx clasp push --force", { cwd, stdio: "inherit" });
+        execSync(`npx clasp deploy -i ${depMatch[1]} -d "Quick update"`, { cwd, stdio: "inherit" });
+      });
     } else {
       console.log("⏭️ Thư mục backend/ không có thay đổi — bỏ qua bước deploy GAS.");
     }

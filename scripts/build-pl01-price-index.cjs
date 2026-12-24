@@ -4,6 +4,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const zlib = require("node:zlib");
 const { createPl01PriceAudit } = require("./audit-pl01-price-coverage.cjs");
+const { readPl01TableHeaderFixes } = require("./gas-staging.cjs");
 
 function decodeJson(text) {
   const json = text.startsWith("GZ:") ? zlib.gunzipSync(Buffer.from(text.slice(3), "base64")).toString("utf8") : text;
@@ -33,7 +34,10 @@ const tableLayouts = layoutFile ? readJson(layoutFile) : null;
 if (layoutFile && (tableLayouts?.version !== 1 || !tableLayouts.files))
   throw new Error("Tệp bố cục bảng PL01 không hợp lệ.");
 
-const parser = vm.createContext({ console });
+const parser = vm.createContext({
+  console,
+  PL01_TABLE_HEADER_FIXES_VIEWER: readPl01TableHeaderFixes(path.join(__dirname, ".."))
+});
 const parserPath = path.join(__dirname, "../backend/API_Viewer.js");
 vm.runInContext(fs.readFileSync(parserPath, "utf8"), parser, { filename: parserPath });
 const parserVersion = vm.runInContext("PL01_PRICE_RULE_VERSION_VIEWER", parser);
@@ -90,7 +94,8 @@ for (const file of manifests) {
     if (Object.hasOwn(shard.files, manifest.fileId)) {
       throw new Error(`Có nhiều tệp JSON OCR cho ${entry.maHD}.`);
     }
-    const rows = parser.extractPl01PriceRows_Viewer_(manifest, manifest.fileId, entry.apStart);
+    const quantityProofs = [];
+    const rows = parser.extractPl01PriceRows_Viewer_(manifest, manifest.fileId, entry.apStart, quantityProofs);
     if (!rows) throw new Error(`Không đọc được JSON OCR của ${entry.maHD}.`);
     let hash;
     const getHash = () => (hash ??= crypto.createHash("sha256").update(text, "utf8").digest("hex"));
@@ -117,7 +122,8 @@ for (const file of manifests) {
     audit.auditManifest(manifest, entry, rows, path.basename(file), tablePages, priceGrids);
     shard.files[manifest.fileId] = {
       sourceUpdatedAt: Number(entry.sourceUpdatedAt) || 0,
-      rows: parser.getPl01RowsWithUnit_Viewer_(rows)
+      rows: parser.getPl01RowsWithUnit_Viewer_(rows),
+      quantityProofs
     };
   }
 }

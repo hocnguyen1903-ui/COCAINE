@@ -117,3 +117,58 @@ Các quyết định kỹ thuật quan trọng đã được thống nhất và 
 
 - Các dòng “Giá trị hợp đồng đã ký theo PLHĐ” trong mẫu xuất hiển thị giá trị hợp đồng gốc cộng phát sinh qua từng số PL. Dùng cùng phép tính trong bộ tính PLHĐ và nhánh Sheet dự phòng.
 - Cột K của sổ theo dõi vẫn lưu phát sinh riêng của mỗi PL. Tổng sau điều chỉnh cộng giá trị gốc, phát sinh của các PL có số nhỏ hơn PL đang xuất, và phát sinh kỳ hiện tại. Khi hồ sơ thiếu một mốc PL, giữ ô giá trị của mốc đó trống.
+
+## 19. Khôi phục dấu phân cách số theo lưới PL01
+
+- Bộ đọc v45 chỉ thử khôi phục một ô khi lưới và tiêu đề cột đã được xác nhận bằng các hàng đọc được. Giữ nguyên dãy chữ số của tiền, chỉ bỏ vạch OCR đứng riêng tại biên ô và chỉ đặt lại dấu thập phân khối lượng khi ít nhất ba hàng đã kiểm chứng trong cùng cột cùng xác nhận độ chính xác.
+- Chỉ bổ sung kết quả khi phép nhân từ các ô trong hàng khớp thành tiền sau khi làm tròn đến đồng và cho đúng một ứng viên. Dùng ảnh cắt từ ô gốc để rà lại ca OCR đổi chữ số. Giữ chuỗi OCR nguồn để đối chiếu.
+
+## 20. Đối chiếu khối lượng qua đơn giá và thành tiền thành phần
+
+- Khi BOQ có cột Đơn giá và Thành tiền chia theo thành phần, ghép các cột có cùng nhãn trong hai nhóm tiêu đề. Dùng các ô nằm trọn trong cột đã nhận diện và trên cùng hàng có STT, ĐVT hợp lệ. Chỉ dùng bố cục có ít nhất ba hàng đối chiếu được.
+- Chỉ xác nhận khối lượng khi mọi cặp đọc được cùng khớp một ứng viên OCR sau khi làm tròn thành tiền đến đồng. Lưu kết quả kèm chuỗi OCR, vị trí và cặp số đối chiếu trong dữ liệu dẫn xuất. Quy tắc xác nhận đơn giá tổng tiếp tục dùng các điều kiện riêng của bộ đọc giá.
+
+## 21. Xác nhận thêm đường kẻ và so giá trị ô kích thước trong preview PL01
+
+- Giữ các ranh giới ô đã nhận diện trong preview. Chỉ bổ sung đường kẻ khi còn nét mực trong chính cột đang xét, đủ cột khác xác nhận cùng cao độ và có cả hai vách dọc tại giao điểm. Điều kiện vách dọc loại chữ trải ngang trong ô gộp.
+- Với truy vấn số thuần, so giá trị chính xác theo dấu phẩy thập phân khi đã nhận diện tiêu đề cột kích thước hoặc số lượng và toàn bộ nội dung ô là một số. Tô đúng chuỗi in trên trang. Các cột mã, mô tả, khối lượng và tiền dùng cơ chế tìm hiện có.
+- Ô Excel in qua hai trang được chấm theo hai vùng đã đối chiếu với đúng bản scan. Từng từ tính theo trang chứa nó. Nguyên cụm tính một lần theo thứ tự các phần. Highlight từng phần theo vùng in tương ứng.
+
+## 22. Tìm quy cách nhiều chiều và chấm kết quả KEN sau xử lý
+
+- Trong preview PL01, quy cách có thể dùng `x` hoặc `×` và khoảng trắng quanh dấu nhân. So nguyên thứ tự các thành phần số và đơn vị. Chỉ nối các phần nằm sát nhau trên cùng dòng trong một ô có lưới, giữ tọa độ in để tô sáng.
+- Điểm Đọc không dấu của KEN tính các lượt khớp sau xử lý, gồm lượt tìm bằng từ điển, đối chiếu mã và nối mã đã có kết quả đúng vị trí. Từng từ đối chiếu một lần theo trang. Nguyên cụm chỉ cộng khi toàn bộ cụm khớp đúng thứ tự trong ô. Giữ số liệu theo OCR thô để đối chiếu.
+- Dùng cách sắp dòng theo tọa độ hiện có nếu tìm được nguyên cụm. Khi OCR làm mất chữ, đổi mã hoặc cho tọa độ chồng lấn không xác định được thứ tự, giữ dữ liệu nguồn để đối chiếu.
+
+## 23. Chấm dấu theo OCR gốc cho nguyên cụm KEN
+
+- Ở tiêu chí Đọc có dấu, tính nguyên cụm là chưa khớp nếu kết quả chỉ khớp nhờ sửa dấu tiếng Việt sau OCR. Giữ nguyên cụm trong mẫu số để phản ánh lỗi đọc dấu. Từng từ vẫn chấm theo đầu ra sau xử lý.
+- Dùng cùng ô đối chứng để so ba bản văn bản gồm scan đã đối chiếu, OCR gốc và kết quả sau xử lý. Chỉ ghi nhận trường hợp sửa dấu nằm trong chính đoạn khớp. Hiệu chỉnh này thuộc bộ chấm benchmark.
+
+## 24. Khóa phương pháp benchmark OCR/IDP v1.0
+
+- Người dùng phê duyệt toàn bộ bản 0.1. Phiên bản APPROVED v1.0 khóa công thức, mẫu số, quy tắc chuẩn hóa, ghép kết quả, ngưỡng vị trí và ranh giới giữa nhận diện, Search, định vị và cấu trúc bảng.
+- Các phép V7–V9 dùng trọng số 50:50 hoặc lưới hỗ trợ chỉ dùng để tra cứu lịch sử. Báo cáo v1.0 tuân theo [BENCHMARK_STANDARD.md](docs/BENCHMARK_STANDARD.md) và ghi UNVERIFIABLE khi thiếu bằng chứng. Thay đổi phương pháp cần bản mới và phê duyệt lại.
+
+## 25. Chuẩn hóa nhãn tiêu đề lưới đơn giá PL01
+
+- Dùng `pl01_table_header_fixes` trong `Dictionary.json` để sửa nhãn khớp toàn ô khi nhận diện tiêu đề. Áp dụng cùng cấu hình ở GAS và lệnh dựng chỉ mục cục bộ. Các bước xác nhận hàng và đối chiếu số liệu giữ nguyên điều kiện hiện có.
+
+## 26. Tách đọc số đúng ô khỏi đối chiếu phép nhân PL01
+
+- Khi OCR tách giữa nhóm nghìn của thành tiền, chỉ ghép hai mảnh sát nhau, cùng dòng và cùng ô, giữ nguyên mọi chữ số. Khi có một token tiền nguyên vẹn, có thể dùng nó để đối chiếu dấu của khối lượng nếu chữ dấu mộc tách khỏi dòng tiền hoặc ghi chú nằm tách hẳn bên phải. Không cắt chữ số cuối của thành tiền để làm cho phép nhân khớp.
+
+- Trong phép kiểm tra này, khóa thành tiền theo giá trị đã đọc. Chỉ thử cách hiểu dấu `.` và `,` ở khối lượng hoặc đơn giá, giữ nguyên dãy chữ số. OCR thiếu, thừa hoặc nhầm chữ số vẫn chấm sai ở ô đó, kể cả khi phép tính suy ra đúng số in.
+- Đối chiếu `Khối lượng × Đơn giá = Thành tiền` khi cả ba giá trị có bằng chứng đọc từ đúng ba ô trên cùng hàng. Ô trống, dấu gạch và ô chưa đọc rõ không đủ điều kiện đối chiếu. Không suy ngược giá trị còn thiếu từ hai ô khác.
+- Chấm từng giá trị đã đọc theo số in và vị trí ô, kể cả ô Thành tiền ở dòng tổng nhóm. ĐVT dùng để xác định giá có thể đưa vào chỉ mục tổng hợp. Dữ liệu đối chứng chỉ dùng để chấm giá trị và vị trí mà KEN đã xuất.
+- Báo riêng phạm vi truy xuất chỉ mục đơn giá và phạm vi nhận diện số đúng ô. Điểm chỉ mục đơn giá đã công bố là kết quả của phép đo lịch sử trên đầu ra chỉ mục, không dùng làm điểm đọc số cho toàn bộ PL01.
+
+## 27. Phạm vi tìm trong bảng đơn giá và trong PDF
+
+- Bảng đơn giá áp dụng các bộ lọc hồ sơ và chấm truy vấn trên chỉ mục đơn giá. Kết quả khớp văn bản của `#` không quyết định hồ sơ có được xét giá hay không.
+- Khi mở PDF từ dòng giá, dùng truy vấn của dòng đã chọn và ưu tiên trang nguồn cho điểm mở. Giữ toàn bộ kết quả định vị trong PDF để điều hướng, kể cả khi trang nguồn không có vùng tô khớp.
+
+## 28. Chiều rộng vùng Highlight trên PDF
+
+- Xác định phần chữ cần tô trong chuỗi OCR gốc, kể cả khi truy vấn đã bỏ dấu hoặc chỉ khớp một phần mã. Cache cũ chỉ có khung từ nên ước lượng vị trí phần khớp theo độ rộng tương đối của ký tự, sau đó giới hạn trong khung từ. Với số thập phân cùng giá trị, tô đủ số được in.
+- Dùng tọa độ phần cần tô để vẽ. Tọa độ ghép và sắp xếp kết quả tìm kiếm tiếp tục phục vụ lượt tìm và điều hướng. Viền nằm trong chiều rộng khung để tránh tô lấn chữ kế bên.

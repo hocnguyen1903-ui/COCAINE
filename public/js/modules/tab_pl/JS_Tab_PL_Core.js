@@ -476,8 +476,8 @@ function executeFilter_PL(
 
     if (!isLoadMore) currentRenderLimit_PL = Math.max(currentRenderLimit_PL, 50);
 
-    const { finalData, sumHDPL, sumPL } = filterAndSortData_PL(query);
-    if (window.Pl01Prices?.update(query, finalData, idxApi)) return;
+    const { finalData, sumHDPL, sumPL, priceCandidates } = filterAndSortData_PL(query);
+    if (window.Pl01Prices?.update(query, priceCandidates, idxApi)) return;
 
     const headerHTML = buildHeaderHTML_PL(sumHDPL, sumPL);
 
@@ -687,9 +687,16 @@ function filterAndSortData_PL(query) {
     let hasActiveHashSearch = false;
     const hashContextByFileId = new Map();
     const hashContextByMaHD = new Map();
+    const priceCandidates = [];
     let firstRawHashQuery = "";
 
     const idxApi = window.__BconsViewer && window.__BconsViewer.pl01Index;
+    const matchesFilter = (item) => {
+        if (currentFilterState_PL === "DONE") return item.transferred === true;
+        if (currentFilterState_PL === "PENDING") return !item.transferred;
+        if (currentFilterState_PL === "HAS_FILE") return Boolean(item.scanId && item.scanId.includes("|"));
+        return true;
+    };
 
     if (query) {
         const orGroups = query
@@ -736,6 +743,7 @@ function filterAndSortData_PL(query) {
                     const item = filtered[idx];
                     let groupMatched = false;
                     const matchedBranchPayloads = [];
+                    const priceQueries = new Set();
                     let pl01Record = undefined;
 
                     for (let gIdx = 0; gIdx < parsedGroups.length; gIdx++) {
@@ -764,6 +772,7 @@ function filterAndSortData_PL(query) {
 
                         const hTerm = pg.hashTerms[0];
                         if (!hTerm) continue;
+                        priceQueries.add(hTerm);
                         let mRes = idxApi.matchContract(pl01Record, hTerm);
                         if (!mRes || mRes.bestPct < 75) {
                             const waterPaintQuery = resolvePl01WaterPaintQuery_PL(hTerm, item.packageI);
@@ -778,6 +787,9 @@ function filterAndSortData_PL(query) {
                         }
                     }
 
+                    if (priceQueries.size && matchesFilter(item)) {
+                        priceCandidates.push({ item, record: pl01Record, queries: [...priceQueries] });
+                    }
                     if (groupMatched) {
                         const bestItemMatch =
                             matchedBranchPayloads.length > 0
@@ -807,10 +819,7 @@ function filterAndSortData_PL(query) {
         window.activeHashContext_PL = null;
     }
 
-    if (currentFilterState_PL === "DONE") filtered = filtered.filter((i) => i.transferred === true);
-    else if (currentFilterState_PL === "PENDING") filtered = filtered.filter((i) => !i.transferred);
-    else if (currentFilterState_PL === "HAS_FILE")
-        filtered = filtered.filter((i) => Boolean(i.scanId && i.scanId.includes("|")));
+    filtered = filtered.filter(matchesFilter);
 
     let sumHDPL = 0,
         sumPL = 0;
@@ -871,7 +880,7 @@ function filterAndSortData_PL(query) {
     });
     orphans.sort(compareHashOrOriginal_PL).forEach((o) => finalData.push(o));
 
-    return { finalData, sumHDPL, sumPL };
+    return { finalData, sumHDPL, sumPL, priceCandidates };
 }
 
 /**

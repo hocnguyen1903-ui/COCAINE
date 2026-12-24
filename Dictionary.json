@@ -16,6 +16,9 @@
     }
   },
   "display_phrases": ["các tầng"],
+  "pl01_table_header_fixes": {
+    "bvt": "ĐVT"
+  },
   "ocr_display": {
     "word_fixes": {
       "phỏng": "phòng",

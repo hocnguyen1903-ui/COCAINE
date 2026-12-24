@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 const { execSync } = require("child_process");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const { stripTypeScriptTypes } = require("node:module");
+const { withGasStaging } = require("./scripts/gas-staging.cjs");
 
 const DEPLOYMENT_ID = "AKfycbzMmNisco-nc38nk9cDn80TJBhakJEMVf6g2NiEiq-JxsdFVFQD6ilsgIPf8gqk-LCR";
 const DEV_SCRIPT_ID = "1y--mhtap792H4Pm07uPJJEFKja4IM7R9vmVIf0RoBc1BcWqTjyaMWtqy";
@@ -43,14 +43,8 @@ function main() {
   if (project.scriptId !== DEV_SCRIPT_ID) throw new Error("Script deploy này chỉ dùng cho dự án GAS DEV.");
   if (!stripTypeScriptTypes) throw new Error("Cần Node.js 22.13 trở lên để dựng bộ tính toán GAS DEV.");
 
-  const tempRoot = fs.realpathSync(os.tmpdir());
-  const staging = fs.mkdtempSync(path.join(tempRoot, "ken-gas-dev-"));
-  try {
-    fs.copyFileSync(claspConfig, path.join(staging, ".clasp.json"));
-    const ignore = path.join(__dirname, ".claspignore");
-    if (fs.existsSync(ignore)) fs.copyFileSync(ignore, path.join(staging, ".claspignore"));
-    fs.cpSync(path.join(__dirname, project.rootDir), path.join(staging, project.rootDir), { recursive: true });
-    fs.writeFileSync(path.join(staging, project.rootDir, "DEV_Calculators.js"), buildDevCalculatorBundle());
+  withGasStaging(__dirname, (staging, stagedBackend) => {
+    fs.writeFileSync(path.join(stagedBackend, "DEV_Calculators.js"), buildDevCalculatorBundle());
 
     const pushOut = execSync("npx clasp push --force", { cwd: staging, encoding: "utf8" });
     process.stdout.write(pushOut);
@@ -59,12 +53,7 @@ function main() {
       return;
     }
     execSync(`npx clasp deploy -i ${DEPLOYMENT_ID} -d "Quick update"`, { cwd: staging, stdio: "inherit" });
-  } finally {
-    const resolved = fs.realpathSync(staging);
-    if (path.dirname(resolved) === tempRoot && path.basename(resolved).startsWith("ken-gas-dev-")) {
-      fs.rmSync(resolved, { recursive: true, force: true });
-    }
-  }
+  });
 }
 
 if (require.main === module) main();

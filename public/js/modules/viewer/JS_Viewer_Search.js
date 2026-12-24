@@ -7,6 +7,7 @@
     const S = BV.state;
     const U = BV.utils;
     let searchSequence = 0;
+    let highlightMeasureContext;
 
     function stripSearchBoxAccents(str) {
         if (!str) return "";
@@ -47,6 +48,7 @@
             .replace(/[\u201C\u201D\u2018\u2019"']/g, "")
             .replace(/²/g, "2")
             .replace(/³/g, "3")
+            .replace(/[\u00B5\u03BC]/g, "u")
             .replace(/[àáạảãâầấậẩẫăằắặẳẵÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴ]/g, "a")
             .replace(/[èéẹẻẽêềếệểễÈÉẸẺẼÊỀẾỆỂỄ]/g, "e")
             .replace(/[ìíịỉĩÌÍỊỈĨ]/g, "i")
@@ -65,6 +67,7 @@
     function cleanSentenceNatural(str) {
         if (!str) return "";
         return str
+            .replace(/[\u00B5\u03BC]/g, "u")
             .replace(/[àáạảãâầấậẩẫăằắặẳẵÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴ]/g, "a")
             .replace(/[èéẹẻẽêềếệểễÈÉẸẺẼÊỀẾỆỂỄ]/g, "e")
             .replace(/[ìíịỉĩÌÍỊỈĨ]/g, "i")
@@ -80,6 +83,52 @@
             .replace(/\uE001/g, ".")
             .replace(/\s+/g, " ")
             .trim();
+    }
+
+    // Cache OCR chỉ lưu khung từ. Canh khung con theo vị trí trong chữ gốc và độ rộng kiểu chữ tỉ lệ.
+    function highlightBoundsForRawSpan(token, start, end) {
+        const [raw, x, y, w, h] = token;
+        if (start === 0 && end === raw.length) return { x, y, w, h };
+        if (highlightMeasureContext === undefined) {
+            highlightMeasureContext = document.createElement?.("canvas")?.getContext?.("2d") ?? null;
+            if (highlightMeasureContext) highlightMeasureContext.font = "40px Arial";
+        }
+        const measure = (text) => highlightMeasureContext?.measureText(text).width ?? Array.from(text).length;
+        const total = measure(raw);
+        if (total <= 0) return { x, y, w, h };
+        const left = start === 0 ? 0 : Math.min(1, measure(raw.slice(0, start)) / total);
+        const right = end === raw.length ? 1 : Math.min(1, measure(raw.slice(0, end)) / total);
+        return right > left ? { x: x + w * left, y, w: w * (right - left), h } : { x, y, w, h };
+    }
+
+    function highlightBoundsForMatch(token, normalized, start, end, clean = cleanNaturalToken) {
+        const raw = token[0];
+        if (raw === normalized || (start === 0 && end === normalized.length && raw.length === end)) {
+            return highlightBoundsForRawSpan(token, start, end);
+        }
+        const ranges = [];
+        let mapped = "";
+        const spaced = clean === cleanSentenceNatural;
+        for (const part of raw.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
+            const glyph = part[0];
+            const from = part.index;
+            const to = from + glyph.length;
+            const decimal = /^[.,]$/.test(glyph) && /\d/.test(raw[from - 1] ?? "") && /\d/.test(raw[to] ?? "");
+            const value = decimal && clean !== cleanCodeToken ? "." : clean(glyph);
+            if (!value) {
+                if (spaced && mapped && !mapped.endsWith(" ")) {
+                    mapped += " ";
+                    ranges.push([from, to]);
+                }
+                continue;
+            }
+            mapped += value;
+            for (let i = 0; i < value.length; i++) ranges.push([from, to]);
+        }
+        if (mapped.trimEnd() !== normalized || !ranges[start] || !ranges[end - 1]) {
+            return highlightBoundsForRawSpan(token, 0, raw.length);
+        }
+        return highlightBoundsForRawSpan(token, ranges[start][0], ranges[end - 1][1]);
     }
 
     function isEditDistanceOne(a, b) {
@@ -173,7 +222,9 @@
         if (strToken.includes(".") !== queryToken.includes(".")) return false;
         if (!/[0-9]/.test(strToken) || !/[0-9]/.test(queryToken)) return false;
         if (!/[a-z]/.test(strToken) && !/[a-z]/.test(queryToken)) return false;
-        return strToken.replace(/[il]/g, "1") === queryToken.replace(/[il]/g, "1");
+        return (
+            strToken.replace(/[il]/g, "1").replace(/o/g, "0") === queryToken.replace(/[il]/g, "1").replace(/o/g, "0")
+        );
     }
 
     function isOcrEquivTokenMatch(strToken, queryToken) {
@@ -245,23 +296,150 @@
         return col >= 0 && row >= 0 ? row + ":" + col : "";
     }
 
+    function pl01SearchCell(page, grid, token) {
+        if (!grid) return "";
+        const x = token[1] + token[3] / 2;
+        const y = page.height - token[2] - token[4] / 2;
+        const gx = x - grid.columnDrift * (y - grid.originY);
+        const gy = y - grid.rowDrift * (x - grid.originX);
+        const col = grid.columns.findIndex((pos) => pos > gx) - 1;
+        if (col < 0) return "";
+        if (grid.mergedRows) {
+            const baseRow = grid.rows.findIndex((pos) => pos > gy) - 1;
+            const entry = baseRow >= 0 ? grid.mergedRows[baseRow] : null;
+            if (entry?.spans && entry.spans[col] !== undefined) {
+                return "m:" + entry.group + ":" + entry.spans[col];
+            }
+        }
+        const row = (grid.cellRows?.[col] || grid.rows).findIndex((pos) => pos > gy) - 1;
+        return row >= 0 ? row + ":" + col : "";
+    }
+
     function crossesPrintedCell(page, grid, left, right) {
-        const leftCell = pl01PrintedCell(page, grid, left);
-        const rightCell = pl01PrintedCell(page, grid, right);
+        const leftCell = pl01SearchCell(page, grid, left);
+        const rightCell = pl01SearchCell(page, grid, right);
         return leftCell && rightCell && leftCell !== rightCell;
     }
 
-    function findBoxedPl01Matches(page, query, grid) {
+    function canonicalPl01Measurement(value) {
+        const match = String(value)
+            .trim()
+            .match(/^([+-]?)(0|[1-9][0-9]*)(?:,([0-9]+))?$/);
+        if (!match) return null;
+        const [, sign, integer, fraction = ""] = match;
+        const decimals = fraction.replace(/0+$/, "");
+        return (sign === "-" && (integer !== "0" || decimals) ? "-" : "") + integer + (decimals ? "," + decimals : "");
+    }
+
+    function indexPl01MeasurementCells(page, grid) {
+        const measured = new Map();
+        if (!grid?.cellRows?.some(Boolean)) return measured;
+        const headerY = getPl01TableHeaderBottomY(page);
+        if (headerY === null) return measured;
+        const headerCells = new Map();
+        const cells = new Map();
+        for (const item of page.textItems) {
+            const raw = String(item[0] || "").trim();
+            if (!raw || raw === "|" || !(item[3] > 0 && item[4] > 0)) continue;
+            const cell = pl01PrintedCell(page, grid, item);
+            if (!cell) continue;
+            const column = Number(cell.split(":")[1]);
+            if (!grid.cellRows[column]) continue;
+            if (item[2] >= headerY - 14 && item[2] <= headerY + 34) {
+                const labels = headerCells.get(cell) || [];
+                labels.push(item);
+                headerCells.set(cell, labels);
+            }
+            if (item[2] < headerY - 14) {
+                const items = cells.get(cell) || [];
+                items.push(item);
+                cells.set(cell, items);
+            }
+        }
+        const measurementColumns = new Set();
+        for (const [cell, labels] of headerCells) {
+            const label = cleanSentenceNatural(
+                labels
+                    .sort((a, b) => (Math.abs(a[2] - b[2]) <= 3 ? a[1] - b[1] : b[2] - a[2]))
+                    .map((item) => item[0])
+                    .join(" ")
+            );
+            if (/^(?:(?:chieu )?(?:rong|dai|cao)|so luong(?: bo cai)?)$/.test(label)) {
+                measurementColumns.add(Number(cell.split(":")[1]));
+            }
+        }
+        for (const [cell, items] of cells) {
+            if (items.length !== 1 || !measurementColumns.has(Number(cell.split(":")[1]))) continue;
+            const value = canonicalPl01Measurement(items[0][0]);
+            if (value !== null) measured.set(items[0], value);
+        }
+        return measured;
+    }
+
+    const pl01DimensionPattern =
+        /(?<![\p{L}\p{N}.,/])[0-9]+(?:[.,][0-9]+)?(?:[ \t]*[x×][ \t]*[0-9]+(?:[.,][0-9]+)?)+(?:[ \t]*(?:mm|cm|m))?(?![\p{L}\p{N}/]|[.,][0-9]|[ \t]*[x×][ \t]*[0-9])/giu;
+
+    function normalizePl01Dimension(text) {
+        return text
+            .toLowerCase()
+            .replace(/×/g, "x")
+            .replace(/[ \t]+/g, "");
+    }
+
+    function joinPl01LineDimensions(words) {
+        const starts = [];
+        let text = "";
+        for (const word of words) {
+            const previous = starts.at(-1)?.word;
+            if (previous) {
+                const gap = word.x - previous.x - previous.w;
+                text += gap > Math.min(previous.h, word.h) * 0.85 ? " | " : " ";
+            }
+            starts.push({ offset: text.length, word });
+            text += word.raw;
+        }
+
+        const joined = [];
+        let next = 0;
+        for (const match of text.matchAll(pl01DimensionPattern)) {
+            const start = starts.findIndex(({ offset }) => offset === match.index);
+            const end = match.index + match[0].length;
+            const last = starts.findIndex(({ offset, word }) => offset + word.raw.length === end);
+            if (start < next || last < start) continue;
+            joined.push(...words.slice(next, start));
+            const first = words[start];
+            const right = words[last];
+            const y = Math.min(...words.slice(start, last + 1).map((word) => word.y));
+            const top = Math.max(...words.slice(start, last + 1).map((word) => word.y + word.h));
+            joined.push({
+                ...first,
+                raw: match[0],
+                value: normalizePl01Dimension(match[0]),
+                isDimension: true,
+                y,
+                h: top - y,
+                w: right.x + right.w - first.x
+            });
+            next = last + 1;
+        }
+        return joined.concat(words.slice(next)).filter((word) => word.value);
+    }
+
+    function findBoxedPl01Matches(page, query, grid, dimensionQuery = false) {
         const cellWords = new Map();
         for (const token of page.textItems) {
             const raw = String(token[0] || "");
             if (!raw || !(token[3] > 0 && token[4] > 0)) continue;
-            const cell = pl01PrintedCell(page, grid, token);
+            const cell = pl01SearchCell(page, grid, token);
+            if (dimensionQuery && !cell) continue;
             if (!cellWords.has(cell)) cellWords.set(cell, []);
             const words = cellWords.get(cell);
-            for (const match of raw.matchAll(/[\p{L}\d²³]+(?:[.,](?=\d)\d+)*/gu)) {
+            const wordPattern = dimensionQuery
+                ? /[\p{L}\d²³]+(?:[.,](?=\d)\d+)*|[^\s]/gu
+                : /[\p{L}\d²³]+(?:[.,](?=\d)\d+)*/gu;
+            for (const match of raw.matchAll(wordPattern)) {
                 const value = cleanNaturalToken(match[0]);
-                if (!value) continue;
+                if (!value && !dimensionQuery) continue;
                 const step = token[3] / raw.length;
                 words.push({
                     value,
@@ -269,7 +447,9 @@
                     x: token[1] + match.index * step,
                     y: token[2],
                     w: match[0].length * step,
-                    h: token[4]
+                    h: token[4],
+                    token,
+                    rawStart: match.index
                 });
             }
         }
@@ -284,22 +464,27 @@
                     previous.words.push(word);
                 }
             }
-            const ordered = lines.flatMap((line, index) =>
-                line.words.sort((a, b) => a.x - b.x).map((word) => ({ ...word, line: index }))
-            );
+            const ordered = lines.flatMap((line, index) => {
+                line.words.sort((a, b) => a.x - b.x);
+                const wordsInLine = dimensionQuery ? joinPl01LineDimensions(line.words) : line.words;
+                return wordsInLine.map((word) => ({ ...word, line: index }));
+            });
             for (let start = 0; start < ordered.length; start++) {
                 let pos = start;
                 let qIdx = 0;
                 let usedOcrEquiv = false;
+                let matchedDimension = false;
                 const span = [];
                 while (qIdx < query.length && pos < ordered.length) {
                     const cur = ordered[pos];
-                    if (cur.value === query[qIdx]) {
+                    if (cur.value === query[qIdx] && (query[qIdx] !== dimensionQuery || cur.isDimension)) {
+                        if (dimensionQuery && query[qIdx] === dimensionQuery) matchedDimension = true;
                         span.push(cur);
                         pos++;
                         qIdx++;
                         continue;
                     }
+                    if (dimensionQuery && query[qIdx] === dimensionQuery) break;
                     if (isOcrEquivTokenMatch(cur.value, query[qIdx])) {
                         usedOcrEquiv = true;
                         span.push(cur);
@@ -343,7 +528,7 @@
                     }
                     break;
                 }
-                if (qIdx !== query.length || span.length === 0) continue;
+                if (qIdx !== query.length || span.length === 0 || (dimensionQuery && !matchedDimension)) continue;
                 if (
                     span.some((word, i) => {
                         if (!i) return false;
@@ -385,15 +570,24 @@
                 )
                     continue;
                 const boxes = [];
+                const highlightBoxes = [];
                 for (const word of span) {
                     const box = boxes.at(-1);
+                    const printed = word.token
+                        ? highlightBoundsForRawSpan(word.token, word.rawStart, word.rawStart + word.raw.length)
+                        : word;
                     if (box?.line === word.line) {
                         const top = Math.max(box.y + box.h, word.y + word.h);
                         box.w = Math.max(box.w, word.x + word.w - box.x);
                         box.y = Math.min(box.y, word.y);
                         box.h = top - box.y;
+                        const highlight = highlightBoxes.at(-1);
+                        const left = Math.min(highlight.x, printed.x);
+                        highlight.w = Math.max(highlight.x + highlight.w, printed.x + printed.w) - left;
+                        highlight.x = left;
                     } else {
                         boxes.push({ line: word.line, x: word.x, y: word.y, w: word.w, h: word.h });
+                        highlightBoxes.push({ x: printed.x, w: printed.w });
                     }
                 }
                 found.push({
@@ -402,7 +596,8 @@
                     pageHeight: page.height,
                     ...boxes[0],
                     boxes,
-                    ...(usedOcrEquiv ? { isOcrEquiv: true } : {})
+                    highlightBoxes,
+                    ...(usedOcrEquiv || dimensionQuery ? { isOcrEquiv: true } : {})
                 });
             }
         }
@@ -432,16 +627,35 @@
             clearSearchState();
         }
 
-        const qTokens = rawQuery
-            .replace(/(\d)[.,](?=\d)/g, "$1\uE001")
-            .replace(/[\(\)\[\]\{\}\-\|\/\\,;:\.\?\!\<\>+=_]/g, " ")
-            .replace(/\uE001/g, ".")
-            .split(/\s+/)
-            .map(cleanNaturalToken)
-            .filter(Boolean);
+        const tokenizeQuery = (text) =>
+            text
+                .replace(/(\d)[.,](?=\d)/g, "$1\uE001")
+                .replace(/[\(\)\[\]\{\}\-\|\/\\,;:\.\?\!\<\>+=_]/g, " ")
+                .replace(/\uE001/g, ".")
+                .split(/\s+/)
+                .map(cleanNaturalToken)
+                .filter(Boolean);
+        const qTokens = tokenizeQuery(rawQuery);
+        const dimensionMatches = [...rawQuery.matchAll(pl01DimensionPattern)];
+        const dimensionMatch = dimensionMatches.length === 1 ? dimensionMatches[0] : null;
+        const dimensionQuery = dimensionMatch ? normalizePl01Dimension(dimensionMatch[0]) : "";
+        const dimensionTokens = dimensionQuery
+            ? [
+                  ...tokenizeQuery(rawQuery.slice(0, dimensionMatch.index)),
+                  dimensionQuery,
+                  ...tokenizeQuery(rawQuery.slice(dimensionMatch.index + dimensionMatch[0].length))
+              ]
+            : [];
+        const dimensionAnchor = dimensionQuery.split("x")[0].split(/[.,]/)[0];
         const numTokens = qTokens.length;
         if (numTokens === 0) return [];
 
+        const measurementQuery = numTokens === 1 ? canonicalPl01Measurement(rawQuery) : null;
+        const lastMeasurement =
+            numTokens > 1
+                ? canonicalPl01Measurement(rawQuery.match(/(?:^|\s)([+-]?\d+(?:,\d+)?)[\s)\]]*$/)?.[1])
+                : null;
+        const literalWordQuery = numTokens === 1 ? rawQuery.trim().normalize("NFC").toLowerCase() : "";
         const isCodeMode = isSingleTechnicalCode(rawQuery);
         const matches = [];
         const ocrEquivMatches = [];
@@ -513,15 +727,30 @@
         const appendixStart = S.currentManifest.appendixStartPage || fallbackAppendixStart;
         const searchManifest = S.currentManifest;
         const localGrids = new Map();
-        if (numTokens >= 2 && S.currentPdfDoc && BV.pipeline?.getPreviewSearchGrids) {
+        if (
+            (numTokens >= 2 || measurementQuery !== null || dimensionQuery) &&
+            S.currentPdfDoc &&
+            BV.pipeline?.getPreviewSearchGrids
+        ) {
             const gridPages = searchManifest.pages
                 .filter(
                     (page) =>
                         page.pageNum >= appendixStart &&
                         !page.rotation &&
                         !page.priceGrids?.some((grid) => grid.cellRows) &&
-                        page.textItems?.some((item) => cleanSentenceNatural(item[0]).split(" ").includes(qTokens[0])) &&
-                        page.textItems.some((item) => cleanSentenceNatural(item[0]).includes(qTokens.at(-1)))
+                        (dimensionQuery
+                            ? page.textItems?.some((item) => String(item[0]).includes(dimensionAnchor))
+                            : measurementQuery !== null
+                              ? page.textItems?.some(
+                                    (item) =>
+                                        canonicalPl01Measurement(item[0]) !== null &&
+                                        (canonicalPl01Measurement(item[0]) === measurementQuery ||
+                                            cleanNaturalToken(item[0]).startsWith(qTokens[0]))
+                                )
+                              : page.textItems?.some((item) =>
+                                    cleanSentenceNatural(item[0]).split(" ").includes(qTokens[0])
+                                ) &&
+                                page.textItems.some((item) => cleanSentenceNatural(item[0]).includes(qTokens.at(-1))))
                 )
                 .sort((a, b) => Number(b.pageNum === preferPage) - Number(a.pageNum === preferPage));
             for (let i = 0; i < gridPages.length; i += 4) {
@@ -586,7 +815,7 @@
             const isAppendixPage = p.pageNum >= appendixStart || p.textItems.length > 250;
             const matchedIndicesInA = new Set();
             let printedGrid;
-            if (isAppendixPage && numTokens >= 2) {
+            if ((isAppendixPage && numTokens >= 2) || (dimensionQuery && p.pageNum >= appendixStart)) {
                 const grids = (localGrids.get(p)?.length ? localGrids.get(p) : p.priceGrids || [])
                     .filter(
                         (grid) =>
@@ -594,13 +823,41 @@
                     )
                     .slice(0, 1);
                 [printedGrid] = grids;
-                for (const result of findBoxedPl01Matches(p, qTokens, printedGrid)) addMatch(result);
+                if (numTokens >= 2) {
+                    for (const result of findBoxedPl01Matches(p, qTokens, printedGrid)) addMatch(result);
+                }
+                if (printedGrid && dimensionQuery && p.pageNum >= appendixStart) {
+                    for (const result of findBoxedPl01Matches(p, dimensionTokens, printedGrid, dimensionQuery)) {
+                        addMatch(result);
+                    }
+                }
             }
 
             if (numTokens === 1) {
+                const numericGrid =
+                    measurementQuery !== null && p.pageNum >= appendixStart && !p.rotation
+                        ? (localGrids.get(p)?.length ? localGrids.get(p) : p.priceGrids || []).find(
+                              (grid) => !grid.lowContrast && grid.cellRows?.some(Boolean)
+                          )
+                        : null;
+                const measurementCells = numericGrid ? indexPl01MeasurementCells(p, numericGrid) : null;
                 const targetWord = qTokens[0];
                 p.textItems.forEach(function (it) {
                     if (!it[0]) return;
+                    if (measurementCells?.has(it)) {
+                        if (measurementCells.get(it) === measurementQuery) {
+                            const b = { x: it[1], y: it[2], w: it[3], h: it[4] };
+                            addMatch({
+                                ...b,
+                                page: p.pageNum,
+                                pageWidth: p.width,
+                                pageHeight: p.height,
+                                boxes: [b],
+                                isOcrEquiv: String(it[0]).trim() !== rawQuery.trim()
+                            });
+                        }
+                        return;
+                    }
                     const itClean = cleanSentenceNatural(it[0]);
                     if (itClean && itClean.includes(" ")) {
                         let startPos = 0;
@@ -623,7 +880,16 @@
                                     y: b.y,
                                     w: b.w,
                                     h: b.h,
-                                    boxes: [b]
+                                    boxes: [b],
+                                    highlightBoxes: [
+                                        highlightBoundsForMatch(
+                                            it,
+                                            itClean,
+                                            startPos,
+                                            startPos + targetWord.length,
+                                            cleanSentenceNatural
+                                        )
+                                    ]
                                 });
                             }
                             startPos += targetWord.length;
@@ -644,6 +910,20 @@
                             widthRatio = targetWord.length / Math.max(1, solidPure.length);
                         }
                         const b = { x: it[1], y: it[2], w: Math.max(10, widthRatio * it[3]), h: it[4] };
+                        const sameMeasurement =
+                            measurementQuery !== null && canonicalPl01Measurement(it[0]) === measurementQuery;
+                        const sameLiteral =
+                            targetWord.length === solidPure.length &&
+                            it[0].trim().normalize("NFC").toLowerCase() === literalWordQuery;
+                        const highlight =
+                            sameMeasurement || sameLiteral
+                                ? highlightBoundsForRawSpan(it, 0, it[0].length)
+                                : highlightBoundsForMatch(
+                                      it,
+                                      solidPure,
+                                      0,
+                                      isMatched ? targetWord.length : solidPure.length
+                                  );
                         addMatch({
                             page: p.pageNum,
                             pageWidth: p.width,
@@ -653,6 +933,7 @@
                             w: b.w,
                             h: b.h,
                             boxes: [b],
+                            highlightBoxes: [highlight],
                             ...(isEquivMatched ? { isOcrEquiv: true } : {})
                         });
                     } else if (solidPure.length > targetWord.length) {
@@ -684,7 +965,10 @@
                                     y: b.y,
                                     w: b.w,
                                     h: b.h,
-                                    boxes: [b]
+                                    boxes: [b],
+                                    highlightBoxes: [
+                                        highlightBoundsForMatch(it, solidPure, startIdx, startIdx + targetWord.length)
+                                    ]
                                 });
                             }
                             startIdx += targetWord.length;
@@ -717,7 +1001,16 @@
                                 y: b.y,
                                 w: b.w,
                                 h: b.h,
-                                boxes: [b]
+                                boxes: [b],
+                                highlightBoxes: [
+                                    highlightBoundsForMatch(
+                                        it,
+                                        itClean,
+                                        startPos,
+                                        startPos + cleanQuery.length,
+                                        cleanSentenceNatural
+                                    )
+                                ]
                             });
                             matchedIndicesInA.add(idx);
                         }
@@ -737,6 +1030,7 @@
                     let firstIsFuzzy = false;
                     let firstIsOcrEquiv = false;
                     let firstStartRatio = 0;
+                    let highlightStart = 0;
                     let firstSpan = 1;
                     let firstTargetToken = qTokens[0];
 
@@ -745,6 +1039,7 @@
                     } else if (isAppendixPage && firstClean.endsWith(qTokens[0]) && /[0-9]/.test(firstClean)) {
                         isFirstMatch = true;
                         firstStartRatio = firstClean.indexOf(qTokens[0]) / firstClean.length;
+                        highlightStart = firstClean.length - qTokens[0].length;
                     } else if (isOcrEquivTokenMatch(firstClean, qTokens[0])) {
                         isFirstMatch = true;
                         firstIsOcrEquiv = true;
@@ -767,6 +1062,7 @@
                             it: firstIt,
                             clean: firstClean,
                             sR: firstStartRatio,
+                            highlightStart,
                             isWrap: false,
                             targetToken: firstTargetToken
                         }
@@ -1191,6 +1487,7 @@
                         });
                         if (currentLine.length > 0) lines.push(currentLine);
 
+                        const highlightBoxes = [];
                         const boxes = lines.map((lineTokens, lIdx) => {
                             const isLastLine = lIdx === lines.length - 1;
                             const startItem = lineTokens[0];
@@ -1211,6 +1508,24 @@
                             const minY = Math.min(...lineTokens.map((t) => t.it[2]));
                             const maxH = Math.max(...lineTokens.map((t) => t.it[4]));
 
+                            const firstPrint = highlightBoundsForMatch(
+                                startItem.it,
+                                startItem.clean,
+                                startItem.highlightStart ?? 0,
+                                startItem.clean.length
+                            );
+                            const target = endItem.targetToken;
+                            const sameMeasurement =
+                                lastMeasurement !== null && canonicalPl01Measurement(endItem.it[0]) === lastMeasurement;
+                            const end =
+                                isLastLine && target && !sameMeasurement && endItem.clean.startsWith(target)
+                                    ? target.length
+                                    : endItem.clean.length;
+                            const lastPrint =
+                                isLastLine && sameMeasurement
+                                    ? highlightBoundsForRawSpan(endItem.it, 0, endItem.it[0].length)
+                                    : highlightBoundsForMatch(endItem.it, endItem.clean, 0, end);
+                            highlightBoxes.push({ x: firstPrint.x, w: lastPrint.x + lastPrint.w - firstPrint.x });
                             return { x: exactX, y: minY, w: Math.max(16, exactEndX - exactX), h: maxH };
                         });
 
@@ -1223,6 +1538,7 @@
                             w: boxes[0].w,
                             h: boxes[0].h,
                             boxes: boxes,
+                            highlightBoxes,
                             ...(fuzzyUsed ? { isOcrFallback: true } : ocrEquivUsed ? { isOcrEquiv: true } : {})
                         });
                     }
@@ -1260,6 +1576,8 @@
                             w: Math.max(14, endX - startX),
                             h: Math.max(it1[4], it2[4])
                         };
+                        const first = highlightBoundsForMatch(it1, c1, 0, c1.length, cleanCodeToken);
+                        const last = highlightBoundsForMatch(it2, c2, 0, c2.length, cleanCodeToken);
                         addMatch({
                             page: p.pageNum,
                             pageWidth: p.width,
@@ -1268,7 +1586,8 @@
                             y: b.y,
                             w: b.w,
                             h: b.h,
-                            boxes: [b]
+                            boxes: [b],
+                            highlightBoxes: [{ x: first.x, w: last.x + last.w - first.x }]
                         });
                         i++;
                     }
@@ -1495,6 +1814,12 @@
     function onSearchReady(preferPl01 = false, preferPage = 0, preferOpts = null) {
         document.getElementById("btn-prev").disabled = false;
         document.getElementById("btn-next").disabled = false;
+        if (preferOpts?.scrollToMatch === false) {
+            S.currentMatchIndex = -1;
+            updateNavigationUI();
+            redrawAllHighlights();
+            return;
+        }
         const candidates = preferOpts?.preferredMatches || S.searchResults;
 
         const apStart =
@@ -1625,7 +1950,6 @@
             const pageEl = document.getElementById("page-wrapper-" + m.page);
             if (!pageEl) return;
 
-            const rightPad = m.isCode ? 3 : 2;
             const boxes = m.boxes && m.boxes.length > 0 ? m.boxes : [m];
             const isMultiLine = boxes.length > 1;
 
@@ -1633,6 +1957,11 @@
             const effectivePageHeight = m.pageHeight;
 
             boxes.forEach((box, bIdx) => {
+                const painted = m.highlightBoxes?.[bIdx];
+                const ink = painted?.w > 0 ? painted : box;
+                const pad = Math.min(m.isCode ? 1.2 : 0.8, ink.w * 0.12, box.h * 0.13);
+                const left = Math.max(0, ink.x - pad);
+                const right = Math.min(m.pageWidth || Infinity, ink.x + ink.w + pad);
                 const highlight = document.createElement("div");
                 highlight.id = "highlight-match-" + idx + "-" + bIdx;
 
@@ -1648,9 +1977,9 @@
                     wrapClass +
                     (m.isVariant ? " variant-match" : "") +
                     (idx === S.currentMatchIndex ? " active-match" : "");
-                highlight.style.left = docPx(box.x - 1.5);
+                highlight.style.left = docPx(left);
                 highlight.style.top = docPx(effectivePageHeight - box.y - box.h - 1);
-                highlight.style.width = docPx(box.w + 1.5 + rightPad);
+                highlight.style.width = docPx(Math.max(0, right - left));
                 highlight.style.height = docPx(box.h + 2);
                 pageEl.appendChild(highlight);
             });

@@ -160,7 +160,7 @@ function findPriceProof(line, cells, units, pageWidth, parser) {
   const numbers = cells.filter((cell) => cell.x > pageWidth * 0.25 && /^\d[\d.,\s]*$/.test(cell.text));
   const total = numbers.at(-1);
   if (!total || total.x < pageWidth * 0.55 || numbers.length < 3) return null;
-  const totals = parser.pl01PositiveNumbers_Viewer_(total.text, "total");
+  const totals = parser.pl01TotalCellNumbers_Viewer_({ text: total.text, items: total.tokens });
   if (!totals.length) return null;
 
   const matches = new Map();
