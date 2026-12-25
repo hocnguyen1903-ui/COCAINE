@@ -479,7 +479,10 @@ function callCloudVisionApiBatch(imagesBase64Array) {
         return { str: w.str, x: nx, y: ny, w: nw, h: nh, conf: w.conf };
       });
 
-      const noBleedWords = filterVisionBleedThroughWords_Viewer_(correctedWords);
+      const rotW = pdfRotation === 90 || pdfRotation === 270 ? imgH : imgW;
+      const noDupWords = filterVisionOverlappingDuplicates_Viewer_(correctedWords);
+      const noBorderIWords = filterVisionBorderGluedLeadingI_Viewer_(noDupWords, rotW);
+      const noBleedWords = filterVisionBleedThroughWords_Viewer_(noBorderIWords);
       const cleanWords = filterVisionSingleCharWords_Viewer_(noBleedWords);
 
       return { words: cleanWords, rotation: pdfRotation };
@@ -823,6 +826,165 @@ function findNeighborWordsAroundIndex_Viewer_(items, idx, maxGap) {
  * Lọc token 1 chữ cái sau khi Cloud Vision trả tọa độ đã xoay chuẩn hướng đọc.
  * Giữ lại "Ô"/"O" có dấu hoặc nằm trong ngữ cảnh BOQ, chỉ loại nhiễu chồng nét/đốm nhỏ/bullet.
  */
+/**
+ * Lọc token trùng/bóng dọc do Cloud Vision đọc lặp cùng một ô (1 bbox ngang bình thường + 1 bbox dọc/cao chồng đè),
+ * như cột STT ("10" đè "10", "22" đè "27") hoặc ĐVT ("HU"/"TU"/"22" đè "m2", "90" đè "Bộ").
+ * Bảo vệ con dấu đỏ ngang (aspect thấp, rộng) và tiêu đề lớn (short.h > 1.8× pageMedH).
+ */
+function filterVisionOverlappingDuplicates_Viewer_(correctedWords) {
+  if (!Array.isArray(correctedWords) || correctedWords.length < 2) return correctedWords;
+  const bodyHeights = [];
+  for (let i = 0; i < correctedWords.length; i++) {
+    const w = correctedWords[i];
+    if (!w) continue;
+    const s = String(w.str || "").trim();
+    const h = Number(w.h) || 0;
+    if (s.length >= 2 && h > 2 && !isPurePunctuationToken_Viewer_(s)) {
+      bodyHeights.push(h);
+    }
+  }
+  bodyHeights.sort(function (a, b) {
+    return a - b;
+  });
+  const pageMedH = bodyHeights.length > 0 ? bodyHeights[Math.floor(bodyHeights.length / 2)] : 10;
+
+  const drop = new Array(correctedWords.length).fill(false);
+  for (let i = 0; i < correctedWords.length; i++) {
+    const a = correctedWords[i];
+    if (!a) continue;
+    const sa = String(a.str || "").trim();
+    if (isPurePunctuationToken_Viewer_(sa)) continue;
+    const ax1 = a.x || 0;
+    const ay1 = a.y || 0;
+    const aw = Math.max(1, a.w || 1);
+    const ah = Math.max(1, a.h || 1);
+    const ax2 = ax1 + aw;
+    const ay2 = ay1 + ah;
+    const aArea = aw * ah;
+
+    for (let j = i + 1; j < correctedWords.length; j++) {
+      const b = correctedWords[j];
+      if (!b) continue;
+      const sb = String(b.str || "").trim();
+      if (isPurePunctuationToken_Viewer_(sb)) continue;
+      const bx1 = b.x || 0;
+      const by1 = b.y || 0;
+      const bw = Math.max(1, b.w || 1);
+      const bh = Math.max(1, b.h || 1);
+      const bx2 = bx1 + bw;
+      const by2 = by1 + bh;
+
+      const ix = Math.min(ax2, bx2) - Math.max(ax1, bx1);
+      if (ix <= 0) continue;
+      const iy = Math.min(ay2, by2) - Math.max(ay1, by1);
+      if (iy <= 0) continue;
+
+      const minArea = Math.min(aArea, bw * bh);
+      if (minArea <= 0 || (ix * iy) / minArea < 0.55) continue;
+
+      const aIsTall = ah >= bh;
+      const th = aIsTall ? ah : bh;
+      const tw = aIsTall ? aw : bw;
+      const sh = aIsTall ? bh : ah;
+      const sw = aIsTall ? bw : aw;
+      const tallIdx = aIsTall ? i : j;
+
+      if (sh > pageMedH * 1.8) continue;
+
+      const ratioH = th / sh;
+      const aspectT = th / tw;
+      const widthR = tw / sw;
+      const sameTxt = sa.toLowerCase() === sb.toLowerCase();
+
+      if (
+        (sameTxt && ratioH >= 1.35) ||
+        (ratioH >= 1.65 && aspectT >= 1.15) ||
+        (ratioH >= 1.45 && widthR <= 1.25 && aspectT >= 0.9)
+      ) {
+        drop[tallIdx] = true;
+      }
+    }
+  }
+
+  return correctedWords.filter(function (_w, idx) {
+    return !drop[idx];
+  });
+}
+
+/**
+ * Tách chữ hoa "I" ở đầu từ khi Cloud Vision đọc dính đường kẻ dọc "|" biên cột vào chữ thường phía sau
+ * (ví dụ: "Imm" -> "mm", "Imàu" -> "màu", "Imã" -> "mã").
+ * Chỉ áp dụng khi tọa độ trái nằm sát cụm vạch dọc "|" lặp lại (>= 2 vạch cùng x) và phần sau là:
+ *   - phụ âm đôi giống nhau ở đầu (mm, cc, kk...), hoặc
+ *   - bắt đầu bằng phụ âm và chứa nguyên âm tiếng Việt có dấu (màu, mã...).
+ * Bảo vệ hoàn toàn các từ thật như Inox, Internet, Isolaytor, Interior, Insee, Indonesia...
+ */
+function filterVisionBorderGluedLeadingI_Viewer_(correctedWords, pageWidth) {
+  if (!Array.isArray(correctedWords) || correctedWords.length < 3) return correctedWords;
+  const pw = Math.max(100, Number(pageWidth) || 595);
+  const tol = Math.max(2.5, pw * (4.5 / 595));
+  const pipeXs = [];
+  for (let i = 0; i < correctedWords.length; i++) {
+    const w = correctedWords[i];
+    if (w && String(w.str || "").trim() === "|") {
+      pipeXs.push(Number(w.x) || 0);
+    }
+  }
+  if (pipeXs.length < 2) return correctedWords;
+  pipeXs.sort(function (a, b) {
+    return a - b;
+  });
+  const ruleXs = [];
+  let cluster = [];
+  for (let i = 0; i < pipeXs.length; i++) {
+    const x = pipeXs[i];
+    if (cluster.length === 0 || x - cluster[cluster.length - 1] <= tol * 0.8) {
+      cluster.push(x);
+    } else {
+      if (cluster.length >= 2) {
+        ruleXs.push(cluster.reduce((acc, v) => acc + v, 0) / cluster.length);
+      }
+      cluster = [x];
+    }
+  }
+  if (cluster.length >= 2) {
+    ruleXs.push(cluster.reduce((acc, v) => acc + v, 0) / cluster.length);
+  }
+  if (ruleXs.length === 0) return correctedWords;
+
+  const viDiacRe = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/;
+  const leadingIRe = /^I([a-zà-ỹ]{2,})$/;
+
+  return correctedWords.map(function (cw) {
+    if (!cw) return cw;
+    const raw = String(cw.str || "").trim();
+    const m = leadingIRe.exec(raw);
+    if (!m) return cw;
+    const x = Number(cw.x) || 0;
+    const nearRule = ruleXs.some(function (rx) {
+      return Math.abs(x - rx) <= tol;
+    });
+    if (!nearRule) return cw;
+
+    const rest = m[1];
+    if (/^[aeiouyà-ỹ]/i.test(rest[0])) return cw;
+    const isDoubleCons = rest.length >= 2 && rest[0] === rest[1] && !viDiacRe.test(rest[0]);
+    const hasDiac = viDiacRe.test(rest);
+    if (!isDoubleCons && !hasDiac) return cw;
+
+    const totalLen = Math.max(2, raw.length);
+    const estBorderW = Math.min(Math.max(1, (cw.w || 1) / totalLen), Math.max(2, (cw.h || 10) * 0.35));
+    return {
+      str: rest,
+      x: x + estBorderW,
+      y: cw.y,
+      w: Math.max(1, (cw.w || 1) - estBorderW),
+      h: cw.h,
+      conf: cw.conf
+    };
+  });
+}
+
 /**
  * Cơ chế B: Lọc bóng chữ xuyên giấy mặt sau khi đồng thời thỏa 3 điều kiện an toàn:
  * (1) chiều cao token >= 1.8× medH của các token bình thường cùng hàng (>= 3 token),
