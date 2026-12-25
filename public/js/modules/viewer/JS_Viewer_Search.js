@@ -707,7 +707,17 @@
 
         function matchMergedTokensAt(clean, rawStr, startK, isAppendixPage) {
             if (!clean || startK >= numTokens - 1) return null;
-            if (!/[a-zA-ZÀ-ỹ0-9][.\-\/\\,:][a-zA-ZÀ-ỹ0-9]/.test(rawStr || "")) return null;
+            const hasSep = /[a-zA-ZÀ-ỹ0-9][.\-\/\\,:][a-zA-ZÀ-ỹ0-9]/.test(rawStr || "");
+            if (!hasSep) {
+                // Mã trục/vị trí mất dấu phân cách (VD: query "A1.A"/"A1.C" <-> OCR "A1A"/"A1C");
+                // chỉ nhận chữ cái đơn sau cụm [chữ + 1-2 số] để tránh đụng mác số như M7.5 <-> M75.
+                const t0 = qTokens[startK];
+                const t1 = qTokens[startK + 1];
+                if (/^[a-z][0-9]{1,2}$/.test(t0) && /^[a-z]$/.test(t1) && clean === t0 + t1) {
+                    return { span: 2, target: t0 + t1, isOcrEquiv: true };
+                }
+                return null;
+            }
             let merged = qTokens[startK];
             const maxEnd = Math.min(numTokens - 1, startK + 3);
             for (let endK = startK + 1; endK <= maxEnd; endK++) {

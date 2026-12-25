@@ -743,6 +743,7 @@
     function normalizePl01SearchStr(str) {
         if (!str) return "";
         return stripPl01Accents(str)
+            .replace(/[\u00B5\u03BC]/g, "u")
             .replace(/(\d)[.,](?=\d)/g, "$1")
             .replace(/[^a-z0-9]+/g, " ")
             .trim();
@@ -753,6 +754,7 @@
         return String(str)
             .normalize("NFC")
             .toLowerCase()
+            .replace(/[\u00B5\u03BC]/g, "u")
             .replace(/(\d)[.,](?=\d)/g, "$1\uE001")
             .replace(/[^a-z0-9\u00C0-\u024F\u1E00-\u1EFF\uE001]+/g, " ")
             .replace(/\uE001/g, ".")
