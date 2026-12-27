@@ -532,6 +532,78 @@
     font-weight: 700;
 }
 
+.pl-price-table :is(th, td):last-child:not(.pl-price-loading-label):not([colspan]) {
+    padding-inline-end: 24px;
+    text-align: right;
+}
+
+.pl-price-table td.pl-price-amount {
+    position: relative;
+    white-space: nowrap;
+}
+
+.pl-price-warn-dot {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-end: 9px;
+    width: 6px;
+    height: 6px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    transform: translateY(-50%);
+    cursor: pointer;
+}
+
+/* Mở rộng vùng rê chuột giống dấu chấm HD | PDG */
+.pl-price-warn-dot::before {
+    content: "";
+    position: absolute;
+    top: -15px;
+    bottom: -15px;
+    left: -5px;
+    right: -5px;
+    background: transparent;
+}
+
+/* Vẽ to gấp đôi rồi scale(0.5) để tròn đều giống hệt .file-icon.pending */
+.pl-price-warn-dot::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    box-sizing: border-box;
+    pointer-events: none;
+    background: #ebb552;
+    box-shadow: 0 0 10px rgba(235, 181, 82, 0.35);
+    transform: translate(-50%, -50%) scale(0.5);
+    transition:
+        transform 0.2s ease,
+        box-shadow 0.2s ease;
+}
+
+.pl-price-warn-dot:is(:hover, :focus-visible)::after {
+    transform: translate(-50%, -50%) scale(0.65);
+}
+
+.pl-price-warn-dot:focus-visible {
+    outline: 1px solid #ebb552;
+    outline-offset: 3px;
+    border-radius: 50%;
+}
+
+[data-theme="light"] .pl-price-warn-dot::after {
+    background: #c78500;
+    box-shadow: 0 0 10px rgba(199, 133, 0, 0.35);
+}
+
+[data-theme="light"] .pl-price-warn-dot:focus-visible {
+    outline-color: #c78500;
+}
+
 .pl-price-table td.pl-price-loading-label {
     color: var(--pl-price-muted);
     font-weight: 400;

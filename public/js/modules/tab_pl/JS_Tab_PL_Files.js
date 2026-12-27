@@ -748,14 +748,19 @@ function viewScanFile_PL(id, name, targetRowElement = null, source = null) {
 
     const activeHash = window.activeHashContext_PL;
     const hashContext = activeHash?.byFileId?.get(targetId);
-    const rawQuery = source?.requestedPriceQuery || hashContext?.rawQuery || activeHash?.query;
+    const priceQuery = source?.focusPriceMismatch
+        ? String(source.priceText || "").trim() ||
+          (Number.isFinite(source.amount) ? Math.round(source.amount).toLocaleString("vi-VN") : "")
+        : "";
+    const rawQuery = priceQuery || source?.requestedPriceQuery || hashContext?.rawQuery || activeHash?.query;
     const pl01Context =
         rawQuery || source
             ? {
                   ...(source ? {} : hashContext),
                   rawQuery,
                   sourcePage: source?.page,
-                  sourceDescription: source?.workContent ?? source?.name
+                  sourceDescription: source?.focusPriceMismatch ? priceQuery : (source?.workContent ?? source?.name),
+                  skipPl01Variants: Boolean(source?.focusPriceMismatch)
               }
             : null;
 

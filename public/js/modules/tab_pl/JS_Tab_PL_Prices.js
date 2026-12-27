@@ -340,7 +340,10 @@
             for (const project of projects) group.projects.add(project);
             if (
                 row.pct > group.source.pct ||
-                (row.pct === group.source.pct && compareNewestContract(row, group.source) < 0)
+                (row.pct === group.source.pct &&
+                    ((!row.priceMismatch && group.source.priceMismatch) ||
+                        (Boolean(row.priceMismatch) === Boolean(group.source.priceMismatch) &&
+                            compareNewestContract(row, group.source) < 0)))
             ) {
                 group.source = row;
             }
@@ -380,6 +383,10 @@
         const words = workContent.split(/\s+/);
         const shortened = words.length > 10;
         const workLabel = shortened ? words.slice(0, 10).join(" ") + "..." : words.join(" ");
+        const mismatch = Boolean(row.priceMismatch && !row.verified);
+        const amountCell = mismatch
+            ? `<td class="pl-price-amount pl-price-amount-mismatch"><span>${money.format(row.amount)}</span><button type="button" class="pl-price-warn-dot" data-price-warn-source="${index}" data-price-note="Phát hiện đơn giá bất thường" aria-label="Phát hiện đơn giá bất thường, xem vị trí đơn giá"></button></td>`
+            : `<td class="pl-price-amount">${money.format(row.amount)}</td>`;
         return `<tr>
             <td class="pl-price-contract">${html(contractNumber)}</td>
             <td class="pl-price-work"><span class="pl-price-work-label"${shortened ? ` data-work-content="${html(workContent)}"` : ""}>${html(workLabel)}</span></td>
@@ -388,7 +395,7 @@
                 style="${badge.style}"
                 aria-label="${row.pct}% match, view source PDF">${badge.content}</button></td>
             <td>${html(formatPriceUnit(row.unit))}</td>
-            <td>${money.format(row.amount)}</td>
+            ${amountCell}
         </tr>`;
     }
 
@@ -653,6 +660,9 @@
             } else if (button.dataset.priceSource !== undefined) {
                 const { source: row } = rows[Number(button.dataset.priceSource)];
                 viewScanFile_PL(row.fileId, row.fileName, null, row);
+            } else if (button.dataset.priceWarnSource !== undefined) {
+                const { source: row } = rows[Number(button.dataset.priceWarnSource)];
+                viewScanFile_PL(row.fileId, row.fileName, null, { ...row, focusPriceMismatch: true });
             }
         };
         dashboard.onchange = (event) => {
@@ -749,7 +759,7 @@
     function rowsForCandidate(candidate, rows, idx) {
         const printed = rows.filter(
             (row) =>
-                row.verified &&
+                (row.verified || row.priceMismatch) &&
                 Number.isFinite(row.amount) &&
                 row.amount > 0 &&
                 row.unit &&

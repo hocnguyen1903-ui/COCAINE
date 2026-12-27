@@ -1,40 +1,48 @@
 # HANDOFF — KEN (Bcons Contract & Drawing Management Web App)
 
-- **Project root**: `D:\Projects\COCAINE` (nhánh `dev`, có 3 file chưa commit)
-- **Thời điểm cập nhật**: `2026-12-23 14:39 +07:00`
+- **Project root**: `D:\Projects\COCAINE` (nhánh `dev` ở `835e37e`, đã release lên `main`/`origin/main` ở `a7cfccd`, working tree sạch)
+- **Thời điểm cập nhật**: `2026-12-25 10:58 +07:00`
 - **Agent thực hiện**: Gemini (Antigravity IDE)
 
 ## Mục tiêu hiện tại
 
-Hoàn tất benchmark OCR **14 trang** (`D:\OCR_Benchmark\TEST OCR_FULL`, 3 hợp đồng khác cấu trúc cột) so sánh **KEN** với 5 công cụ OCR/PDF/AI phổ biến, đồng thời bổ sung các cơ chế xử lý/tìm kiếm an toàn cho KEN (không hardcode từ khóa).
+Hoàn tất benchmark OCR **35 trang / 7 hợp đồng PL01** (`200 DPI`) so sánh **4 công cụ** (KEN, Google Document AI, Gemini 3.5 Flash Lite, Tesseract OCR), triển khai các bản vá an toàn (không hardcode) cho KEN và áp lại dữ liệu `[Số hóa] *.json` trên Google Drive.
 
 ## Công việc đã hoàn thành
 
-### 1. Cải tiến an toàn trong `COCAINE` (chưa commit)
+### 1. Cải tiến an toàn trong `COCAINE` (đã commit `835e37e` & release `a7cfccd`)
 
-- **`Dictionary.json`**: thêm `"shca": "shcđ"` và `"we": "wc"` vào cả `ocr_display.word_fixes` và `manual_synonyms`.
-- **`public/js/modules/viewer/JS_Viewer_Search.js`**:
-  - Đọc tương đương không dấu hai chiều từ `ocr_display.word_fixes` (`getDictWordFixEquivMap` / `isDictWordFixMatch`).
-  - Gộp cặp nét dọc `[Iil1]` cho mã/quy cách có chữ số (`isVerticalGlyphPairMatch`, độ dài `≥ 4`).
-  - **Cơ chế A (`isSplitCodePairMatch`)**: ghép 2 token mã chữ–số liền kề bị OCR chèn khoảng trắng (kiểu `W A07` ↔ `WA07`), highlight cả 2 token.
-  - **Cơ chế C (`isSlashMisreadSeparator`)**: bỏ qua duy nhất 1 token vạch đơn `1`/`i`/`|`/`\` khi kẹp giữa 2 từ chữ không chứa số (`len ≥ 2`), ví dụ `4 cái 1 bộ` ↔ `4 cái / bộ`, `TIỆN ÍCH I CHI PHÍ` ↔ `TIỆN ÍCH / CHI PHÍ`.
-  - Giữ khớp chính xác xếp trước; toàn bộ khớp tương đương (`ocrEquivMatches`) xếp sau.
 - **`backend/API_Viewer.js`**:
-  - **Cơ chế B (`filterVisionBleedThroughWords_Viewer_`)**: lọc bóng chữ xuyên giấy mặt sau khi thỏa đồng thời 3 điều kiện (`h ≥ 1.8 × medH`, chồng lấn `≥ 50%` lên chữ bình thường, `conf < 0.78`). Đã push & deploy GAS DEV (`@100`).
+  - `filterVisionOverlappingDuplicates_Viewer_()`: lọc token trùng/bóng dọc do Cloud Vision đọc lặp cùng ô (tỷ lệ chồng lấn 2D `IoMin ≥ 0,55`, dáng hộp đứng/cao đè lên token ngang chuẩn), bảo vệ con dấu đỏ ngang và tiêu đề lớn.
+  - `filterVisionBorderGluedLeadingI_Viewer_()`: tách chữ hoa `I` đầu từ dính cụm vạch dọc `|` lặp lại biên cột khi phần sau bắt đầu bằng phụ âm đôi giống nhau (`Imm→mm`, `Icc→cc`...) hoặc phụ âm kèm nguyên âm tiếng Việt có dấu (`Imàu→màu`, `Imã→mã`...), bảo vệ các từ thật (`Inox`, `Internet`, `Isolaytor`, `Interior`, `Insee`...).
+- **`public/js/modules/viewer/JS_Viewer_Search.js`**:
+  - Chuẩn hóa `µ` (`\u00B5`) / `μ` (`\u03BC`) → `u` trong `cleanNaturalToken()` và `cleanSentenceNatural()`.
+  - Mở rộng `isVerticalGlyphPairMatch()` thêm đối chiếu `o ↔ 0` cho mã chữ+số có độ dài `≥ 4`.
+  - Mở rộng `matchMergedTokensAt()` ghép mã trục/vị trí mất dấu phân cách khi đúng dạng `/^[a-z][0-9]{1,2}$/` + `/^[a-z]$/` (`A1.A↔A1A`, `A1.C↔A1C`), chặn `M7.5↔M75` và `A1.1↔A11`.
+  - _(Từ đợt trước đã vào `main`)_: `mergedRows` trong `JS_Viewer_PriceGrid.js`, `JS_Viewer_Pipeline.js`, `JS_Viewer_Search.js` cho ô gộp ngang nhiều dòng.
+- **`public/js/modules/viewer/JS_Viewer_State.js`**:
+  - Chuẩn hóa `µ/μ → u` trong `normalizePl01SearchStr()` và `normalizePl01AccentedStr()` (giữ nguyên `stripPl01Accents()` để không ảnh hưởng `hasVietnameseDiacritics()`).
+- **Deploy**: đã chạy `node gdp.js` cập nhật GAS **DEV** trước khi release sang `main`.
 
-### 2. Benchmark OCR toàn tập 14 trang (`D:\OCR_Benchmark\TEST OCR_FULL`)
+### 2. Áp lại 2 bản vá cho dữ liệu `[Số hóa] *.json` trên Google Drive
 
-- Tách riêng hoàn toàn khỏi pilot 3 trang cũ (`D:\OCR_Benchmark\`).
-- Dựng `source_manifest.json` và `ground_truth/gt_full.json` từ `1.xlsx` (`PL01`, 7 cột), `2.xlsx` (`TDT`, 9 cột), `3.xlsx` (`42NSX_PL01_TPH`, 8 cột); khớp lưới OpenCV **14/14 trang** (`512` dòng, `494` ô Hạng mục, `1.014` số liệu bảng, `12.489` từ — gồm từ + cụm số sau khi bỏ dấu câu).
-- Chạy và nạp đủ **6/6 công cụ**: Gemini 3.5 Flash Lite, Tesseract OCR (`v5.5.6`), PaddleOCR (`lang=vi, PP-OCRv5, CPU`), Google Document AI (`Document OCR us`), ABBYY FineReader 16 (`16.2026.6.3`), KEN (ghép P01–P03 từ `[Số hóa] phần còn lại.json` + P04–P14 từ `[Số hóa] ASD_278_2026_dsadsadasd_CCC.json`).
-- Hoàn thiện `scripts/score_full.py` & `scripts/generate_full_charts.py`, tuân thủ 5 quy tắc biểu đồ (Tiêu chí 1, 2, 4 đều tính **TB 50/50 từ + cụm ô**; ghi tổng `12.489 từ`; đường biểu đồ mảnh bằng nhau, legend 1 hàng, điểm `N/A` kéo về `0%`).
-- Kết quả cuối cùng (`reports/summary_full.json`, `reports/summary_full.csv`, `charts/00_bang_diem_tong_hop.{png,svg}`, `charts/01_do_chinh_xac_theo_do_phuc_tap.{png,svg}`):
-  - **KEN** (`HocnkOCR + PriceGrid + v44`): **C1 `99.1%`** (`99.8%` · `98.4%`) | **C2 `93.4%`** (`98.9%` · `87.9%`) | **C3 `100.0%`** (`1.014/1.014`) | **C4 `99.2%`** (`99.9%` · `98.4%`).
-  - **Google Document AI**: C1 `98.8%` | C2 `92.8%` | C3 `97.5%` | C4 `98.8%`.
-  - **Gemini 3.5 Flash Lite**: C1 `98.0%` | C2 `91.1%` | C3 `99.7%` | C4 `N/A`.
-  - **ABBYY FineReader 16**: C1 `N/A` | C2 `62.0%` | C3 `99.3%` | C4 `60.5%` (có dấu).
-  - **Tesseract OCR**: C1 `68.8%` | C2 `49.8%` | C3 `80.9%` | C4 `71.3%`.
-  - **PaddleOCR**: C1 `40.4%` | C2 `35.0%` | C3 `99.6%` | C4 `35.2%`.
+- Rà soát **`193` file** `[Số hóa] *.json` từ 3 chỉ mục `Index_PL01_2024/2025/2026.json` bằng chính code thật trong `backend/API_Viewer.js`.
+- Cập nhật tại chỗ **`145/145` file** có thay đổi qua `gdrive mutate update` (giữ nguyên ID, liên kết, quyền truy cập và định dạng `GZ:`); `48` file không có thay đổi nên bỏ qua.
+- Tổng xử lý: lọc **`958` token trùng/bóng dọc** và tách **`9` từ `I` dính vạch cột** (`Imm→mm` ×7, `Imàu→màu` ×1, `Imã→mã` ×1).
+- Đã kiểm chứng tải ngược từ Drive: `319/2026` (`p17`) và `154/2026` (`p16`) giải nén `GZ:` hợp lệ, `remaining_bad = []`.
+
+### 3. Benchmark 4 công cụ — 35 trang / 7 hợp đồng PL01 (`D:\OCR_Benchmark\TEST OCR FULL 3`)
+
+- **Ground Truth chuẩn hóa**: `200 DPI`, 7 hợp đồng (`58/2025`, `196/2025`, `206/2025`, `319/2026`, `368/2026`, `375/2026`, `405/2026`), `9` ô gộp ngang theo Excel gốc, chỉnh `206/2025 p1 r12` (`0,7-1,0m` → `700-1000`) theo bản scan ký gốc. Quy mô: **`20.076` từ │ `863` cụm từ │ `20.255` chữ số │ `5.105` ô dữ liệu** (`1.849` ô số liệu khác 0).
+- **Quy tắc chấm công bằng cuối cùng (Phương án B)**:
+  - **C1 (Đọc không dấu, 50:50)** & **C2 (Đọc có dấu, 50:50)**: bỏ dấu câu (`r"[^\W_]+"`), bỏ token thuần số (giữ chữ & mã có chữ), chuẩn hóa `×→x` cho cụm kích thước, chuẩn hóa ký tự đồng dạng Hy Lạp → Latin (`ει→ei`, `μ/µ→u`, `ν→v`...), gộp nét dễ nhầm `I/i/l↔1` & `o↔0` cho token `len ≥ 3`, bỏ mực con dấu đỏ đo trực tiếp trên scan PDF (`red_px ≥ 3`, `red_frac ≥ 0,38`, không khớp GT trong ô); C2 áp thêm `Dictionary.json` thật của KEN (`fixPl01OcrDisplayText()` chỉ giữ dấu).
+  - **C3 (Số liệu đúng ô)**: `F1` trên `1.849` ô `KL / ĐG / TT` định dạng số Việt Nam.
+  - **C4 (Highlight đúng ô, 50:50)**: cùng bộ quy tắc C1 nhưng giữ cả token số và chấm trên GT gộp ô; KEN áp thêm tính năng tìm kiếm tích hợp; Gemini = `N/A`.
+- **Kết quả cuối cùng** (`Bang_diem_4_cong_cu_35_trang_YouTube_Shorts.png`, `2160×3840`, sRGB):
+  - **KEN**: C1 **`98,37%`** | C2 **`90,06%`** | C3 **`99,84%`** | C4 **`98,43%`**
+  - **Google Document AI**: C1 **`98,95%`** | C2 **`92,99%`** | C3 **`96,29%`** | C4 **`98,89%`**
+  - **Gemini 3.5 Flash Lite**: C1 **`94,46%`** | C2 **`91,55%`** | C3 **`93,20%`** | C4 **`N/A`**
+  - **Tesseract OCR**: C1 **`69,48%`** | C2 **`51,29%`** | C3 **`79,35%`** | C4 **`72,68%`**
 
 ## Công việc đang xử lý
 
@@ -42,30 +50,30 @@ Hoàn tất benchmark OCR **14 trang** (`D:\OCR_Benchmark\TEST OCR_FULL`, 3 hợ
 
 ## Các file đã thay đổi
 
-- **`D:\Projects\COCAINE` (chưa commit, nhánh `dev`)**:
-  - `Dictionary.json` (`+8/-0`)
-  - `backend/API_Viewer.js` (`+41/-0`)
-  - `public/js/modules/viewer/JS_Viewer_Search.js` (`+258/-13`)
-  - `HANDOFF.md` (cập nhật theo lệnh `cập nhật handoff`)
-- **`D:\OCR_Benchmark\TEST OCR_FULL` (ngoài repo Git)**:
-  - `source_manifest.json`, `ground_truth/gt_full.json`, `raw_outputs/{tesseract,paddleocr,gemini,document_ai,abbyy,ken_full}/`, `reports/{summary_full.json,summary_full.csv,highlight_word_phrase_full.json}`, `charts/{00_bang_diem_tong_hop,01_do_chinh_xac_theo_do_phuc_tap}.{png,svg}`, `scripts/{build_manifest,run_local_ocr,build_full_ground_truth,ingest_full_external,score_full,generate_full_charts}.py`.
+- **`D:\Projects\COCAINE` (đã commit & release lên `main`)**:
+  - `backend/API_Viewer.js` (`filterVisionOverlappingDuplicates_Viewer_`, `filterVisionBorderGluedLeadingI_Viewer_`)
+  - `public/js/modules/viewer/JS_Viewer_Search.js` (`µ/μ→u`, `o↔0`, `matchMergedTokensAt`)
+  - `public/js/modules/viewer/JS_Viewer_State.js` (`µ/μ→u` trong `normalizePl01SearchStr` / `normalizePl01AccentedStr`)
+- **Ngoài repo Git**:
+  - `D:\OCR_Benchmark\TEST OCR FULL 3\Bang_diem_4_cong_cu_35_trang_YouTube_Shorts.png` (poster chốt cuối).
+  - Bản sao lưu gốc Drive & script đối soát trong `C:\Users\hocnk\.gemini\antigravity\brain\5b2ab5a3-d33b-48c5-a7b2-3acb9fe5cb7c\scratch\drive_main\` (`jsons/`, `backups_extra/`, `patch_report.json`, `upload_progress.json`).
+- **Cập nhật hiện tại (chưa commit)**: `HANDOFF.md`.
 
 ## Kết quả kiểm thử đã xác minh
 
-- `node --check` trên `JS_Viewer_Search.js` và `API_Viewer.js`: **Đạt**.
-- `node gdp.js`: Đã push và deploy backend GAS DEV **`@100`** thành công.
-- `score_full.py` & `generate_full_charts.py`: Chạy thành công trên **6/6 công cụ**, đã mở kiểm tra trực quan PNG cả `00_bang_diem_tong_hop.png` và `01_do_chinh_xac_theo_do_phuc_tap.png`.
-- Đối chiếu ảnh cắt PDF gốc cho toàn bộ 12 ô sai C4 cũ của KEN (`ground_truth/_ken_c4_misses/`): 100% là lỗi OCR gốc, không có lỗi Ground Truth Excel.
+- `node --check` đạt trên `API_Viewer.js`, `JS_Viewer_Search.js`, `JS_Viewer_State.js`.
+- Unit test đạt: `filterVisionBorderGluedLeadingI_Viewer_` (**PASS** trên `187` hợp đồng / ~`2.866` trang: `9/9` đúng, `0` dương tính giả), `matchMergedTokensAt` (**PASS**: `A1.A↔A1A`, `A1.C↔A1C`, chặn `M7.5↔M75` & `A1.1↔A11`), kiểm thử `120µm` / `30-60 µm` / `WA07A` / `DRAB1.2` (**4/4 PASS**).
+- Regression `mergedRows`: `368/2026 p1` đạt `11/11`; `747` query 35 trang (`+3/-0`); `407` query local (`+0/-0`); `7.973` query Drive MAIN (`+215/-1`).
+- Deploy GAS **DEV** đạt; release `main` (`a7cfccd`) đã hoàn tất; kiểm chứng ngược 2 file Drive sau patch (`319/2026`, `154/2026`) đạt.
 
 ## Vấn đề tồn đọng
 
-- **Cơ chế B (`filterVisionBleedThroughWords_Viewer_`)** chưa được chấm lại trên dữ liệu `conf` thật vì file `[Số hóa] *.json` cũ không lưu `conf` (đã không cộng khống ô `P08 R028` trong benchmark).
-- **Quy tắc `"we": "wc"`** trong `Dictionary.json`: an toàn trên toàn bộ 17 trang test (0 từ tiếng Anh `"we"`), nhưng cần lưu ý nếu sau này có hợp đồng song ngữ Anh–Việt.
-- **Số hóa PDF ghép nhiều phụ lục trên KEN**: `scanAppendixWithVision` dừng ở mốc `"PHỤ LỤC HỢP ĐỒNG SỐ 01"` cuối cùng (`appendixStartPage = 13`) và chế độ DEV chỉ OCR thân hợp đồng từ trang 4 trở đi (`pageNum > 3`).
-- Tồn đọng từ đợt `v31` trước (chưa đụng trong phiên này): `DEV_PL01_DATA_SOURCE` trong `backend/Code.js`, `139` dòng chưa xác nhận (`1,92%`) trên sidecar MAIN_TEST.
+- `Index_PL01_2024/2025/2026.json` trên Drive chưa được rebuild lại sau khi sửa `145` file `[Số hóa] *.json` (PDF Viewer đọc trực tiếp JSON sạch ngay, nhưng chỉ mục tìm kiếm tổng vẫn dùng bản cũ cho đến khi rebuild).
+- `HANDOFF.md` vừa cập nhật và chưa commit lên `dev`.
+- Các tồn đọng cũ từ đợt trước chưa đụng trong phiên này: `DEV_PL01_DATA_SOURCE` trong `backend/Code.js`, các dòng chưa xác nhận trên sidecar đơn giá, và việc kiểm thử cơ chế B với dữ liệu `conf` thật.
 
 ## Bước tiếp theo
 
-1. _(Tùy chọn)_ Số hóa lại riêng trang 8 trên DEV (`@100`) để kiểm chứng thực tế cơ chế B (`filterVisionBleedThroughWords_Viewer_`) với dữ liệu `conf`.
-2. _(Tùy chọn)_ Khóa Ground Truth (`TEST OCR_FULL/ground_truth/gt_full.json`) và cập nhật báo cáo tổng kết trong `D:\OCR_Benchmark\`.
-3. Khi người dùng cho phép, review `git diff` rồi commit/sync `dev` (`Dictionary.json`, `backend/API_Viewer.js`, `public/js/modules/viewer/JS_Viewer_Search.js`, `HANDOFF.md`) và release lên `main`.
+1. _(Tùy chọn)_ Rebuild lại `Index_PL01_2024/2025/2026.json` trên Drive để đồng bộ hoàn toàn `958` token trùng và `9` từ `Imm/Imàu/Imã` vào chỉ mục tìm kiếm tổng.
+2. _(Tùy chọn)_ Commit `HANDOFF.md` lên nhánh `dev` (hoặc đồng bộ khi chạy `npm run sync` lần tới).
+3. _(Tùy chọn)_ Dọn các file tạm/sao lưu trong thư mục `scratch/` sau khi người dùng xác nhận dữ liệu trên Drive hoạt động ổn định.

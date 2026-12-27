@@ -158,6 +158,8 @@ Các quyết định kỹ thuật quan trọng đã được thống nhất và 
 
 - Khi OCR tách giữa nhóm nghìn của thành tiền, chỉ ghép hai mảnh sát nhau, cùng dòng và cùng ô, giữ nguyên mọi chữ số. Khi có một token tiền nguyên vẹn, có thể dùng nó để đối chiếu dấu của khối lượng nếu chữ dấu mộc tách khỏi dòng tiền hoặc ghi chú nằm tách hẳn bên phải. Không cắt chữ số cuối của thành tiền để làm cho phép nhân khớp.
 
+- Bộ đọc v49 phục hồi nhóm nghìn cuối đủ ba chữ số bị OCR tách khỏi phần đầu của thành tiền khi hai token nằm sát nhau trong cùng ô. Quy tắc dùng dấu phân nhóm của cột và yêu cầu đúng một cách đọc khối lượng nhân với đơn giá in khớp thành tiền vừa ghép. Khi thiếu bằng chứng, giữ dữ liệu để đối chiếu.
+
 - Trong phép kiểm tra này, khóa thành tiền theo giá trị đã đọc. Chỉ thử cách hiểu dấu `.` và `,` ở khối lượng hoặc đơn giá, giữ nguyên dãy chữ số. OCR thiếu, thừa hoặc nhầm chữ số vẫn chấm sai ở ô đó, kể cả khi phép tính suy ra đúng số in.
 - Đối chiếu `Khối lượng × Đơn giá = Thành tiền` khi cả ba giá trị có bằng chứng đọc từ đúng ba ô trên cùng hàng. Ô trống, dấu gạch và ô chưa đọc rõ không đủ điều kiện đối chiếu. Không suy ngược giá trị còn thiếu từ hai ô khác.
 - Chấm từng giá trị đã đọc theo số in và vị trí ô, kể cả ô Thành tiền ở dòng tổng nhóm. ĐVT dùng để xác định giá có thể đưa vào chỉ mục tổng hợp. Dữ liệu đối chứng chỉ dùng để chấm giá trị và vị trí mà KEN đã xuất.

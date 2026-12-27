@@ -541,7 +541,7 @@ function getPdfBase64Chunk(fileId, chunkIndex) {
 
 const PL01_INDEX_FOLDER_ID_VIEWER = "1MwHH66jXjXZycSYvyAmC9DeVq0XvKwgW";
 // Tăng phiên bản khi thay đổi cách tách hoặc xác nhận đơn giá.
-const PL01_PRICE_RULE_VERSION_VIEWER = 48;
+const PL01_PRICE_RULE_VERSION_VIEWER = 52;
 const PL01_MAIN_PRICE_OCR_REVIEW_FILE_VIEWER = "Index_PL01_Price_OCR_MAIN_TEST_v19.json";
 const PL01_PRICE_ANCHORS_VIEWER_ = new WeakMap();
 
@@ -1646,6 +1646,28 @@ function parsePl01UnitPrice_Viewer_(text) {
   return Number.isFinite(price) && price > 0 && price <= Number.MAX_SAFE_INTEGER ? price : null;
 }
 
+function parsePl01PartialUnitPrice_Viewer_(text) {
+  const raw = String(text || "")
+    .trim()
+    .replace(/\s*(?:VND|VNĐ|đồng|₫|đ)$/i, "")
+    .replace(/[\s/\\|?!~°[\].,:;]+$/g, "")
+    .replace(/\s*([.,])\s*/g, "$1");
+  if (!/^\d{1,3}(?:[.,]\d{1,3})+$|^\d+(?:\s+\d{1,3})+$/.test(raw)) return null;
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length < 4) return null;
+  const value = Number(digits);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function cleanPl01PriceSearchText_Viewer_(text) {
+  return String(text || "")
+    .trim()
+    .replace(/\s*(?:VND|VNĐ|đồng|₫|đ)$/i, "")
+    .replace(/[\s/\\|?!~°[\].,:;]+$/g, "")
+    .replace(/\s*([.,])\s*/g, "$1")
+    .trim();
+}
+
 function parsePl01MixedPriceGroups_Viewer_(text) {
   const raw = String(text || "")
     .trim()
@@ -2278,7 +2300,7 @@ function appendPl01PricesFromRecoveredHeaders_Viewer_(rows, columns, headerCells
   const nameByLine = new Map(nameRows.map((row, index) => [row.lineIndex, { row, previous: nameRows[index - 1] }]));
   const anchored = candidates.filter((row) => {
     if (
-      !row.verified ||
+      (!row.verified && !row.priceMismatch) ||
       !row.workContent ||
       /^(?:bao gom|khong bao gom|ghi chu|tru|gom|trong do|chi tiet)\b/.test(
         removeDiacriticsLower_Viewer_(row.workContent)
@@ -2670,10 +2692,28 @@ function mergePl01VerifiedPriceRows_Viewer_(rows, candidates, preservePriceLines
       const existing = byLine.get(key);
       if (!existing || existing.verified || existing.amount !== candidate.amount) continue;
       Object.assign(existing, { unit: candidate.unit, verified: true, priceLine: candidate.priceLine });
+      delete existing.priceMismatch;
+      delete existing.priceText;
       const anchor = PL01_PRICE_ANCHORS_VIEWER_.get(candidate);
       if (anchor) PL01_PRICE_ANCHORS_VIEWER_.set(existing, anchor);
     }
     if (preservePriceLines && Number.isInteger(candidate.priceLine)) verifiedPriceLines.add(candidate.priceLine);
+  }
+  for (const candidate of candidates) {
+    if (!candidate.priceMismatch || candidate.verified || !isSupportedPl01PriceUnit_Viewer_(candidate.unit)) continue;
+    if (
+      preservePriceLines &&
+      Number.isInteger(candidate.priceLine) &&
+      (verifiedPriceLines.has(candidate.priceLine) ||
+        rows.some((r) => r.priceLine === candidate.priceLine) ||
+        !readingsByPriceLine.get(candidate.priceLine))
+    )
+      continue;
+    const key = keyOf(candidate);
+    if (!byLine.has(key)) {
+      rows.push(candidate);
+      byLine.set(key, candidate);
+    }
   }
   // Bổ sung ĐVT hoặc vùng đối chiếu từ lượt sửa cột cho dòng chưa xác nhận nếu lượt đầu bị thiếu ĐVT.
   for (const candidate of candidates) {
@@ -2861,55 +2901,96 @@ function readPl01PriceCells_Viewer_(
       )) ||
     noteIncluded;
   let proof = null;
-  if (isSupportedPl01PriceUnit_Viewer_(unit) && amount !== null && quantity && total && !included) {
+  let priceMismatch = false;
+  let priceText = "";
+  let displayAmount = printedAmount;
+  if (isSupportedPl01PriceUnit_Viewer_(unit) && price && quantity && total && !included) {
     const positions = [price, quantity, total].map((cell) => cell.baselineY - cell.avgH / 2);
     const aligned = Math.max(...positions) - Math.min(...positions) <= Math.max(4, tolerance);
     const quantities = pl01SignedNumbers_Viewer_(quantity.text, "quantity");
     const totals = pl01TotalCellNumbers_Viewer_(total, recoverNumeric, totalSeparator);
-    const matches = quantities.flatMap((qty) =>
-      totals.filter((value) => Math.abs(qty * amount - value) < 1).map((value) => ({ quantity: qty, total: value }))
-    );
-    if (aligned && matches.length === 1) proof = matches[0];
-    const intTotals = totals.filter(Number.isInteger);
-    if (
-      !proof &&
-      matches.length === 0 &&
-      allowPrintedRounding &&
-      printedAmount !== null &&
-      [unitCell, quantity, total].every((cell) => cell.lineIndex === price.lineIndex) &&
-      isSupportedPl01PriceUnit_Viewer_(unit) &&
-      Number.isInteger(amount) &&
-      intTotals.length === 1
-    ) {
-      // Giữ giá in khi cùng hàng vật lý: đơn giá làm tròn từ Excel hoặc khối lượng in 3 chữ số thập phân làm tròn.
-      const intTotal = intTotals[0];
-      const isThreeDecimalQty = /^-?\d+(?:\.\d{3})*,\d{3}$|^-?\d+(?:,\d{3})*\.\d{3}$/.test(quantity.text.trim());
-      const rounded = quantities.filter((qty) => {
-        const delta = Math.abs(qty * amount - intTotal);
-        if (
-          Math.abs(qty) >= 1 &&
-          delta <= Math.max(2, Math.abs(qty) * 0.5 + 1) &&
-          Math.round(intTotal / qty) === amount
-        )
-          return true;
-        return (
-          isThreeDecimalQty &&
-          Math.abs(qty) >= 0.01 &&
-          amount >= 10000 &&
-          Math.abs(intTotal / amount - qty) <= 0.000505 &&
-          delta <= Math.max(2, Math.abs(amount) * 0.000505 + 1)
-        );
-      });
-      if (rounded.length === 1) proof = { quantity: rounded[0], total: intTotal };
+    if (amount !== null) {
+      if (aligned && sameLine && !totals.length && Number.isSafeInteger(printedAmount)) {
+        proof = confirmPl01SeparatedTotalGroup_Viewer_(total, quantities, printedAmount, totalSeparator);
+      }
+      const matches = quantities.flatMap((qty) =>
+        totals.filter((value) => Math.abs(qty * amount - value) < 1).map((value) => ({ quantity: qty, total: value }))
+      );
+      if (aligned && matches.length === 1) proof = matches[0];
+      const intTotals = totals.filter(Number.isInteger);
+      if (
+        !proof &&
+        matches.length === 0 &&
+        allowPrintedRounding &&
+        printedAmount !== null &&
+        [unitCell, quantity, total].every((cell) => cell.lineIndex === price.lineIndex) &&
+        isSupportedPl01PriceUnit_Viewer_(unit) &&
+        Number.isInteger(amount) &&
+        intTotals.length === 1
+      ) {
+        // Giữ giá in khi cùng hàng vật lý: đơn giá làm tròn từ Excel hoặc khối lượng in 3 chữ số thập phân làm tròn.
+        const intTotal = intTotals[0];
+        const isThreeDecimalQty = /^-?\d+(?:\.\d{3})*,\d{3}$|^-?\d+(?:,\d{3})*\.\d{3}$/.test(quantity.text.trim());
+        const rounded = quantities.filter((qty) => {
+          const delta = Math.abs(qty * amount - intTotal);
+          if (
+            Math.abs(qty) >= 1 &&
+            delta <= Math.max(2, Math.abs(qty) * 0.5 + 1) &&
+            Math.round(intTotal / qty) === amount
+          )
+            return true;
+          return (
+            isThreeDecimalQty &&
+            Math.abs(qty) >= 0.01 &&
+            amount >= 10000 &&
+            Math.abs(intTotal / amount - qty) <= 0.000505 &&
+            delta <= Math.max(2, Math.abs(amount) * 0.000505 + 1)
+          );
+        });
+        if (rounded.length === 1) proof = { quantity: rounded[0], total: intTotal };
+      }
+    }
+    // Đủ cả 3 số liệu (KL, ĐG, TT) thẳng hàng nhưng không khớp phép nhân (hoặc OCR mất nét/ký tự cuối ở ĐG) -> đánh dấu cảnh báo
+    if (!proof && aligned && price && quantities.length > 0 && totals.length > 0) {
+      const candidateAmount = printedAmount ?? amount ?? parsePl01PartialUnitPrice_Viewer_(price.text);
+      if (Number.isFinite(candidateAmount) && candidateAmount > 0) {
+        displayAmount = candidateAmount;
+        priceMismatch = true;
+        priceText = cleanPl01PriceSearchText_Viewer_(price.text);
+      }
     }
   }
   return {
     unit,
-    amount: proof ? amount : printedAmount,
+    amount: proof ? amount : displayAmount,
     included,
     verified: Boolean(proof),
+    ...(priceMismatch ? { priceMismatch: true, ...(priceText ? { priceText } : {}) } : {}),
     recoveredPriceSeparator: Boolean(proof && printedAmount === null && !recoverNumeric)
   };
+}
+
+function isPl01AdjacentNumberPair_Viewer_(items, first, second) {
+  if (items.length !== 2) return false;
+  const [left, right] = items;
+  if (left.str !== first || right.str !== second) return false;
+  const gap = right.x - left.x - left.w;
+  const charWidth = Math.min(left.w / first.length, right.w / second.length);
+  const height = Math.min(left.h, right.h);
+  return gap >= 0 && gap <= 1.25 * charWidth && Math.abs(left.midY - right.midY) < 0.35 * height;
+}
+
+function confirmPl01SeparatedTotalGroup_Viewer_(cell, quantities, unitPrice, totalSeparator) {
+  // Ghép một nhóm nghìn đủ ba chữ số chỉ khi tọa độ và phép nhân cùng hàng cùng xác nhận.
+  const split = cell.text.trim().match(/^([1-9]\d{0,2}([.,])\d{3}(?:\2\d{3})*)\s+(\d{3})$/);
+  if (!split) return null;
+  const [, first, separator, second] = split;
+  if (separator !== (totalSeparator || ".") || !isPl01AdjacentNumberPair_Viewer_(cell.items || [], first, second))
+    return null;
+  const total = parsePl01GridInteger_Viewer_(cell.text);
+  if (total === null) return null;
+  const matches = quantities.filter((quantity) => Math.abs(quantity * unitPrice - total) < 1);
+  return matches.length === 1 ? { quantity: matches[0], total } : null;
 }
 
 function pl01TotalCellNumbers_Viewer_(cell, _recoverNumeric = false, totalSeparator = "") {
@@ -2917,19 +2998,9 @@ function pl01TotalCellNumbers_Viewer_(cell, _recoverNumeric = false, totalSepara
   // Hai mảnh của một nhóm nghìn chỉ được ghép khi cùng dòng và sát nhau trong ô.
   const split = cell.text.trim().match(/^([1-9]\d{0,2}([.,])\d{1,2})\s+(\d{1,2}(?:\2\d{3})+)$/);
   if (split) {
-    if (items.length !== 2) return [];
-    const [left, right] = items;
-    if (left.str !== split[1] || right.str !== split[3]) return [];
-    const gap = right.x - left.x - left.w;
-    const charWidth = Math.min(left.w / left.str.length, right.w / right.str.length);
-    const height = Math.min(left.h, right.h);
-    const joined = left.str + right.str;
-    if (
-      gap >= 0 &&
-      gap <= 1.25 * charWidth &&
-      Math.abs(left.midY - right.midY) < 0.35 * height &&
-      /^\d{1,3}([.,])\d{3}(?:\1\d{3})+$/.test(joined)
-    )
+    const [, first, , second] = split;
+    const joined = first + second;
+    if (isPl01AdjacentNumberPair_Viewer_(items, first, second) && /^\d{1,3}([.,])\d{3}(?:\1\d{3})+$/.test(joined))
       return pl01SignedNumbers_Viewer_(joined, "total");
     return [];
   }
@@ -3268,6 +3339,8 @@ function recoverPl01MultilinePriceRows_Viewer_(output, columns, requiresTotal, p
     if (previous) {
       if (previous.amount !== amount || (previous.unit && previous.unit !== proof.unit)) continue;
       Object.assign(previous, { workContent, name, unit: proof.unit, verified: true });
+      delete previous.priceMismatch;
+      delete previous.priceText;
       delete previous.reviewBox;
     } else {
       const row = { page: pageNum, workContent, name, unit: proof.unit, amount, verified: true, line, priceLine: line };
@@ -3709,6 +3782,9 @@ function appendPl01PriceRows_Viewer_(output, columns, pageNum, pageW, requiresTo
         unit: resolved.unit,
         amount: resolved.amount,
         verified: resolved.verified,
+        ...(resolved.priceMismatch
+          ? { priceMismatch: true, ...(resolved.priceText ? { priceText: resolved.priceText } : {}) }
+          : {}),
         ...(!resolved.verified && cells.price.length === 1 && priceClaims.get(resolvedPrice) === 1
           ? { reviewBox: pl01PriceReviewBox_Viewer_(resolvedPrice, fields, middle) }
           : {}),
@@ -4401,7 +4477,7 @@ function extractCleanPl01PagesFromManifest_(manifest, priceRows = null, quantity
             mergePl01VerifiedPriceRows_Viewer_(fbRows, rep);
           }
           mergePl01VerifiedPriceRows_Viewer_(fbRows, fbAligned, true);
-          const fbVerified = fbRows.filter((row) => row.verified);
+          const fbVerified = fbRows.filter((row) => row.verified || row.priceMismatch);
           if (fbVerified.length) {
             mergePl01VerifiedPriceRows_Viewer_(pageRows, fbVerified, true);
             const fbActive = fbRepaired || fbCols;
@@ -5180,6 +5256,8 @@ function appendPl01GridPrices_Viewer_(rows, manifest, start, reviewedGrids) {
       ) {
         const { name, workContent, unit, amount } = candidate;
         Object.assign(row, { name, workContent, unit, amount, verified: true });
+        delete row.priceMismatch;
+        delete row.priceText;
         delete row.reviewBox;
         existing.push(row);
       }
@@ -5282,6 +5360,8 @@ function applyPl01PriceOcrReview_Viewer_(rows, entry, review, getManifestHash, m
       continue;
     if (row.verified && (row.amount !== item.amount || canonicalPl01PriceUnit_Viewer_(row.unit) !== unit)) continue;
     Object.assign(row, { amount: item.amount, unit, verified: true });
+    delete row.priceMismatch;
+    delete row.priceText;
     if (typeof item.name === "string" && item.name.trim()) row.name = item.name.trim();
   }
 
@@ -5363,6 +5443,8 @@ function applyPl01PriceOcrReview_Viewer_(rows, entry, review, getManifestHash, m
       continue;
     const row = verified[0] || candidate;
     Object.assign(row, { name: cleanPl01Punctuation_Viewer_(workContent), workContent, unit, verified: true });
+    delete row.priceMismatch;
+    delete row.priceText;
     delete row.reviewBox;
     for (const fragment of fragments) {
       if (fragment !== row) rows.splice(rows.indexOf(fragment), 1);
@@ -5412,6 +5494,8 @@ function applyPl01PriceOcrReview_Viewer_(rows, entry, review, getManifestHash, m
       const existingUnit = canonicalPl01PriceUnit_Viewer_(existing.unit);
       if (sameName.length === 1 && !existing.verified && (!existingUnit || existingUnit === unit))
         Object.assign(existing, { unit, verified: true });
+      delete existing.priceMismatch;
+      delete existing.priceText;
       continue;
     }
     // Cùng tên có thể mang nhiều giá. Chỉ thêm giá khác khi các giá đã đọc cùng tên có bằng chứng ở hàng tách riêng.

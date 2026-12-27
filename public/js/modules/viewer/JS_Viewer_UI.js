@@ -1821,6 +1821,7 @@
         let ctx = rawCtx || null;
         if (
             ctx &&
+            !ctx.skipPl01Variants &&
             (!Array.isArray(ctx.groups) || ctx.groups.length === 0) &&
             ctx.rawQuery &&
             BV.pl01Index?.state?.ready
@@ -2069,11 +2070,9 @@
         },
         applyPl01Context: function (ctx) {
             S.pendingPl01Context = ctx || null;
-            if (!S.isDocumentReady) {
-                const input = document.getElementById("ai-search-input");
-                if (input) input.value = ctx?.rawQuery || "";
-                return;
-            }
+            const input = document.getElementById("ai-search-input");
+            if (input) input.value = ctx?.rawQuery || "";
+            if (!S.isDocumentReady) return;
             return applyPl01SearchContextIfAny();
         },
         setTransitionGate: function (promise) {

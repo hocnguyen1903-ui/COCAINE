@@ -23,6 +23,24 @@ assert.deepEqual(read([left, { ...right, midY: 65 }]), []);
 assert.deepEqual(read([left, { ...right, x: 15 }]), []);
 assert.deepEqual(read([token("2.538.1241", 20, 50, 64)]), []);
 
+const separatedFirst = token("63.389", 0, 50, 38.9);
+const separatedLast = token("231", 44.62, 50.2, 19.92);
+const volumeOptions = [117619, 117.619];
+function confirmSeparated(last, price = 538937, quantities = volumeOptions) {
+  return api.confirmPl01SeparatedTotalGroup_Viewer_(
+    { text: `${separatedFirst.str} ${last.str}`, items: [separatedFirst, last] },
+    quantities,
+    price,
+    "."
+  );
+}
+assert.deepEqual(read([separatedFirst, separatedLast]), []);
+assert.deepEqual({ ...confirmSeparated(separatedLast) }, { quantity: 117.619, total: 63389231 });
+assert.equal(confirmSeparated({ ...separatedLast, x: 70 }), null);
+assert.equal(confirmSeparated({ ...separatedLast, midY: 57 }), null);
+assert.equal(confirmSeparated(separatedLast, 538938), null);
+assert.equal(confirmSeparated(separatedLast, 538937, []), null);
+
 const amount = token("154.459,042", 20, 50, 60);
 const stamp = token("C.T.TA", 18, 32, 40);
 assert.deepEqual(read([stamp, amount]), [154459042]);

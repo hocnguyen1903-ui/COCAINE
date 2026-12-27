@@ -1516,7 +1516,8 @@
                             }
 
                             const minY = Math.min(...lineTokens.map((t) => t.it[2]));
-                            const maxH = Math.max(...lineTokens.map((t) => t.it[4]));
+                            const maxTop = Math.max(...lineTokens.map((t) => t.it[2] + t.it[4]));
+                            const boxH = maxTop - minY;
 
                             const firstPrint = highlightBoundsForMatch(
                                 startItem.it,
@@ -1536,7 +1537,7 @@
                                     ? highlightBoundsForRawSpan(endItem.it, 0, endItem.it[0].length)
                                     : highlightBoundsForMatch(endItem.it, endItem.clean, 0, end);
                             highlightBoxes.push({ x: firstPrint.x, w: lastPrint.x + lastPrint.w - firstPrint.x });
-                            return { x: exactX, y: minY, w: Math.max(16, exactEndX - exactX), h: maxH };
+                            return { x: exactX, y: minY, w: Math.max(16, exactEndX - exactX), h: boxH };
                         });
 
                         addMatch({
@@ -1580,11 +1581,13 @@
                             endX = it2[1] + it2[3] * (c2.length / Math.max(c2.length, it2[0].length));
                         }
 
+                        const minY = Math.min(it1[2], it2[2]);
+                        const maxTop = Math.max(it1[2] + it1[4], it2[2] + it2[4]);
                         const b = {
                             x: startX,
-                            y: Math.min(it1[2], it2[2]),
+                            y: minY,
                             w: Math.max(14, endX - startX),
-                            h: Math.max(it1[4], it2[4])
+                            h: maxTop - minY
                         };
                         const first = highlightBoundsForMatch(it1, c1, 0, c1.length, cleanCodeToken);
                         const last = highlightBoundsForMatch(it2, c2, 0, c2.length, cleanCodeToken);
@@ -1987,10 +1990,11 @@
                     wrapClass +
                     (m.isVariant ? " variant-match" : "") +
                     (idx === S.currentMatchIndex ? " active-match" : "");
+                const padY = Math.max(1.3, Math.min(2.0, box.h * 0.16));
                 highlight.style.left = docPx(left);
-                highlight.style.top = docPx(effectivePageHeight - box.y - box.h - 1);
+                highlight.style.top = docPx(effectivePageHeight - box.y - box.h - padY);
                 highlight.style.width = docPx(Math.max(0, right - left));
-                highlight.style.height = docPx(box.h + 2);
+                highlight.style.height = docPx(box.h + padY * 2);
                 pageEl.appendChild(highlight);
             });
         });
